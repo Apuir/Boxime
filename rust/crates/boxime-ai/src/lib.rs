@@ -1,2 +1,9 @@
-//! Asynchronous NPU/CPU neural inference runtime targeting Snapdragon 8 Elite Gen 5
-//! (Hexagon v81 QNN HTP EPContext) with automatic XNNPACK INT8 CPU fallback.
+//! Asynchronous candidate rescoring and next-word prediction.
+pub mod backend;
+pub mod breaker;
+pub mod prompt;
+pub mod worker;
+pub use backend::*;
+pub use breaker::CircuitBreaker;
+pub use prompt::NeuralPrompt;
+pub use worker::{AiResult, AiTask, AiWorker};
