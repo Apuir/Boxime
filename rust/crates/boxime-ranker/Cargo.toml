@@ -10,7 +10,3 @@ memmap2.workspace = true
 parking_lot.workspace = true
 rusqlite.workspace = true
 rustc-hash.workspace = true
-serde.workspace = true
-
-[dev-dependencies]
-tempfile.workspace = true
