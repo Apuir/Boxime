@@ -149,6 +149,7 @@ mod tests {
             kind,
             source: CandidateSource::LatticeDecoder,
             comment: None,
+            pinyin: None,
             consumed_len: 1,
             syllable_count: 1,
             score,

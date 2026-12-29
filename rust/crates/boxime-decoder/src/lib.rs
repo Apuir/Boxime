@@ -14,6 +14,7 @@ pub struct DecodeResult {
     pub candidates: Vec<Candidate>,
     pub possible_syllables: Vec<PossibleSyllable>,
     pub has_more_singles: bool,
+    pub preedit: String,
 }
 
 impl std::ops::Deref for DecodeResult {
@@ -32,12 +33,36 @@ fn candidate(
     source: CandidateSource,
     is_abbreviation: bool,
 ) -> Candidate {
+    candidate_with_pinyin(
+        text,
+        None,
+        consumed_len,
+        syllable_count,
+        score,
+        kind,
+        source,
+        is_abbreviation,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn candidate_with_pinyin(
+    text: String,
+    pinyin: Option<String>,
+    consumed_len: usize,
+    syllable_count: usize,
+    score: f32,
+    kind: CandidateKind,
+    source: CandidateSource,
+    is_abbreviation: bool,
+) -> Candidate {
     let mut hash = FxHasher::default();
     (&text, consumed_len, kind).hash(&mut hash);
     Candidate {
         id: hash.finish(),
         text,
         comment: None,
+        pinyin,
         consumed_len,
         syllable_count,
         score,

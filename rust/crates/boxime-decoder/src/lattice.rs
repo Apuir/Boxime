@@ -1,4 +1,4 @@
-use crate::{DecodeResult, candidate, log_freq};
+use crate::{DecodeResult, candidate_with_pinyin, log_freq};
 use boxime_core::{
     Candidate, CandidateKind as Kind, CandidateSource as Source, EngineConfig, PinnedSyllable,
     PossibleSyllable,
@@ -212,33 +212,84 @@ impl Lattice {
         reachable[self.end()]
     }
 
-    fn sidebar(&self, lex: &Lexicon) -> Vec<PossibleSyllable> {
+    fn sidebar(&self, lex: &Lexicon, preferred_first: Option<&str>) -> Vec<PossibleSyllable> {
         let mut i = self.start;
         while self.nodes[i].pinned {
             i = self.nodes[i].edges[0].end;
         }
+        let remaining = self.end().saturating_sub(i);
         let mut choices = Vec::new();
         for edge in &self.nodes[i].edges {
             if edge.cost != 0.0 {
                 continue;
             }
+            let syllable = SYLLABLES[edge.id as usize];
             let word = lex
                 .lookup_single_chars(edge.id, 0, 1)
                 .first()
                 .or_else(|| lex.lookup_exact_syllables(&[edge.id], 1).first());
-            let score = log_freq(word.map_or(0.0, |w| w.weight))
-                + (edge.end - i) as f32 * 0.8
+            let mut score = log_freq(word.map_or(0.0, |w| w.weight))
+                + (edge.end - i) as f32 * 2.2
                 + if edge.end == self.end() { 1.5 } else { 0.0 };
+            // Marginal single-consonant readings (m/n) shouldn't crowd out full CV syllables
+            // like "mo"/"no" when more than one digit has been entered.
+            if remaining > 1 && matches!(syllable, "m" | "n" | "ng") {
+                score -= 4.5;
+            }
+            if preferred_first == Some(syllable) {
+                score += 3.5;
+            }
             choices.push(PossibleSyllable {
                 raw_start: i,
                 raw_end: edge.end,
-                syllable: SYLLABLES[edge.id as usize].into(),
+                syllable: syllable.into(),
                 score,
             });
         }
         choices.sort_by(|a, b| b.score.total_cmp(&a.score));
         choices
     }
+}
+
+#[derive(Clone, Copy, Default)]
+struct SyllableSeq {
+    ids: [SyllableId; MAX_WORD],
+    len: u8,
+}
+
+impl SyllableSeq {
+    fn single(id: SyllableId) -> Self {
+        let mut seq = Self::default();
+        seq.ids[0] = id;
+        seq.len = 1;
+        seq
+    }
+
+    fn push(mut self, id: SyllableId) -> Self {
+        if (self.len as usize) < MAX_WORD {
+            self.ids[self.len as usize] = id;
+            self.len += 1;
+        }
+        self
+    }
+
+    fn as_slice(&self) -> &[SyllableId] {
+        &self.ids[..self.len as usize]
+    }
+}
+
+fn format_syllables(ids: &[SyllableId]) -> Option<String> {
+    if ids.is_empty() {
+        return None;
+    }
+    let mut out = String::new();
+    for (idx, &id) in ids.iter().enumerate() {
+        if idx > 0 {
+            out.push('\'');
+        }
+        out.push_str(SYLLABLES[id as usize]);
+    }
+    Some(out)
 }
 
 #[derive(Clone, Copy)]
@@ -248,6 +299,7 @@ struct Word<'a> {
     count: usize,
     cost: f32,
     typing: Typing,
+    syllables: SyllableSeq,
 }
 
 #[derive(Clone, Copy)]
@@ -256,6 +308,7 @@ struct State<'a> {
     pos: usize,
     cost: f32,
     typing: Typing,
+    syllables: SyllableSeq,
 }
 
 impl Lattice {
@@ -287,6 +340,7 @@ impl Lattice {
                         count: key.len(),
                         cost: cost * key.len() as f32,
                         typing: Typing::Initial,
+                        syllables: SyllableSeq::default(),
                     });
                 }
                 pos = end;
@@ -297,6 +351,7 @@ impl Lattice {
             pos: start,
             cost: 0.0,
             typing: Typing::Full,
+            syllables: SyllableSeq::default(),
         }];
         let mut next = Vec::new();
         for count in 1..=MAX_WORD {
@@ -317,6 +372,7 @@ impl Lattice {
                         return;
                     };
                     let cost = state.cost + edge.cost;
+                    let syllables = state.syllables.push(edge.id);
                     let entries = cursor.entries(BEAM);
                     if !entries.is_empty() && (!initial || count != 1) {
                         words.push(Word {
@@ -325,6 +381,7 @@ impl Lattice {
                             count,
                             cost,
                             typing,
+                            syllables,
                         });
                     }
                     if edge.end < self.end() && count < MAX_WORD && cursor.can_extend() {
@@ -333,6 +390,7 @@ impl Lattice {
                             pos: edge.end,
                             cost,
                             typing,
+                            syllables,
                         });
                     }
                 };
@@ -386,6 +444,9 @@ struct Path<'a> {
     score: f32,
     count: usize,
     typing: Typing,
+    syllables: SyllableSeq,
+    raw_start: usize,
+    raw_end: usize,
 }
 
 type Beams<'a> = Vec<Vec<Path<'a>>>;
@@ -420,6 +481,9 @@ fn search<'a>(
         score: 0.0,
         count: 0,
         typing: Typing::Full,
+        syllables: SyllableSeq::default(),
+        raw_start: graph.start,
+        raw_end: graph.start,
     });
     let mut prefixes = Vec::new();
     for start in graph.start..graph.end() {
@@ -429,12 +493,14 @@ fn search<'a>(
         let (past, future) = beams.split_at_mut(start + 1);
         for word in graph.words(lex, start, initial_cost) {
             let target = &mut future[word.end - start - 1];
+            let word_pinyin = format_syllables(word.syllables.as_slice());
             for entry in word.entries {
                 let score = log_freq(entry.weight) + word.cost;
                 let text = lex.text(entry);
                 if start == graph.start && word.end < graph.end() && text.chars().nth(1).is_some() {
-                    prefixes.push(candidate(
+                    prefixes.push(candidate_with_pinyin(
                         text.into(),
+                        word_pinyin.clone(),
                         word.end,
                         word.count,
                         score,
@@ -462,6 +528,9 @@ fn search<'a>(
                             score: total,
                             count: prev.count + word.count,
                             typing,
+                            syllables: word.syllables,
+                            raw_start: start,
+                            raw_end: word.end,
                         },
                     );
                 }
@@ -471,13 +540,38 @@ fn search<'a>(
     (beams, prefixes)
 }
 
-fn complete(beams: &Beams, end: usize) -> Vec<Candidate> {
+fn format_raw_abbrev(raw: &str, start: usize, end: usize) -> String {
+    let slice = raw.get(start..end).unwrap_or("");
+    let cleaned: Vec<char> = slice.chars().filter(|&c| c != '\'').collect();
+    if cleaned.len() <= 1 {
+        return cleaned.into_iter().collect();
+    }
+    let mut out = String::with_capacity(cleaned.len() * 2);
+    for (i, ch) in cleaned.into_iter().enumerate() {
+        if i > 0 {
+            out.push('\'');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn complete(beams: &Beams, end: usize, raw: &str) -> Vec<Candidate> {
     let mut output = Vec::new();
     for path in &beams[end] {
         let mut parts = SmallVec::<[&str; 8]>::new();
+        let mut py_parts = SmallVec::<[String; 8]>::new();
         let mut step = path;
         loop {
             parts.push(step.last);
+            if let Some(py) = format_syllables(step.syllables.as_slice()) {
+                py_parts.push(py);
+            } else {
+                let fallback = format_raw_abbrev(raw, step.raw_start, step.raw_end);
+                if !fallback.is_empty() {
+                    py_parts.push(fallback);
+                }
+            }
             let Some((pos, i)) = step.previous else { break };
             step = &beams[pos][i];
         }
@@ -494,8 +588,11 @@ fn complete(beams: &Beams, end: usize) -> Vec<Candidate> {
             (Kind::Phrase, Source::PhraseIndex)
         };
         let text = parts.into_iter().rev().collect();
-        output.push(candidate(
+        py_parts.reverse();
+        let pinyin = (!py_parts.is_empty()).then(|| py_parts.join("'"));
+        output.push(candidate_with_pinyin(
             text,
+            pinyin,
             end,
             path.count,
             path.score,
@@ -526,6 +623,7 @@ fn singles(
                 count: 1,
                 entries,
                 typing: Typing::Full,
+                syllables: SyllableSeq::single(edge.id),
             })
         })
         .collect();
@@ -544,6 +642,7 @@ fn singles(
                 count: 1,
                 entries: words,
                 typing: Typing::Initial,
+                syllables: SyllableSeq::default(),
             });
         }
     }
@@ -565,6 +664,7 @@ fn singles(
             cost,
             entries,
             typing,
+            syllables,
             ..
         } = streams[i];
         let abbrev = typing == Typing::Initial;
@@ -580,8 +680,9 @@ fn singles(
         if seen.len() > limit {
             return true;
         }
-        results.push(candidate(
+        results.push(candidate_with_pinyin(
             text.into(),
+            format_syllables(syllables.as_slice()),
             end,
             1,
             log_freq(entries[0].weight) + cost,
@@ -602,7 +703,10 @@ fn decode(
     t9: bool,
 ) -> DecodeResult {
     let Some(graph) = Lattice::build(raw, pinned, cfg, t9) else {
-        return DecodeResult::default();
+        return DecodeResult {
+            preedit: raw.to_owned(),
+            ..DecodeResult::default()
+        };
     };
     let short = raw.len() <= cfg.t9_abbrev_max_len;
     let mut initials = if !cfg.enable_abbreviation || (t9 && !short) {
@@ -617,7 +721,7 @@ fn decode(
         initials = Some(INITIAL_COST);
         (beams, prefixes) = search(&graph, lex, initials);
     }
-    let mut candidates = complete(&beams, graph.end());
+    let mut candidates = complete(&beams, graph.end(), raw);
     prefixes.sort_by(|a, b| {
         b.score
             .total_cmp(&a.score)
@@ -652,10 +756,36 @@ fn decode(
     });
     let mut texts = FxHashSet::default();
     candidates.retain(|c| texts.insert(c.text.clone()));
+    let top_pinyin = candidates
+        .first()
+        .and_then(|c| c.pinyin.as_deref())
+        .unwrap_or("");
+    let preferred_first = top_pinyin.split('\'').next().filter(|s| !s.is_empty());
+    let possible_syllables = graph.sidebar(lex, preferred_first);
+    let preedit = if let Some(head) = candidates.first()
+        && let Some(py) = head.pinyin.as_deref()
+        && !py.is_empty()
+    {
+        if head.consumed_len >= raw.len() {
+            py.to_owned()
+        } else {
+            let tail = raw[head.consumed_len..].trim_start_matches('\'');
+            if tail.is_empty() {
+                py.to_owned()
+            } else {
+                format!("{py}'{tail}")
+            }
+        }
+    } else if let Some(first) = possible_syllables.first() {
+        first.syllable.clone()
+    } else {
+        raw.to_owned()
+    };
     DecodeResult {
         candidates,
         has_more_singles,
-        possible_syllables: graph.sidebar(lex),
+        possible_syllables,
+        preedit,
     }
 }
 

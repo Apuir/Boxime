@@ -164,6 +164,9 @@ pub struct Candidate {
     pub id: u64,
     pub text: String,
     pub comment: Option<String>,
+    /// Segmented pinyin reading for this candidate (e.g. "mo'mo", "ni'hao").
+    #[serde(default)]
+    pub pinyin: Option<String>,
     /// Number of input bytes/keys consumed from the current composing buffer.
     pub consumed_len: usize,
     /// Number of pinyin syllables represented (0 for raw/prediction/non-pinyin).

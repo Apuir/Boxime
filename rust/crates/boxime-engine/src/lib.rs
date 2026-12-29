@@ -319,6 +319,7 @@ impl BoximeEngine {
                     id: 0,
                     text: self.raw_input.clone(),
                     comment: None,
+                    pinyin: Some(self.raw_input.clone()),
                     consumed_len: self.raw_input.len(),
                     syllable_count: 0,
                     score: 0.,
@@ -399,7 +400,7 @@ impl BoximeEngine {
         let (candidates, more) = self.ranked(&[]);
         let mut frame = EngineSnapshot::empty(self.generation, self.mode.clone());
         frame.raw_input.clone_from(&self.raw_input);
-        frame.preedit.clone_from(&self.raw_input);
+        frame.preedit = self.resolve_preedit(&candidates, &decoded.preedit);
         frame.candidates = candidates;
         frame.has_more_singles = more || decoded.has_more_singles;
         frame.possible_syllables = decoded.possible_syllables;
@@ -457,6 +458,7 @@ impl BoximeEngine {
                     id: i as u64,
                     text,
                     comment: None,
+                    pinyin: None,
                     consumed_len: 0,
                     syllable_count: 0,
                     score: -(i as f32),
@@ -471,7 +473,37 @@ impl BoximeEngine {
             return None;
         } else {
             frame.candidates = self.ranked(&result.rescores).0;
+            frame.preedit = self.resolve_preedit(&frame.candidates, &self.last_snapshot.preedit);
         }
         Some(self.publish(frame, start))
+    }
+
+    fn resolve_preedit(&self, candidates: &[Candidate], fallback: &str) -> String {
+        if self.raw_input.is_empty() {
+            return String::new();
+        }
+        if self.mode == InputMode::English {
+            return self.raw_input.clone();
+        }
+        if let Some(head) = candidates.first()
+            && let Some(py) = head.pinyin.as_deref()
+            && !py.is_empty()
+        {
+            if head.consumed_len >= self.raw_input.len() {
+                return py.to_string();
+            }
+            if self.raw_input.is_char_boundary(head.consumed_len) {
+                let tail = self.raw_input[head.consumed_len..].trim_start_matches('\'');
+                if !tail.is_empty() {
+                    return format!("{py}'{tail}");
+                }
+                return py.to_string();
+            }
+        }
+        if !fallback.is_empty() {
+            fallback.to_string()
+        } else {
+            self.raw_input.clone()
+        }
     }
 }

@@ -325,6 +325,7 @@ impl Session {
                             id: start + i as u64,
                             text: copy_str(item.text),
                             comment: (!comment.is_empty()).then_some(comment),
+                            pinyin: None,
                             consumed_len: frame.raw_input.len(),
                             syllable_count: 0,
                             score: -(i as f32),

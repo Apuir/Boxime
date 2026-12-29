@@ -4,7 +4,10 @@ use boxime_lexicon::{Lexicon, pinyin::qwerty_adjacent_penalty};
 use rustc_hash::FxHashMap;
 
 pub fn decode_english(lex: &Lexicon, raw: &str, cfg: &EngineConfig) -> DecodeResult {
-    let mut result = DecodeResult::default();
+    let mut result = DecodeResult {
+        preedit: raw.to_owned(),
+        ..DecodeResult::default()
+    };
     if cfg.english_raw_head {
         result.candidates.push(candidate(
             raw.to_owned(),
