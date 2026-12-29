@@ -69,7 +69,7 @@ class _BoximeAppState extends State<BoximeApp> {
       const SizedBox(height:14),
       TextField(controller:editor,keyboardType:TextInputType.none,showCursor:true,
         minLines:3,maxLines:3,style:const TextStyle(fontSize:20),
-        onTap:(){if(c.snapshot.rawInput.isNotEmpty)c.resetSession();},
+        onTap:(){if(c.snapshot.rawInput.isNotEmpty)c.resetSession(clearEditorComposing:true);},
         decoration:InputDecoration(filled:true,fillColor:p.keyBg,
           border:OutlineInputBorder(borderSide:BorderSide.none,borderRadius:BorderRadius.circular(18)),
           contentPadding:const EdgeInsets.all(18),hintText:'Try nihao or 64426',
@@ -133,7 +133,7 @@ class _Settings extends StatelessWidget {
         const Divider(),
         title('Input Engine'),
         status('Mode',c.english?'English':c.kind==KeyboardKind.t9?'Pinyin T9':c.kind.name),
-        status('AI / NPU',c.isPreview?'Unavailable':c.snapshot.backendTag),
+        status('AI / NPU',c.isPreview?'预览模式':(c.snapshot.backendTag=='idle'||c.snapshot.backendTag=='decoder'?'未加载模型（本地解码）':c.snapshot.backendTag)),
       ])));
   }
 }

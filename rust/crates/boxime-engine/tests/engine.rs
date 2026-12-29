@@ -1,3 +1,4 @@
+use boxime_ai::{AiWorker, HeuristicMockBackend};
 use boxime_core::{
     CandidateKind, EngineConfig, EngineSnapshot, FrameStage, InputMode, KeyInput::*,
 };
@@ -34,6 +35,12 @@ fn lexicon() -> Arc<MmapLexicon> {
         ("自己", "zi ji", 80000),
         ("字", "zi", 900000),
         ("哈哈哈哈", "ha ha ha ha", 100000),
+        ("后来", "hou lai", 95000),
+        ("好了", "hao le", 85000),
+        ("根据", "gen ju", 90000),
+        ("国家", "guo jia", 88000),
+        ("美丽", "mei li", 86000),
+        ("努力", "nu li", 82000),
     ] {
         b.add_pinyin(text, code, weight as f32).unwrap();
     }
@@ -235,8 +242,10 @@ fn refined(e: &mut BoximeEngine) -> EngineSnapshot {
 
 #[test]
 fn ai_only_refines_current_generation_and_never_repeats_commit() {
-    let mut e = engine();
-    e.update_config(EngineConfig::default()).unwrap();
+    let worker = AiWorker::spawn(HeuristicMockBackend, Duration::from_millis(50)).unwrap();
+    let mut e = BoximeEngine::new(EngineConfig::default(), Some(lexicon()), None, None)
+        .unwrap()
+        .with_ai_worker(worker);
     e.handle_input(SetContext {
         left_context: "我".into(),
     });
@@ -268,6 +277,127 @@ fn ai_only_refines_current_generation_and_never_repeats_commit() {
     assert_eq!(refined(&mut e).candidates[0].text, "hel");
     e.update_config(cfg()).unwrap();
     assert!(e.poll_ai_frame().is_none());
+}
+
+#[test]
+fn default_engine_never_spawns_mock_ai_or_predicts_after_symbols_and_punctuation() {
+    // 1. Default production engine with npu_enabled=true and no loaded model
+    //    MUST NOT attach HeuristicMockBackend or fabricate Chinese predictions.
+    let mut default_eng =
+        BoximeEngine::new(EngineConfig::default(), Some(lexicon()), None, None).unwrap();
+    let f = default_eng.handle_input(CommitPair {
+        open: "(".into(),
+        close: ")".into(),
+    });
+    assert_eq!(f.committed_text.as_deref(), Some("()"));
+    assert!(f.candidates.is_empty());
+    std::thread::sleep(Duration::from_millis(20));
+    assert!(default_eng.poll_ai_frame().is_none());
+
+    // 2. Even when a real AI worker IS attached, committing symbols, pairs,
+    //    punctuation, spaces, newlines, or pressing Backspace/Clear MUST NEVER
+    //    emit Chinese next-word predictions.
+    let worker = AiWorker::spawn(HeuristicMockBackend, Duration::from_millis(50)).unwrap();
+    let mut ai_eng = BoximeEngine::new(EngineConfig::default(), Some(lexicon()), None, None)
+        .unwrap()
+        .with_ai_worker(worker);
+    for key in [
+        CommitPair {
+            open: "(".into(),
+            close: ")".into(),
+        },
+        CommitText { text: "。".into() },
+        CommitText { text: "!".into() },
+        CommitText { text: "123".into() },
+        Space,
+        Enter,
+        Backspace,
+        Clear,
+    ] {
+        let snap = ai_eng.handle_input(key);
+        assert!(snap.candidates.is_empty());
+        std::thread::sleep(Duration::from_millis(15));
+        assert!(
+            ai_eng.poll_ai_frame().is_none(),
+            "NWP must stay silent after non-Chinese commits/edits"
+        );
+    }
+
+    // 3. SetContext ending with punctuation or ASCII must also suppress NWP.
+    for ctx in ["你好(", "hello", "123", "你好。"] {
+        ai_eng.handle_input(SetContext {
+            left_context: ctx.into(),
+        });
+        std::thread::sleep(Duration::from_millis(15));
+        assert!(
+            ai_eng.poll_ai_frame().is_none(),
+            "NWP must stay silent for context {ctx:?}"
+        );
+    }
+
+    // 4. English mode must never emit Chinese NWP on idle.
+    ai_eng.set_mode(InputMode::English);
+    ai_eng.handle_input(SetContext {
+        left_context: "你".into(),
+    });
+    std::thread::sleep(Duration::from_millis(15));
+    assert!(ai_eng.poll_ai_frame().is_none());
+}
+
+#[test]
+fn t9_enter_commits_chinese_candidate_and_never_raw_digits() {
+    let mut e = engine();
+    e.set_mode(InputMode::PinyinT9);
+    input(&mut e, "64426");
+    let f = e.handle_input(Enter);
+    assert_eq!(f.committed_text.as_deref(), Some("你好"));
+    assert!(f.raw_input.is_empty());
+    assert!(f.preedit.is_empty());
+
+    // Qwerty Enter while composing keeps standard raw ASCII confirmation.
+    e.set_mode(InputMode::PinyinQwerty);
+    input(&mut e, "nihao");
+    let f = e.handle_input(Enter);
+    assert_eq!(f.committed_text.as_deref(), Some("nihao"));
+}
+
+#[test]
+fn t9_sidebar_initial_pinning_filters_abbrev_and_advances_sidebar() {
+    let mut e = engine();
+    e.set_mode(InputMode::PinyinT9);
+    let f = input(&mut e, "45");
+    assert!(f.candidates.iter().any(|c| c.text == "后来"));
+    assert!(f.candidates.iter().any(|c| c.text == "根据"));
+    assert!(f.possible_syllables.iter().any(|s| s.syllable == "h"));
+    assert!(f.possible_syllables.iter().any(|s| s.syllable == "g"));
+
+    // Pinning initial 'h' keeps only h-initial words and advances sidebar to digit 5.
+    let f = pin(&mut e, "h");
+    assert!(!f.candidates.is_empty());
+    assert_eq!(f.candidates[0].text, "后来");
+    assert!(f.candidates.iter().all(|c| c.text != "根据" && c.text != "国家"));
+    assert!(!f.preedit.bytes().any(|b| (b'2'..=b'9').contains(&b)));
+    assert!(f.possible_syllables.iter().any(|s| s.syllable == "l"));
+
+    // Pinning 'l' on the second digit still resolves cleanly.
+    let f = pin(&mut e, "l");
+    assert_eq!(f.candidates[0].text, "后来");
+    assert!(f.possible_syllables.is_empty());
+
+    // Backspace unpins cleanly without losing valid state.
+    let f = e.handle_input(Backspace);
+    assert_eq!(f.raw_input, "4");
+    assert_eq!(e.pinned().len(), 1);
+    assert!(!f.candidates.is_empty());
+
+    // Single-letter valid syllables like 'm' on "65" must ALSO match abbrevs ("美丽").
+    e.handle_input(Clear);
+    let f = input(&mut e, "65");
+    assert!(f.candidates.iter().any(|c| c.text == "美丽"));
+    assert!(f.candidates.iter().any(|c| c.text == "努力"));
+    let f = pin(&mut e, "m");
+    assert!(f.candidates.iter().any(|c| c.text == "美丽"));
+    assert!(f.candidates.iter().all(|c| c.text != "努力"));
 }
 
 #[test]

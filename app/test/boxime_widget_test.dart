@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:boxime_app/app_shell/simulator_editor.dart';
 import 'package:boxime_app/ffi/boxime_ffi.dart';
 import 'package:boxime_app/ime/ime_host_channel.dart';
 import 'package:boxime_app/keyboard/boxime_keyboard_view.dart';
@@ -15,6 +16,7 @@ class _TestEditorHost implements EditorHost {
   int cursorDelta = 0;
   int haptics = 0;
   int deletes = 0;
+  int editorActions = 0;
 
   @override
   void commitText(String text) => commits.add(text);
@@ -26,7 +28,7 @@ class _TestEditorHost implements EditorHost {
   void moveCursor(int steps) => cursorDelta += steps;
 
   @override
-  void performEditorAction() {}
+  void performEditorAction() => editorActions += 1;
 
   @override
   void performHaptic() => haptics += 1;
@@ -38,7 +40,12 @@ class _TestEditorHost implements EditorHost {
   void setComposingText(String text) => composing = text;
 }
 
-Widget _wrapSurface(KeyboardController controller, {double width = 360, double height = 360}) {
+Widget _wrapSurface(
+  KeyboardController controller, {
+  double width = 360,
+  double height = 360,
+  bool showTelemetry = false,
+}) {
   return MaterialApp(
     home: Scaffold(
       body: Align(
@@ -46,7 +53,7 @@ Widget _wrapSurface(KeyboardController controller, {double width = 360, double h
         child: SizedBox(
           width: width,
           height: height,
-          child: BoximeKeyboardView(controller, showTelemetry: true),
+          child: BoximeKeyboardView(controller, showTelemetry: showTelemetry),
         ),
       ),
     ),
@@ -61,7 +68,7 @@ void main() {
       final controller = KeyboardController(MockBoximeBridge(), editor);
       addTearDown(controller.dispose);
 
-      await tester.pumpWidget(_wrapSurface(controller, width: width));
+      await tester.pumpWidget(_wrapSurface(controller, width: width, showTelemetry: true));
       for (final kind in [
         KeyboardKind.t9,
         KeyboardKind.qwerty,
@@ -118,6 +125,7 @@ void main() {
     await tester.tap(find.byIcon(Icons.expand_more));
     await tester.pumpAndSettle();
     expect(controller.expanded, isTrue);
+    expect(find.textContaining('候选词'), findsOneWidget);
 
     final firstText = controller.snapshot.candidates.first.text;
     await tester.tap(find.text(firstText).first);
@@ -167,7 +175,7 @@ void main() {
     expect(find.text('6666'), findsNothing);
   });
 
-  testWidgets('Gboard-style long-press bubble delays on tap and anchors right-edge T9 key 6',
+  testWidgets('Gboard-style long-press bubble delays on tap and centers symmetrically on T9 key 6',
       (tester) async {
     final editor = _TestEditorHost();
     final controller = KeyboardController(MockBoximeBridge(), editor);
@@ -204,7 +212,222 @@ void main() {
     expect(editor.commits, contains('m'));
   });
 
-  test('live dart:ffi NativeBoximeBridge integrates with release libboxime_ffi.so and Wanxiang lexicon',
+  testWidgets(
+      'symbol panel shows dedicated toolbar, auto-returns when unlocked, locks for multi-entry, and never shows Chinese candidates',
+      (tester) async {
+    final editor = _TestEditorHost();
+    final controller = KeyboardController(MockBoximeBridge(), editor);
+    addTearDown(controller.dispose);
+
+    // Start from Qwerty so we verify returning restores Qwerty (not hardcoded T9).
+    controller.switchLayout(KeyboardKind.qwerty);
+    await tester.pumpWidget(_wrapSurface(controller, width: 412, height: 360));
+    await tester.pumpAndSettle();
+
+    controller.switchLayout(KeyboardKind.symbol);
+    await tester.pumpAndSettle();
+    expect(controller.category, 1); // Defaults to 中文, never empty 最近
+    expect(find.text('锁定'), findsOneWidget);
+    expect(find.text('F1 AI'), findsNothing);
+    expect(find.byIcon(Icons.expand_more), findsNothing);
+
+    // Unlocked (default): tapping "（" commits pair "（）", puts cursor inside, and auto-returns to Qwerty.
+    await tester.tap(find.text('（'));
+    await tester.pumpAndSettle();
+    expect(editor.commits, ['（）']);
+    expect(editor.cursorDelta, -1);
+    expect(controller.kind, KeyboardKind.qwerty);
+    expect(controller.snapshot.candidates, isEmpty);
+
+    // Locked mode: stays on Symbol page across multiple taps, then auto-unlocks when returning.
+    controller.switchLayout(KeyboardKind.symbol);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('锁定'));
+    await tester.pumpAndSettle();
+    expect(controller.symbolLocked, isTrue);
+    expect(find.text('已锁定'), findsOneWidget);
+
+    await tester.tap(find.text('，'));
+    await tester.pumpAndSettle();
+    expect(controller.kind, KeyboardKind.symbol);
+    expect(controller.snapshot.candidates, isEmpty);
+
+    await tester.tap(find.text('。'));
+    await tester.pumpAndSettle();
+    expect(controller.kind, KeyboardKind.symbol);
+    expect(editor.commits, ['（）', '，', '。']);
+
+    // Returning from Symbol page MUST auto-unlock (anti-trap commercial invariant).
+    await tester.tap(find.byIcon(Icons.close_rounded));
+    await tester.pumpAndSettle();
+    expect(controller.kind, KeyboardKind.qwerty);
+    expect(controller.symbolLocked, isFalse);
+  });
+
+  testWidgets('paired bracket inserts cursor inside and subsequent Chinese input lands between pairs',
+      (tester) async {
+    late KeyboardController controller;
+    final editor = SimulatorEditor(() {});
+    controller = KeyboardController(MockBoximeBridge(), editor);
+    addTearDown(() {
+      controller.dispose();
+      editor.dispose();
+    });
+
+    await tester.pumpWidget(_wrapSurface(controller, width: 412, height: 360));
+    controller.switchLayout(KeyboardKind.symbol);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('（'));
+    await tester.pumpAndSettle();
+
+    expect(editor.text, '（）');
+    expect(editor.selection.baseOffset, 1);
+    expect(controller.kind, KeyboardKind.t9);
+
+    for (final d in [6, 4, 4, 2, 6]) {
+      controller.input({'kind': 't9_digit', 'digit': d});
+    }
+    controller.input({'kind': 'space'});
+    await tester.pumpAndSettle();
+    expect(editor.text, '（你好）');
+    expect(editor.selection.baseOffset, 3);
+  });
+
+  testWidgets('backspace single tap deletes once and long-press repeats continuously',
+      (tester) async {
+    final editor = _TestEditorHost();
+    final controller = KeyboardController(MockBoximeBridge(), editor);
+    addTearDown(controller.dispose);
+
+    await tester.pumpWidget(_wrapSurface(controller, width: 412, height: 360));
+    final bs = find.byIcon(Icons.backspace_outlined);
+    expect(bs, findsOneWidget);
+
+    // Quick tap deletes exactly once (never double-fires).
+    await tester.tap(bs);
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(editor.deletes, 1);
+
+    // Hold for 700ms triggers continuous repeat deletion.
+    final hold = await tester.startGesture(tester.getCenter(bs));
+    await tester.pump(const Duration(milliseconds: 700));
+    await hold.up();
+    await tester.pumpAndSettle();
+    expect(editor.deletes, greaterThanOrEqualTo(5));
+  });
+
+  testWidgets('3-state Qwerty Shift/CapsLock commits uppercase ASCII in Chinese mode and preserves English case',
+      (tester) async {
+    final editor = _TestEditorHost();
+    final controller = KeyboardController(MockBoximeBridge(), editor);
+    addTearDown(controller.dispose);
+
+    controller.switchLayout(KeyboardKind.qwerty);
+    await tester.pumpWidget(_wrapSurface(controller, width: 412, height: 360));
+    await tester.pumpAndSettle();
+
+    final shiftKey = find.byIcon(Icons.arrow_upward_rounded);
+    // Single tap -> ShiftMode.once -> tapping 'a' commits literal "A" and auto-resets.
+    await tester.tap(shiftKey);
+    await tester.pump(const Duration(milliseconds: 40));
+    expect(controller.shiftMode, ShiftMode.once);
+
+    await tester.tap(find.text('A'));
+    await tester.pumpAndSettle();
+    expect(editor.commits, ['A']);
+    expect(controller.shiftMode, ShiftMode.off);
+    expect(controller.snapshot.rawInput, isEmpty);
+
+    // Double-tap Shift within 360ms -> CapsLock -> stays uppercase across multiple letters.
+    await tester.tap(shiftKey);
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.tap(shiftKey);
+    await tester.pump(const Duration(milliseconds: 40));
+    expect(controller.shiftMode, ShiftMode.capsLock);
+
+    await tester.tap(find.text('O'));
+    await tester.tap(find.text('K'));
+    await tester.pumpAndSettle();
+    expect(editor.commits, ['A', 'O', 'K']);
+    expect(controller.shiftMode, ShiftMode.capsLock);
+
+    // Tap Shift again unlocks CapsLock.
+    await tester.tap(shiftKey);
+    await tester.pumpAndSettle();
+    expect(controller.shiftMode, ShiftMode.off);
+
+    // English mode + Shift composes capitalized word ("H") instead of bypassing English decoder.
+    controller.dispatch(const KeyAction('schema_switch'));
+    await tester.pumpAndSettle();
+    await tester.tap(shiftKey);
+    await tester.pump(const Duration(milliseconds: 40));
+    await tester.tap(find.text('H'));
+    await tester.pumpAndSettle();
+    expect(controller.snapshot.rawInput, 'H');
+    expect(controller.shiftMode, ShiftMode.off);
+  });
+
+  testWidgets('spacebar horizontal drag scrubs cursor without inserting a space', (tester) async {
+    final editor = _TestEditorHost();
+    final controller = KeyboardController(MockBoximeBridge(), editor);
+    addTearDown(controller.dispose);
+
+    await tester.pumpWidget(_wrapSurface(controller, width: 412, height: 360));
+    final space = find.text('空格');
+    final gesture = await tester.startGesture(tester.getCenter(space));
+    await tester.pump(const Duration(milliseconds: 40));
+    await gesture.moveBy(const Offset(50, 0));
+    await tester.pump(const Duration(milliseconds: 40));
+    await gesture.up();
+    await tester.pumpAndSettle();
+
+    expect(editor.cursorDelta, greaterThan(0));
+    expect(editor.commits, isEmpty);
+  });
+
+  testWidgets('switching layouts mid-composition commits cleanly without leaking preedit or T9 digits',
+      (tester) async {
+    final editor = _TestEditorHost();
+    final controller = KeyboardController(MockBoximeBridge(), editor);
+    addTearDown(controller.dispose);
+
+    await tester.pumpWidget(_wrapSurface(controller, width: 412, height: 360));
+    for (final d in [6, 4, 4, 2, 6]) {
+      controller.input({'kind': 't9_digit', 'digit': d});
+    }
+    await tester.pumpAndSettle();
+    expect(controller.snapshot.candidates.first.text, '你好');
+
+    // Switching to Symbol while composing commits "你好" and leaves Symbol page clean.
+    controller.switchLayout(KeyboardKind.symbol);
+    await tester.pumpAndSettle();
+    expect(editor.commits, ['你好']);
+    expect(controller.snapshot.rawInput, isEmpty);
+    expect(controller.snapshot.candidates, isEmpty);
+    expect(find.text("ni'hao"), findsNothing);
+
+    // T9 Enter while composing commits Chinese candidate, never "64426".
+    controller.resumeToBase();
+    await tester.pumpAndSettle();
+    for (final d in [6, 4, 4, 2, 6]) {
+      controller.input({'kind': 't9_digit', 'digit': d});
+    }
+    controller.input({'kind': 'enter'});
+    await tester.pumpAndSettle();
+    expect(editor.commits, ['你好', '你好']);
+
+    // Qwerty Chinese -> English mid-composition commits raw ASCII letters ("nihao").
+    controller.switchLayout(KeyboardKind.qwerty);
+    for (final ch in ['n', 'i', 'h', 'a', 'o']) {
+      controller.input({'kind': 'char', 'ch': ch});
+    }
+    controller.dispatch(const KeyAction('schema_switch'));
+    await tester.pumpAndSettle();
+    expect(controller.english, isTrue);
+    expect(editor.commits.last, 'nihao');
+  });
+
+  test('live dart:ffi NativeBoximeBridge enforces commercial IME invariants with Wanxiang lexicon',
       () {
     if (!Platform.isLinux) return;
     final libExists = File('../rust/target/release/libboxime_ffi.so').existsSync();
@@ -236,6 +459,20 @@ void main() {
       expect(t9Bubble.reversed, isFalse);
       expect(t9Bubble.defaultIndex, 0);
 
+      // Commercial invariant: committing symbols/pairs NEVER triggers fake AI Chinese candidates!
+      bridge.setMode({'type': 'pinyin_t9'});
+      final pairSnap = bridge.handleInput({'kind': 'commit_pair', 'open': '(', 'close': ')'});
+      expect(pairSnap.committedText, '()');
+      expect(pairSnap.candidates, isEmpty);
+      expect(pairSnap.preedit, isEmpty);
+      sleep(const Duration(milliseconds: 25));
+      expect(bridge.pollAi(), isNull);
+
+      final punctSnap = bridge.handleInput({'kind': 'commit_text', 'text': '。'});
+      expect(punctSnap.candidates, isEmpty);
+      sleep(const Duration(milliseconds: 25));
+      expect(bridge.pollAi(), isNull);
+
       // Live Qwerty decoding: nihao -> 你好 with segmented pinyin preedit
       bridge.setMode({'type': 'pinyin_qwerty'});
       var snap = bridge.handleInput({'kind': 'clear'});
@@ -255,8 +492,12 @@ void main() {
       expect(snap.preedit, "mo'mo");
       expect(snap.possibleSyllables.first.syllable, 'mo');
 
-      // Live T9 abbrev: 45 -> 后来 (preedit "h'l", sidebar starts with "h"),
-      // 4444 -> 哈哈哈哈 ("h'h'h'h"), and unmatched digits NEVER leak digits into preedit.
+      // Live T9 Enter while composing commits "默默", never "6666"!
+      final enterSnap = bridge.handleInput({'kind': 'enter'});
+      expect(enterSnap.committedText, '默默');
+      expect(enterSnap.rawInput, isEmpty);
+
+      // Live T9 sidebar initial pinning: 45 -> pin 'h' keeps only h-words, pin 'g' keeps g-words!
       bridge.handleInput({'kind': 'clear'});
       for (final d in [4, 5]) {
         snap = bridge.handleInput({'kind': 't9_digit', 'digit': d});
@@ -265,6 +506,29 @@ void main() {
       expect(snap.preedit, "h'l");
       expect(snap.possibleSyllables.first.syllable, 'h');
 
+      final gIdx = snap.possibleSyllables.indexWhere((s) => s.syllable == 'g');
+      expect(gIdx, greaterThanOrEqualTo(0));
+      final pinnedG = bridge.handleInput({'kind': 'select_possible_syllable', 'index': gIdx});
+      expect(pinnedG.candidates, isNotEmpty);
+      expect(pinnedG.candidates.any((c) => c.text == '后来'), isFalse);
+      expect(pinnedG.candidates.any((c) => c.text == '根据' || c.text == '国家'), isTrue);
+      expect(pinnedG.preedit.startsWith('g'), isTrue);
+      expect(RegExp(r'[2-9]').hasMatch(pinnedG.preedit), isFalse);
+      expect(pinnedG.possibleSyllables, isNotEmpty);
+
+      // Live T9 65 -> pin 'm' (a 1-letter valid syllable) still matches abbrev words ("美丽"/"没有")!
+      bridge.handleInput({'kind': 'clear'});
+      for (final d in [6, 5]) {
+        snap = bridge.handleInput({'kind': 't9_digit', 'digit': d});
+      }
+      final mIdx = snap.possibleSyllables.indexWhere((s) => s.syllable == 'm');
+      if (mIdx >= 0) {
+        final pinnedM = bridge.handleInput({'kind': 'select_possible_syllable', 'index': mIdx});
+        expect(pinnedM.candidates, isNotEmpty);
+        expect(RegExp(r'[2-9]').hasMatch(pinnedM.preedit), isFalse);
+      }
+
+      // Live T9 4444 -> 哈哈哈哈 ("h'h'h'h"), and unmatched digits NEVER leak digits into preedit.
       bridge.handleInput({'kind': 'clear'});
       for (final d in [4, 4, 4, 4]) {
         snap = bridge.handleInput({'kind': 't9_digit', 'digit': d});
@@ -305,5 +569,43 @@ void main() {
     } finally {
       bridge.dispose();
     }
+  });
+
+  testWidgets('full-stack UI + live Rust FFI: symbol tap never shows Chinese candidates or F1 AI',
+      (tester) async {
+    if (!Platform.isLinux) return;
+    if (!File('../rust/target/release/libboxime_ffi.so').existsSync() ||
+        !File('../bench/work/wanxiang.bxlex').existsSync()) {
+      return;
+    }
+
+    final editor = SimulatorEditor(() {});
+    final controller = KeyboardController(BoximeBridge.open(), editor);
+    addTearDown(() {
+      controller.dispose();
+      editor.dispose();
+    });
+
+    await tester.pumpWidget(_wrapSurface(controller, width: 412, height: 360));
+    controller.switchLayout(KeyboardKind.symbol);
+    await tester.pumpAndSettle();
+
+    // Lock symbol panel, tap English category -> tap "(", verify zero Chinese candidates appear even after poll interval!
+    await tester.tap(find.text('锁定'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('英文'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('('));
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.pumpAndSettle();
+
+    expect(editor.text, '()');
+    expect(editor.selection.baseOffset, 1);
+    expect(controller.snapshot.candidates, isEmpty);
+    expect(find.text('的'), findsNothing);
+    expect(find.text('了'), findsNothing);
+    expect(find.text('是'), findsNothing);
+    expect(find.text('F1 AI'), findsNothing);
+    expect(find.byIcon(Icons.expand_more), findsNothing);
   });
 }

@@ -38,6 +38,12 @@ fn fixture() -> Lexicon {
         ("泥潭", "ni tan", 500),
         ("你先", "ni xian", 18000),
         ("你西安", "ni xi an", 500000),
+        ("后来", "hou lai", 90000),
+        ("根据", "gen ju", 80000),
+        ("后", "hou", 50000),
+        ("来", "lai", 50000),
+        ("根", "gen", 50000),
+        ("据", "ju", 50000),
     ] {
         b.add_pinyin(word, code, w as f32).unwrap();
     }
@@ -267,4 +273,32 @@ fn single_initials_share_the_page_limit() {
     assert!(page.has_more_singles);
     assert_eq!(page[0].text, "你");
     assert!(page[0].is_abbreviation);
+}
+
+#[test]
+fn t9_pinned_initial_restricts_candidates_and_advances_sidebar() {
+    let lex = fixture();
+    let cfg = EngineConfig::default();
+    let raw = decode_t9(&lex, "45", &[], &cfg, 0);
+    assert_eq!(raw[0].text, "后来");
+    assert_eq!(raw.preedit, "h'l");
+    assert_eq!(raw.possible_syllables[0].syllable, "h");
+
+    let pin_g = PinnedSyllable {
+        raw_start: 0,
+        raw_end: 1,
+        syllable: "g".into(),
+    };
+    let filtered = decode_t9(&lex, "45", &[pin_g], &cfg, 0);
+    assert_eq!(filtered[0].text, "根据");
+    assert_eq!(filtered.preedit, "g'j");
+    assert!(filtered.iter().all(|c| c.text != "后来"));
+    assert_eq!(filtered.possible_syllables[0].syllable, "j");
+    assert_eq!(
+        (
+            filtered.possible_syllables[0].raw_start,
+            filtered.possible_syllables[0].raw_end
+        ),
+        (1, 2)
+    );
 }

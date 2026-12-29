@@ -12,6 +12,8 @@ class MockBoximeBridge implements BoximeBridge {
     '64426':'你好 你号 拟好','nihao':'你好 你号 拟好',
     '6666':'默默 陌陌 嬷嬷 摸摸 脉脉 墨墨',
     '45':'后来 根据 国家 感觉 更加',
+    'hl':'后来 好了',
+    'gj':'根据 国家',
     '426':'好 号 浩 豪','hao':'好 号 浩 豪',
     '94664':'中 钟 种 重','zhong':'中 钟 种 重',
     '94664486':'中国 中国人','zhongguo':'中国 中国人',
@@ -30,8 +32,9 @@ class MockBoximeBridge implements BoximeBridge {
   List<String> get _choices {
     if(_raw.isEmpty) return [];
     if(_mode['type']=='english') return [_raw];
-    final words=_samples[_raw]?.split(' ')??[_raw];
-    return {...words,_raw,..._singles.split('').take(_more?_singles.length:26)}.toList();
+    final words=_samples[_raw]?.split(' ')??const <String>[];
+    final includeRaw = _mode['type'] != 'pinyin_t9' && words.isEmpty;
+    return {...words, if (includeRaw) _raw, ..._singles.split('').take(_more?_singles.length:26)}.toList();
   }
 
   @override
@@ -46,10 +49,20 @@ class MockBoximeBridge implements BoximeBridge {
       case 'backspace':if(_raw.isNotEmpty) _raw=_raw.substring(0,_raw.length-1);
       case 'clear':_raw='';
       case 'load_more_singles':_more=true;
-      case 'select_possible_syllable':_raw=['ni','mi'][input['index'] as int];
+      case 'select_possible_syllable':
+        if (_raw == '45') {
+          _raw = ['hl', 'gj'][input['index'] as int];
+        } else {
+          _raw = ['ni', 'mi'][input['index'] as int];
+        }
       case 'select_candidate':commit=_choices[input['index'] as int];
       case 'space':commit=_choices.firstOrNull??' ';
-      case 'enter':commit=_raw.isEmpty?'\n':_raw;
+      case 'enter':
+        commit = _raw.isEmpty
+            ? '\n'
+            : _mode['type'] == 'pinyin_t9'
+                ? (_choices.firstOrNull ?? _t9Pinyin(_raw))
+                : _raw;
       case 'commit_text':commit=(_choices.firstOrNull??'')+(input['text'] as String);
       case 'commit_pair':commit=(_choices.firstOrNull??'')+(input['open'] as String)+(input['close'] as String);
     }
@@ -61,7 +74,8 @@ class MockBoximeBridge implements BoximeBridge {
     return EngineSnapshot(generation:++_generation,mode:_mode,rawInput:_raw,preedit:preedit,
       candidates:candidates,possibleSyllables:_raw=='64'?const [
         PossibleSyllable(0,2,'ni',1),PossibleSyllable(0,2,'mi',0.8)]:_raw=='6666'?const [
-        PossibleSyllable(0,2,'mo',1),PossibleSyllable(0,2,'no',0.8),PossibleSyllable(0,1,'o',0.5)]:const [],
+        PossibleSyllable(0,2,'mo',1),PossibleSyllable(0,2,'no',0.8),PossibleSyllable(0,1,'o',0.5)]:_raw=='45'?const [
+        PossibleSyllable(0,1,'h',1),PossibleSyllable(0,1,'g',0.8)]:const [],
       hasMoreSingles:!_more&&choices.length>1,committedText:commit,
       latencyUs:clock.elapsedMicroseconds,backendTag:'preview');
   }

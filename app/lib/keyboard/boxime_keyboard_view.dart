@@ -36,18 +36,36 @@ class _Press {
   List<KeyBubbleItem> visualChoices = const [];
   KeyBubbleGeometry? geometry;
   Timer? longPressTimer;
+  Timer? repeatTimer;
+  int repeatTicks = 0;
   double lastX;
   double dragOriginX = 0;
   int selected = 0;
+  int spaceSteps = 0;
   bool bubbleShown = false;
   bool swipe = false;
+  bool handledOnDown = false;
+  bool handledOnLongPress = false;
+  bool spaceScrubbing = false;
 
   _Press(this.key, this.pointer, this.start, this.bounds, this.hostWidth, this.choices)
       : lastX = start.dx;
+
+  void cancelTimers() {
+    longPressTimer?.cancel();
+    longPressTimer = null;
+    repeatTimer?.cancel();
+    repeatTimer = null;
+  }
 }
 
 class _KeyboardState extends State<BoximeKeyboardView> {
   static const _longPressDelay = Duration(milliseconds: 220);
+  static const _backspaceRepeatDelay = Duration(milliseconds: 360);
+  static const _backspaceSlowInterval = Duration(milliseconds: 72);
+  static const _backspaceFastInterval = Duration(milliseconds: 40);
+  static const _spaceScrubActivateDp = 16.0;
+  static const _spaceScrubStepDp = 14.0;
 
   KeyboardController get c => widget.controller;
   ThemePalette get p => c.palette;
@@ -56,7 +74,7 @@ class _KeyboardState extends State<BoximeKeyboardView> {
 
   @override
   void dispose() {
-    _press.value?.longPressTimer?.cancel();
+    _press.value?.cancelTimers();
     _press.dispose();
     _bubble.dispose();
     super.dispose();
@@ -80,6 +98,29 @@ class _KeyboardState extends State<BoximeKeyboardView> {
     _bubble.value = BubblePainter(g, press.visualChoices, press.selected, p);
   }
 
+  void _startBackspaceRepeat(_Press press) {
+    if (press.key.action == null) return;
+    press.handledOnDown = true;
+    c.dispatch(press.key.action!);
+    press.longPressTimer = Timer(_backspaceRepeatDelay, () {
+      if (_press.value != press) return;
+      void tick(Timer t) {
+        if (_press.value != press) {
+          t.cancel();
+          return;
+        }
+        press.repeatTicks += 1;
+        c.dispatch(press.key.action!);
+        if (press.repeatTicks == 8) {
+          t.cancel();
+          press.repeatTimer = Timer.periodic(_backspaceFastInterval, tick);
+        }
+      }
+
+      press.repeatTimer = Timer.periodic(_backspaceSlowInterval, tick);
+    });
+  }
+
   void _down(KeySpec key, Rect bounds, double width, PointerDownEvent event) {
     if (_press.value != null) return;
     final choices = key.bubble.isNotEmpty
@@ -89,6 +130,19 @@ class _KeyboardState extends State<BoximeKeyboardView> {
           ];
     final press = _Press(key, event.pointer, event.position, bounds, width, choices);
     _press.value = press;
+
+    if (key.label == '⌫' && key.action != null) {
+      _startBackspaceRepeat(press);
+      return;
+    }
+    if (key.label == '⇧') {
+      press.longPressTimer = Timer(_longPressDelay, () {
+        if (_press.value != press) return;
+        press.handledOnLongPress = true;
+        c.lockCaps();
+      });
+      return;
+    }
     if (choices.isNotEmpty) {
       press.longPressTimer = Timer(_longPressDelay, () => _openBubble(press));
     }
@@ -99,6 +153,28 @@ class _KeyboardState extends State<BoximeKeyboardView> {
     if (press == null || press.pointer != e.pointer) return;
     press.lastX = e.position.dx;
     final delta = e.position - press.start;
+
+    // Spacebar horizontal cursor scrubbing (Gboard / WeChat pattern) when idle.
+    if (press.key.label == '空格' && c.snapshot.rawInput.isEmpty) {
+      if (!press.spaceScrubbing &&
+          delta.dx.abs() >= _spaceScrubActivateDp &&
+          delta.dx.abs() > delta.dy.abs() * 1.2) {
+        press.spaceScrubbing = true;
+        press.dragOriginX = press.start.dx + delta.dx.sign * _spaceScrubActivateDp;
+        press.spaceSteps = 0;
+        press.cancelTimers();
+      }
+      if (press.spaceScrubbing) {
+        final next = ((e.position.dx - press.dragOriginX) / _spaceScrubStepDp).truncate();
+        if (next != press.spaceSteps) {
+          c.moveCursor(next - press.spaceSteps);
+          c.editor.performHaptic();
+          press.spaceSteps = next;
+        }
+        return;
+      }
+    }
+
     if (press.bubbleShown) {
       final g = press.geometry!;
       final count = press.visualChoices.length;
@@ -127,11 +203,13 @@ class _KeyboardState extends State<BoximeKeyboardView> {
   void _end(PointerEvent e, {bool cancel = false}) {
     final press = _press.value;
     if (press == null || press.pointer != e.pointer) return;
-    press.longPressTimer?.cancel();
+    press.cancelTimers();
     if (!cancel) _move(e);
     _press.value = null;
     _bubble.value = null;
-    if (cancel) return;
+    if (cancel || press.handledOnDown || press.handledOnLongPress || press.spaceScrubbing) {
+      return;
+    }
     if (press.bubbleShown) {
       c.dispatch(press.visualChoices[press.selected].action);
     } else if (press.swipe && press.key.swipeUp != null) {
@@ -200,16 +278,20 @@ class _KeyboardState extends State<BoximeKeyboardView> {
                         palette: p,
                         onMove: c.moveCursor,
                         left: IconButton(
-                          tooltip: 'Switch keyboard',
+                          tooltip: '切换输入法',
                           onPressed: c.editor.requestSwitchIme,
                           icon: const Icon(Icons.language_rounded),
                         ),
                         right: IconButton(
-                          tooltip: 'Punctuation',
-                          onPressed: () => c.switchLayout(
-                            c.kind == KeyboardKind.symbol ? KeyboardKind.t9 : KeyboardKind.symbol,
+                          tooltip: c.kind == KeyboardKind.symbol ? '返回键盘' : '符号面板',
+                          onPressed: () => c.kind == KeyboardKind.symbol
+                              ? c.resumeToBase()
+                              : c.switchLayout(KeyboardKind.symbol),
+                          icon: Icon(
+                            c.kind == KeyboardKind.symbol
+                                ? Icons.keyboard_outlined
+                                : Icons.emoji_symbols_rounded,
                           ),
-                          icon: const Icon(Icons.emoji_symbols_rounded),
                         ),
                       ),
                     ),
@@ -282,6 +364,7 @@ class _KeyboardState extends State<BoximeKeyboardView> {
                       style: TextStyle(
                         color: p.keyText,
                         fontSize: c.kind == KeyboardKind.symbol ? 14 : 19,
+                        fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
                       ),
                     ),
                   ),
@@ -296,7 +379,14 @@ class _KeyboardState extends State<BoximeKeyboardView> {
 
   Widget _grid(KeyVisual v) {
     final symbols = c.category == 0 ? c.recent : v.categories[c.category].symbols;
-    if (symbols.isEmpty) return const Center(child: Text('No recent symbols'));
+    if (symbols.isEmpty) {
+      return Center(
+        child: Text(
+          '暂无最近使用的符号',
+          style: TextStyle(color: p.hintText, fontSize: 14),
+        ),
+      );
+    }
     return LayoutBuilder(
       builder: (_, box) => GridView.builder(
         key: ValueKey(c.category),
@@ -314,6 +404,7 @@ class _KeyboardState extends State<BoximeKeyboardView> {
             color: p.keyBg,
             child: InkWell(
               onTap: () => c.selectSymbol(symbols[i]),
+              borderRadius: BorderRadius.circular(p.cornerRadiusDp),
               child: Center(
                 child: FittedBox(
                   fit: BoxFit.scaleDown,
@@ -327,21 +418,80 @@ class _KeyboardState extends State<BoximeKeyboardView> {
     );
   }
 
+  Widget _keyContent(KeySpec key, Color ink) {
+    if (key.label == '⇧') {
+      return Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(Icons.arrow_upward_rounded, color: ink, size: 22),
+          if (c.isCapsLock)
+            Container(
+              width: 14,
+              height: 2.5,
+              margin: const EdgeInsets.only(top: 1),
+              decoration: BoxDecoration(color: ink, borderRadius: BorderRadius.circular(2)),
+            ),
+        ],
+      );
+    }
+    if (key.label == '中/英') {
+      return Text.rich(
+        TextSpan(children: [
+          TextSpan(
+            text: '中',
+            style: TextStyle(
+              color: c.english ? p.hintText : p.keyText,
+              fontSize: c.english ? 13 : 16,
+              fontWeight: c.english ? FontWeight.w400 : FontWeight.w700,
+            ),
+          ),
+          TextSpan(
+            text: '/',
+            style: TextStyle(color: p.hintText, fontSize: 13),
+          ),
+          TextSpan(
+            text: '英',
+            style: TextStyle(
+              color: c.english ? p.accent : p.hintText,
+              fontSize: c.english ? 16 : 13,
+              fontWeight: c.english ? FontWeight.w700 : FontWeight.w400,
+            ),
+          ),
+        ]),
+      );
+    }
+    final icon = switch (key.label) {
+      '⌫' => Icons.backspace_outlined,
+      '↵' => Icons.keyboard_return_rounded,
+      _ => null,
+    };
+    if (icon != null) {
+      return Icon(icon, color: ink, size: 23);
+    }
+    final function = key.visual.type == 'function';
+    final isClearIdle = key.label == '清空' && c.snapshot.rawInput.isEmpty;
+    final label = c.shift && key.visual.type == 'normal' && key.label.length == 1
+        ? key.label.toUpperCase()
+        : key.label;
+    return Text(
+      label,
+      style: TextStyle(
+        color: isClearIdle ? p.hintText : ink,
+        fontSize: function || label == '空格' ? 15 : 21,
+        fontWeight: FontWeight.w500,
+        letterSpacing: label.length > 1 ? 0.3 : 0,
+      ),
+    );
+  }
+
   Widget _key(KeySpec key, Rect rect, double width) {
     final accent = key.visual.type == 'accent' || (key.label == '⇧' && c.shift);
     final function = key.visual.type == 'function';
     final ink = accent ? p.accentText : p.keyText;
-    final icon = switch (key.label) {
-      '⌫' => Icons.backspace_outlined,
-      '↵' => Icons.keyboard_return_rounded,
-      '⇧' => Icons.arrow_upward_rounded,
-      _ => null,
-    };
-    final label = c.shift ? key.label.toUpperCase() : key.label;
     return Semantics(
       button: true,
       label: key.label,
-      onTap: () => c.dispatch(key.action!),
+      onTap: key.action == null ? null : () => c.dispatch(key.action!),
       child: Listener(
         behavior: HitTestBehavior.opaque,
         onPointerDown: (e) => _down(key, rect, width, e),
@@ -383,17 +533,7 @@ class _KeyboardState extends State<BoximeKeyboardView> {
                   padding: EdgeInsets.fromLTRB(3, key.alt == null ? 0 : 7, 3, 0),
                   child: FittedBox(
                     fit: BoxFit.scaleDown,
-                    child: icon == null
-                        ? Text(
-                            label,
-                            style: TextStyle(
-                              color: ink,
-                              fontSize: function || label == '空格' ? 15 : 21,
-                              fontWeight: FontWeight.w500,
-                              letterSpacing: label.length > 1 ? 0.3 : 0,
-                            ),
-                          )
-                        : Icon(icon, color: ink, size: 23),
+                    child: _keyContent(key, ink),
                   ),
                 ),
               ),

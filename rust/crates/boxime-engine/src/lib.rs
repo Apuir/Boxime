@@ -3,7 +3,7 @@ mod layout;
 mod learning;
 mod native;
 
-use boxime_ai::{AiTask, AiWorker, HeuristicMockBackend};
+use boxime_ai::{AiTask, AiWorker};
 use boxime_core::{
     BoximeResult, Candidate, CandidateKind, CandidateSource, EngineConfig, EngineSnapshot,
     FrameStage, GenerationId, InputMode, KeyInput, PinnedSyllable,
@@ -18,8 +18,21 @@ use std::{
     collections::HashSet,
     path::Path,
     sync::Arc,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Instant, SystemTime, UNIX_EPOCH},
 };
+
+fn is_cjk_ideograph(ch: char) -> bool {
+    matches!(
+        ch as u32,
+        0x3400..=0x4DBF
+            | 0x4E00..=0x9FFF
+            | 0xF900..=0xFAFF
+            | 0x20000..=0x2A6DF
+            | 0x2A700..=0x2B73F
+            | 0x2B740..=0x2B81F
+            | 0x2B820..=0x2CEAF
+    )
+}
 
 fn now_ms() -> u64 {
     SystemTime::now()
@@ -105,15 +118,18 @@ impl BoximeEngine {
         })
     }
 
-    fn default_ai(cfg: &EngineConfig) -> BoximeResult<Option<AiWorker>> {
-        cfg.npu_enabled
-            .then(|| {
-                AiWorker::spawn(
-                    HeuristicMockBackend,
-                    Duration::from_millis(cfg.npu_timeout_ms),
-                )
-            })
-            .transpose()
+    fn default_ai(_cfg: &EngineConfig) -> BoximeResult<Option<AiWorker>> {
+        // Never spawn a mock/heuristic predictor in production. Real neural
+        // inference is attached explicitly via `with_ai_worker` once a verified
+        // model manifest has been loaded.
+        Ok(None)
+    }
+
+    fn can_predict_next_word(&self, allow_nwp: bool) -> bool {
+        allow_nwp
+            && self.raw_input.is_empty()
+            && matches!(self.mode, InputMode::PinyinQwerty | InputMode::PinyinT9)
+            && self.left_context.chars().last().is_some_and(is_cjk_ideograph)
     }
 
     /// Supply a worker with a device-specific backend and deadline before typing.
@@ -156,7 +172,7 @@ impl BoximeEngine {
         if let InputMode::RimeNative { schema_id } = &self.mode {
             return self.select_schema(schema_id.clone(), start);
         }
-        self.fast(None, start)
+        self.fast(None, false, start)
     }
 
     pub fn update_config(&mut self, cfg: EngineConfig) -> BoximeResult<EngineSnapshot> {
@@ -170,14 +186,14 @@ impl BoximeEngine {
         self.cfg = cfg;
         self.advance();
         self.single_batch = 0;
-        Ok(self.fast(None, start))
+        Ok(self.fast(None, false, start))
     }
 
     pub fn reset_user_learning(&mut self) -> BoximeResult<()> {
         self.user_lm.reset()?;
         self.advance();
         self.single_batch = 0;
-        self.fast(None, Instant::now());
+        self.fast(None, false, Instant::now());
         Ok(())
     }
 
@@ -240,6 +256,7 @@ impl BoximeEngine {
             return self.native_input(input, start);
         }
         let mut committed = None;
+        let mut allow_nwp = false;
         if !matches!(input, LoadMoreSingles) {
             self.single_batch = 0;
         }
@@ -262,13 +279,18 @@ impl BoximeEngine {
                 }
             }
             Clear => self.clear(),
-            SelectCandidate { index } => committed = self.select(index),
+            SelectCandidate { index } => {
+                committed = self.select(index);
+                allow_nwp = committed.is_some() && self.raw_input.is_empty();
+            }
             SelectPossibleSyllable { index } => {
-                if let Some(s) = self.last_snapshot.possible_syllables.get(index) {
+                if let Some(s) = self.last_snapshot.possible_syllables.get(index).cloned() {
+                    self.pinned
+                        .retain(|p| p.raw_end <= s.raw_start || p.raw_start >= s.raw_end);
                     self.pinned.push(PinnedSyllable {
                         raw_start: s.raw_start,
                         raw_end: s.raw_end,
-                        syllable: s.syllable.clone(),
+                        syllable: s.syllable,
                     });
                 }
             }
@@ -278,9 +300,19 @@ impl BoximeEngine {
                     self.single_batch = self.single_batch.saturating_add(1);
                 }
             }
-            SetContext { left_context } => self.set_context(left_context),
+            SetContext { left_context } => {
+                self.set_context(left_context);
+                allow_nwp = true;
+            }
             Space if !self.raw_input.is_empty() && !self.last_snapshot.candidates.is_empty() => {
-                committed = self.select(0)
+                committed = self.select(0);
+                allow_nwp = committed.is_some() && self.raw_input.is_empty();
+            }
+            Enter if !self.raw_input.is_empty() && self.mode == InputMode::PinyinT9 => {
+                // Commercial T9 invariant: Enter while composing commits composed
+                // Chinese text, never raw keypad digits like "64426".
+                committed = self.commit_all_t9();
+                allow_nwp = committed.is_some();
             }
             Space | Enter | CommitText { .. } | CommitPair { .. } => {
                 let text = match input {
@@ -295,7 +327,37 @@ impl BoximeEngine {
                 committed = Some(text);
             }
         }
-        self.fast(committed, start)
+        self.fast(committed, allow_nwp, start)
+    }
+
+    fn commit_all_t9(&mut self) -> Option<String> {
+        let mut out = String::new();
+        for _ in 0..16 {
+            if self.raw_input.is_empty() {
+                break;
+            }
+            if let Some(piece) = self.select(0) {
+                out.push_str(&piece);
+                if !self.raw_input.is_empty() {
+                    let decoded = self.decode();
+                    self.last_fast_candidates = decoded.candidates;
+                    let (ranked, _) = self.ranked(&[]);
+                    self.last_snapshot.candidates = ranked;
+                }
+            } else {
+                let fallback = boxime_decoder::lattice::t9_digits_to_pinyin(&self.raw_input);
+                self.clear();
+                if !fallback.is_empty() {
+                    self.commit(&fallback, false);
+                    out.push_str(&fallback);
+                }
+                break;
+            }
+        }
+        if !self.raw_input.is_empty() {
+            self.clear();
+        }
+        (!out.is_empty()).then_some(out)
     }
 
     fn set_context_after_delete(&mut self) {
@@ -391,7 +453,7 @@ impl BoximeEngine {
         apply_batching(&candidates, &self.cfg, self.single_batch + 1)
     }
 
-    fn fast(&mut self, committed: Option<String>, start: Instant) -> EngineSnapshot {
+    fn fast(&mut self, committed: Option<String>, allow_nwp: bool, start: Instant) -> EngineSnapshot {
         if matches!(self.mode, InputMode::RimeNative { .. }) {
             return self.native_snapshot(None, committed, start);
         }
@@ -415,7 +477,7 @@ impl BoximeEngine {
         }
         if self.cfg.npu_enabled
             && let Some(ai) = &self.ai
-            && (!self.last_fast_candidates.is_empty() || !self.left_context.is_empty())
+            && (!self.last_fast_candidates.is_empty() || self.can_predict_next_word(allow_nwp))
         {
             ai.submit(AiTask {
                 generation: self.generation,
@@ -450,6 +512,9 @@ impl BoximeEngine {
         frame.backend_tag = result.backend_name;
         frame.latency_us = result.latency_us;
         if self.raw_input.is_empty() {
+            if !self.can_predict_next_word(true) {
+                return None;
+            }
             frame.candidates = result
                 .predictions
                 .into_iter()
