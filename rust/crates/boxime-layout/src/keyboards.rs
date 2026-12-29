@@ -272,15 +272,15 @@ pub fn build_qwerty(
             let mut key = KeySpec::key(0.10, &lower, KeyVisual::Normal, input.clone())
                 .with_alt(alt, alternate.clone());
             if with_bubble {
-                // Index 0 matches the top-right key hint (Gboard long-press convention):
-                // holding and releasing commits the hint directly; sliding picks case variants.
+                // Qwerty 3-item bubble puts the top-right hint dead center (index 1):
+                // hold & release = hint, slide left = lowercase, slide right = uppercase.
                 key.bubble = vec![
+                    KeyBubbleItem::new(&lower, input),
                     KeyBubbleItem::new(alt, alternate),
                     KeyBubbleItem::new(
                         &upper.to_string(),
                         KeyAction::Input(KeyInput::Char { ch: upper }),
                     ),
-                    KeyBubbleItem::new(&lower, input),
                 ];
             }
             keys.push(key);

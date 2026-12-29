@@ -193,11 +193,11 @@ void main() {
     await tester.pumpAndSettle();
     expect(editor.commits, contains('6'));
 
-    // Hold key 6 and slide left into adjacent cell -> commits "m".
+    // Hold key 6 and slide right 1 step -> commits "m".
     editor.commits.clear();
     final slide = await tester.startGesture(center);
     await tester.pump(const Duration(milliseconds: 260));
-    await slide.moveBy(const Offset(-44, 0));
+    await slide.moveBy(const Offset(36, 0));
     await tester.pump();
     await slide.up();
     await tester.pumpAndSettle();
@@ -223,18 +223,18 @@ void main() {
       final craft = bridge.palette(ThemeStyle.craft, false);
       expect(craft.accent.toARGB32(), 0xffd97724);
 
-      // Gesture & Gboard right-edge bubble anchoring via dart:ffi
+      // Gesture & centered Gboard bubble geometry via dart:ffi
       expect(bridge.isSwipeUp(4, 72, 60), isTrue);
       expect(bridge.isSwipeUp(60, 72, 60), isFalse);
-      final leftBubble = bridge.bubble(const Rect.fromLTWH(20, 0, 36, 52), 400, 3);
-      expect(leftBubble.body.top, lessThan(0));
-      expect(leftBubble.reversed, isFalse);
-      expect(leftBubble.defaultIndex, 0);
+      final qBubble = bridge.bubble(const Rect.fromLTWH(180, 0, 40, 52), 400, 3);
+      expect(qBubble.body.top, lessThan(0));
+      expect(qBubble.body.center.dx, closeTo(200, 0.5));
+      expect(qBubble.defaultIndex, 1);
 
-      final rightBubble = bridge.bubble(const Rect.fromLTWH(310, 60, 70, 52), 400, 4);
-      expect(rightBubble.reversed, isTrue);
-      expect(rightBubble.defaultIndex, 3);
-      expect(rightBubble.hitIndex(345), 3);
+      final t9Bubble = bridge.bubble(const Rect.fromLTWH(165, 60, 70, 52), 400, 4);
+      expect(t9Bubble.body.center.dx, closeTo(200, 0.5));
+      expect(t9Bubble.reversed, isFalse);
+      expect(t9Bubble.defaultIndex, 0);
 
       // Live Qwerty decoding: nihao -> 你好 with segmented pinyin preedit
       bridge.setMode({'type': 'pinyin_qwerty'});
@@ -254,6 +254,30 @@ void main() {
       expect(snap.candidates.first.text, '默默');
       expect(snap.preedit, "mo'mo");
       expect(snap.possibleSyllables.first.syllable, 'mo');
+
+      // Live T9 abbrev: 45 -> 后来 (preedit "h'l", sidebar starts with "h"),
+      // 4444 -> 哈哈哈哈 ("h'h'h'h"), and unmatched digits NEVER leak digits into preedit.
+      bridge.handleInput({'kind': 'clear'});
+      for (final d in [4, 5]) {
+        snap = bridge.handleInput({'kind': 't9_digit', 'digit': d});
+      }
+      expect(snap.candidates.first.text, '后来');
+      expect(snap.preedit, "h'l");
+      expect(snap.possibleSyllables.first.syllable, 'h');
+
+      bridge.handleInput({'kind': 'clear'});
+      for (final d in [4, 4, 4, 4]) {
+        snap = bridge.handleInput({'kind': 't9_digit', 'digit': d});
+      }
+      expect(snap.candidates.first.text, '哈哈哈哈');
+      expect(snap.preedit, "h'h'h'h");
+
+      bridge.handleInput({'kind': 'clear'});
+      for (final d in [4, 5, 7, 8, 9]) {
+        snap = bridge.handleInput({'kind': 't9_digit', 'digit': d});
+      }
+      expect(RegExp(r'[2-9]').hasMatch(snap.preedit), isFalse,
+          reason: 'T9 preedit must never contain raw digits: ${snap.preedit}');
 
       // Live T9 decoding: 64426 -> 你好 (ni'hao), 9436 -> 真 (zhen)
       bridge.handleInput({'kind': 'clear'});

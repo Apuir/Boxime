@@ -136,19 +136,14 @@ impl KeyBubbleGeometry {
         let width = ideal_width.min(available);
         let cell_width = ((width - pad * 2.0).max(0.0)) / item_count as f32;
 
-        // Try anchoring logical item 0 directly above the pressed key (expanding right).
-        // If that overflows the right margin, flip to RTL expansion so item 0 stays on the
-        // rightmost slot directly above the finger.
-        let ltr_left = center - pad - cell_width * 0.5;
-        let rtl_right = center + pad + cell_width * 0.5;
+        // Always center the floating capsule symmetrically over the pressed key
+        // (clamping gracefully only near screen margins) so it never looks skewed.
         let max_left = margin + (available - width).max(0.0);
-        let (left, default_index, reversed) = if item_count > 1 && ltr_left + width > screen_width - margin {
-            let left = (rtl_right - width).clamp(margin, max_left);
-            (left, item_count - 1, true)
-        } else {
-            let left = ltr_left.clamp(margin, max_left);
-            (left, 0, false)
-        };
+        let left = (center - width * 0.5).clamp(margin, max_left);
+        // 3-item Qwerty bubbles place the hint in the middle slot (index 1, dead center);
+        // T9 bubbles place the digit hint at index 0 ([3, d, e, f]).
+        let default_index = if item_count == 3 { 1 } else { 0 };
+        let reversed = false;
 
         let anchor_x = left + pad + cell_width * (default_index as f32 + 0.5);
         let height = body_height.max(0.0);

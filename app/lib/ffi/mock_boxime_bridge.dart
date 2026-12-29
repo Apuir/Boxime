@@ -11,15 +11,18 @@ class MockBoximeBridge implements BoximeBridge {
     'ni':'你 尼 拟 泥 妮 倪 逆 倪好 霓 腻',
     '64426':'你好 你号 拟好','nihao':'你好 你号 拟好',
     '6666':'默默 陌陌 嬷嬷 摸摸 脉脉 墨墨',
+    '45':'后来 根据 国家 感觉 更加',
     '426':'好 号 浩 豪','hao':'好 号 浩 豪',
     '94664':'中 钟 种 重','zhong':'中 钟 种 重',
     '94664486':'中国 中国人','zhongguo':'中国 中国人',
   };
   static const _preedits={
     '64':'ni','ni':'ni','64426':"ni'hao",'nihao':"ni'hao",
-    '6666':"mo'mo",'426':'hao','hao':'hao','94664':'zhong',
+    '6666':"mo'mo",'45':"h'l",'426':'hao','hao':'hao','94664':'zhong',
     '94664486':"zhong'guo",'zhongguo':"zhong'guo",
   };
+  static const _t9Fallback={'2':'a','3':'d','4':'g','5':'j','6':'m','7':'p','8':'t','9':'w'};
+  static String _t9Pinyin(String raw)=>raw.split('').map((c)=>_t9Fallback[c]??c).join("'");
   static const _singles='你的我他好是和中人了来有为这在上大国个到说们要会也能你们早安世界今天明天输入法见爱很高兴认识再';
   @override
   EngineSnapshot setMode(Json mode){ _mode=mode; _raw=''; _more=false; return EngineSnapshot(mode:mode,generation:++_generation,backendTag:'preview'); }
@@ -54,7 +57,7 @@ class MockBoximeBridge implements BoximeBridge {
     if(kind!='load_more_singles') _more=false;
     final choices=_choices;
     final candidates=List.generate(choices.length,(i)=>Candidate(id:i,text:choices[i],consumedLen:_raw.length));
-    final preedit=_mode['type']=='english'?_raw:(_preedits[_raw]??_raw);
+    final preedit=_mode['type']=='english'?_raw:(_preedits[_raw]??(_mode['type']=='pinyin_t9'?_t9Pinyin(_raw):_raw));
     return EngineSnapshot(generation:++_generation,mode:_mode,rawInput:_raw,preedit:preedit,
       candidates:candidates,possibleSyllables:_raw=='64'?const [
         PossibleSyllable(0,2,'ni',1),PossibleSyllable(0,2,'mi',0.8)]:_raw=='6666'?const [
@@ -104,14 +107,11 @@ class MockBoximeBridge implements BoximeBridge {
     final w=math.min(avail,42.0*count+pad*2);
     final cell=math.max(0.0,w-pad*2)/count;
     final center=key.center.dx;
-    final ltrLeft=center-pad-cell*0.5;
-    final rtlRight=center+pad+cell*0.5;
     final maxLeft=margin+math.max(0.0,avail-w);
-    final reversed=count>1 && ltrLeft+w>width-margin;
-    final x=(reversed?rtlRight-w:ltrLeft).clamp(margin,maxLeft);
-    final defIdx=reversed?count-1:0;
+    final x=(center-w*0.5).clamp(margin,maxLeft);
+    final defIdx=count==3?1:0;
     final anchor=x+pad+cell*(defIdx+0.5);
-    return KeyBubbleGeometry(Rect.fromLTWH(x,key.top-6-48,w,48),pad,anchor,key.top,6,count,defIdx,reversed);
+    return KeyBubbleGeometry(Rect.fromLTWH(x,key.top-6-48,w,48),pad,anchor,key.top,6,count,defIdx,false);
   }
   @override
   bool isSwipeUp(double dx,double dy,double height,{double ratio=1,double directionTan=1.5,double slop=8}){

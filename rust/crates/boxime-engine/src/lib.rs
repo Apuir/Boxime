@@ -485,6 +485,7 @@ impl BoximeEngine {
         if self.mode == InputMode::English {
             return self.raw_input.clone();
         }
+        let t9 = self.mode == InputMode::PinyinT9;
         if let Some(head) = candidates.first()
             && let Some(py) = head.pinyin.as_deref()
             && !py.is_empty()
@@ -494,14 +495,25 @@ impl BoximeEngine {
             }
             if self.raw_input.is_char_boundary(head.consumed_len) {
                 let tail = self.raw_input[head.consumed_len..].trim_start_matches('\'');
-                if !tail.is_empty() {
-                    return format!("{py}'{tail}");
+                let tail_py = if t9 {
+                    boxime_decoder::lattice::t9_digits_to_pinyin(tail)
+                } else {
+                    tail.to_string()
+                };
+                if !tail_py.is_empty() {
+                    return format!("{py}'{tail_py}");
                 }
                 return py.to_string();
             }
         }
         if !fallback.is_empty() {
-            fallback.to_string()
+            if t9 && fallback.bytes().any(|b| (b'2'..=b'9').contains(&b)) {
+                boxime_decoder::lattice::t9_digits_to_pinyin(fallback)
+            } else {
+                fallback.to_string()
+            }
+        } else if t9 {
+            boxime_decoder::lattice::t9_digits_to_pinyin(&self.raw_input)
         } else {
             self.raw_input.clone()
         }

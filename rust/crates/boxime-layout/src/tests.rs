@@ -192,11 +192,11 @@ fn qwerty_bubbles_match_the_letter_and_swipe_action() {
         assert_eq!(keys.len(), count);
         for key in keys.iter().filter(|k| k.visual == KeyVisual::Normal) {
             assert_eq!(key.bubble.len(), 3);
-            assert_eq!(key.bubble[0].label, *key.alt.as_ref().unwrap());
-            assert_eq!(key.bubble[1].label, key.label.to_uppercase());
-            assert_eq!(key.bubble[2].label, key.label);
-            assert_eq!(key.swipe_up.as_ref(), Some(&key.bubble[0].action));
-            alts.push_str(&key.bubble[0].label);
+            assert_eq!(key.bubble[0].label, key.label);
+            assert_eq!(key.bubble[1].label, *key.alt.as_ref().unwrap());
+            assert_eq!(key.bubble[2].label, key.label.to_uppercase());
+            assert_eq!(key.swipe_up.as_ref(), Some(&key.bubble[1].action));
+            alts.push_str(&key.bubble[1].label);
         }
     }
     assert_eq!(alts, "1234567890!@#$%&*()'/-_:;?");
@@ -296,30 +296,31 @@ fn swipe_requires_distance_slop_and_direction() {
 }
 
 #[test]
-fn top_row_bubble_stays_above_with_smart_edge_anchoring() {
-    // Left-edge key expands rightward with default item at index 0.
-    let left_b = KeyBubbleGeometry::compute(10.0, 0.0, 40.0, 400.0, 1.0, 4);
-    assert!(left_b.body.bottom() < 0.0);
-    assert_eq!(left_b.body.height, KeyBubbleGeometry::BODY_HEIGHT_DP);
-    assert!(!left_b.reversed);
-    assert_eq!(left_b.default_index, 0);
-    assert!(left_b.body.left >= KeyBubbleGeometry::SCREEN_MARGIN_DP);
+fn top_row_bubble_stays_above_and_centered_symmetrically() {
+    // Center key sits symmetrically centered directly over key_center.
+    let mid = KeyBubbleGeometry::compute(165.0, 0.0, 70.0, 400.0, 1.0, 4);
+    assert!(mid.body.bottom() < 0.0);
+    assert_eq!(mid.body.height, KeyBubbleGeometry::BODY_HEIGHT_DP);
+    near(mid.body.left + mid.body.width * 0.5, 200.0);
+    assert!(!mid.reversed);
+    assert_eq!(mid.default_index, 0);
 
-    // Right-edge key (e.g. T9 key 6/9 or Qwerty 'p') expands leftward so the
-    // default item stays directly above the finger at index item_count - 1.
+    // 3-item Qwerty bubble selects middle slot (index 1) dead center over key.
+    let q = KeyBubbleGeometry::compute(180.0, 0.0, 40.0, 400.0, 1.0, 3);
+    near(q.body.left + q.body.width * 0.5, 200.0);
+    assert_eq!(q.default_index, 1);
+
+    // Right-edge key clamps smoothly inside screen margin without skewing outward.
     let right_b = KeyBubbleGeometry::compute(310.0, 0.0, 70.0, 400.0, 1.0, 4);
     assert!(right_b.body.bottom() < 0.0);
-    assert!(right_b.reversed);
-    assert_eq!(right_b.default_index, 3);
     assert!(right_b.body.right() <= 400.0 - KeyBubbleGeometry::SCREEN_MARGIN_DP + 1e-4);
-    assert_eq!(right_b.hit_index(310.0 + 35.0), 3);
 }
 
 #[test]
 fn bubble_hit_testing_clamps_to_visible_choices() {
-    let bubble = KeyBubbleGeometry::compute(60.0, 120.0, 60.0, 360.0, 1.0, 3);
+    let bubble = KeyBubbleGeometry::compute(150.0, 120.0, 60.0, 360.0, 1.0, 3);
     assert!(!bubble.reversed);
-    assert_eq!(bubble.default_index, 0);
+    assert_eq!(bubble.default_index, 1);
     assert_eq!(bubble.hit_index(-5.0), 0);
     assert_eq!(bubble.hit_index(bubble.body.left + bubble.padding + 10.0), 0);
     assert_eq!(bubble.hit_index(bubble.body.left + bubble.body.width * 0.5), 1);

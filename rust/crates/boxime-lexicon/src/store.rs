@@ -4,7 +4,8 @@ use crate::{
 };
 use boxime_core::{BoximeError, BoximeResult};
 use memmap2::Mmap;
-use std::{fs::File, ops::Range, path::Path};
+use smallvec::SmallVec;
+use std::{collections::HashMap, fs::File, ops::Range, path::Path, sync::OnceLock};
 
 enum Backing {
     Owned(Vec<u8>),
@@ -33,6 +34,7 @@ pub struct MmapLexicon {
     abbrev: Index,
     t9: Index,
     english: Index,
+    char_readings: OnceLock<HashMap<char, SmallVec<[SyllableId; 3]>>>,
 }
 
 fn invalid() -> BoximeError {
@@ -248,6 +250,7 @@ impl MmapLexicon {
             abbrev,
             t9,
             english,
+            char_readings: OnceLock::new(),
         })
     }
     pub fn text(&self, entry: &WordEntry) -> &str {
@@ -300,5 +303,44 @@ impl MmapLexicon {
             true,
             limit,
         )
+    }
+
+    /// Lazily indexes single-character readings from the mapped single-char table so
+    /// T9 abbreviation candidates (e.g. `45` -> "后来") can display real pinyin initials (`h'l`).
+    pub fn char_initial_for_t9(&self, ch: char, digit: u8) -> Option<char> {
+        let map = self.char_readings.get_or_init(|| {
+            let mut m: HashMap<char, SmallVec<[SyllableId; 3]>> = HashMap::new();
+            for id in 0..SYLLABLES.len() {
+                for entry in self.lookup_single_chars(id as SyllableId, 0, usize::MAX) {
+                    let mut chars = self.text(entry).chars();
+                    if let (Some(c), None) = (chars.next(), chars.next()) {
+                        let list = m.entry(c).or_default();
+                        if !list.contains(&(id as SyllableId)) && list.len() < 4 {
+                            list.push(id as SyllableId);
+                        }
+                    }
+                }
+            }
+            m
+        });
+        let (lo, hi) = match digit {
+            b'2' => (b'a', b'c'),
+            b'3' => (b'd', b'f'),
+            b'4' => (b'g', b'i'),
+            b'5' => (b'j', b'l'),
+            b'6' => (b'm', b'o'),
+            b'7' => (b'p', b's'),
+            b'8' => (b't', b'v'),
+            b'9' => (b'w', b'z'),
+            _ => return None,
+        };
+        let ids = map.get(&ch)?;
+        for &id in ids {
+            let b = SYLLABLES[id as usize].as_bytes()[0];
+            if (lo..=hi).contains(&b) {
+                return Some(b as char);
+            }
+        }
+        None
     }
 }

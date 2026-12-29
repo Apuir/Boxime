@@ -90,8 +90,8 @@ fn layout_palette_and_gesture_contract() {
         let b: KeyBubbleGeometry = take(boxime_bubble_geometry(
             320, 270., 80., 320., 120., 50., 4, 48., 8., 5.,
         ));
-        assert!(b.reversed);
-        assert_eq!(b.default_index, 3);
+        assert!(!b.reversed);
+        assert_eq!(b.default_index, 0);
         assert!((b.body.width - 210.).abs() < 1e-3);
         assert!((b.body.right() - 312.).abs() < 1e-3);
         assert_eq!(b.pointer_y, 80.);

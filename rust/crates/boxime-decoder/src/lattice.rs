@@ -246,6 +246,35 @@ impl Lattice {
                 score,
             });
         }
+        if choices.is_empty() && self.t9 && i < self.end() {
+            // Abbreviation-only T9 start (e.g. "45"): surface valid Mandarin initials for
+            // the current digit instead of dropping the sidebar back to punctuation.
+            if let Some((digit, end)) = self.nodes[i].initial {
+                let letters: &[&str] = match digit {
+                    b'2' => &["a", "b", "c"],
+                    b'3' => &["d", "e", "f"],
+                    b'4' => &["g", "h"],
+                    b'5' => &["j", "k", "l"],
+                    b'6' => &["m", "n", "o"],
+                    b'7' => &["p", "q", "r", "s"],
+                    b'8' => &["t"],
+                    b'9' => &["w", "x", "y", "z"],
+                    _ => &[],
+                };
+                for (rank, &sym) in letters.iter().enumerate() {
+                    let mut score = -(rank as f32) * 0.1;
+                    if preferred_first == Some(sym) {
+                        score += 5.0;
+                    }
+                    choices.push(PossibleSyllable {
+                        raw_start: i,
+                        raw_end: end,
+                        syllable: sym.into(),
+                        score,
+                    });
+                }
+            }
+        }
         choices.sort_by(|a, b| b.score.total_cmp(&a.score));
         choices
     }
@@ -472,6 +501,7 @@ fn insert<'a>(beam: &mut Vec<Path<'a>>, path: Path<'a>) {
 fn search<'a>(
     graph: &Lattice,
     lex: &'a Lexicon,
+    raw: &str,
     initial_cost: Option<f32>,
 ) -> (Beams<'a>, Vec<Candidate>) {
     let mut beams: Beams = vec![Vec::new(); graph.nodes.len()];
@@ -498,9 +528,13 @@ fn search<'a>(
                 let score = log_freq(entry.weight) + word.cost;
                 let text = lex.text(entry);
                 if start == graph.start && word.end < graph.end() && text.chars().nth(1).is_some() {
+                    let prefix_py = word_pinyin.clone().or_else(|| {
+                        let fb = format_raw_abbrev(lex, text, raw, start, word.end, graph.t9);
+                        (!fb.is_empty()).then_some(fb)
+                    });
                     prefixes.push(candidate_with_pinyin(
                         text.into(),
-                        word_pinyin.clone(),
+                        prefix_py,
                         word.end,
                         word.count,
                         score,
@@ -540,23 +574,92 @@ fn search<'a>(
     (beams, prefixes)
 }
 
-fn format_raw_abbrev(raw: &str, start: usize, end: usize) -> String {
+fn t9_fallback_letter(digit: u8) -> char {
+    match digit {
+        b'2' => 'a',
+        b'3' => 'd',
+        b'4' => 'g',
+        b'5' => 'j',
+        b'6' => 'm',
+        b'7' => 'p',
+        b'8' => 't',
+        b'9' => 'w',
+        other => other as char,
+    }
+}
+
+/// Converts any unparsed T9 digit string into readable pinyin letters so Chinese
+/// preedit never displays raw keypad digits (`2..=9`).
+pub fn t9_digits_to_pinyin(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut i = 0;
+    let mut parts: SmallVec<[String; 8]> = SmallVec::new();
+    while i < bytes.len() {
+        if bytes[i] == b'\'' {
+            i += 1;
+            continue;
+        }
+        if !(b'2'..=b'9').contains(&bytes[i]) {
+            let start = i;
+            while i < bytes.len() && bytes[i] != b'\'' && !(b'2'..=b'9').contains(&bytes[i]) {
+                i += 1;
+            }
+            if let Some(seg) = raw.get(start..i)
+                && !seg.is_empty()
+            {
+                parts.push(seg.to_owned());
+            }
+            continue;
+        }
+        // Greedy longest valid Mandarin syllable prefix when available.
+        let mut matched: Option<(&'static str, usize)> = None;
+        let max_len = MAX_SYLLABLE_LEN.min(bytes.len() - i);
+        for len in (2..=max_len).rev() {
+            if !bytes[i..i + len].iter().all(|b| (b'2'..=b'9').contains(b)) {
+                continue;
+            }
+            if let Some(&id) = boxime_lexicon::pinyin::t9_syllables(&raw[i..i + len]).first() {
+                matched = Some((SYLLABLES[id as usize], len));
+                break;
+            }
+        }
+        if let Some((syl, len)) = matched {
+            parts.push(syl.to_owned());
+            i += len;
+        } else {
+            parts.push(t9_fallback_letter(bytes[i]).to_string());
+            i += 1;
+        }
+    }
+    parts.join("'")
+}
+
+fn format_raw_abbrev(lex: &Lexicon, text: &str, raw: &str, start: usize, end: usize, t9: bool) -> String {
     let slice = raw.get(start..end).unwrap_or("");
-    let cleaned: Vec<char> = slice.chars().filter(|&c| c != '\'').collect();
-    if cleaned.len() <= 1 {
-        return cleaned.into_iter().collect();
+    let cleaned: Vec<u8> = slice.bytes().filter(|&b| b != b'\'').collect();
+    if cleaned.is_empty() {
+        return String::new();
     }
     let mut out = String::with_capacity(cleaned.len() * 2);
-    for (i, ch) in cleaned.into_iter().enumerate() {
+    let chars: SmallVec<[char; 8]> = text.chars().collect();
+    for (i, &b) in cleaned.iter().enumerate() {
         if i > 0 {
             out.push('\'');
         }
-        out.push(ch);
+        if t9 && (b'2'..=b'9').contains(&b) {
+            let ch = chars
+                .get(i)
+                .and_then(|&c| lex.char_initial_for_t9(c, b))
+                .unwrap_or_else(|| t9_fallback_letter(b));
+            out.push(ch);
+        } else {
+            out.push(b as char);
+        }
     }
     out
 }
 
-fn complete(beams: &Beams, end: usize, raw: &str) -> Vec<Candidate> {
+fn complete(beams: &Beams, end: usize, raw: &str, lex: &Lexicon, t9: bool) -> Vec<Candidate> {
     let mut output = Vec::new();
     for path in &beams[end] {
         let mut parts = SmallVec::<[&str; 8]>::new();
@@ -567,7 +670,8 @@ fn complete(beams: &Beams, end: usize, raw: &str) -> Vec<Candidate> {
             if let Some(py) = format_syllables(step.syllables.as_slice()) {
                 py_parts.push(py);
             } else {
-                let fallback = format_raw_abbrev(raw, step.raw_start, step.raw_end);
+                let fallback =
+                    format_raw_abbrev(lex, step.last, raw, step.raw_start, step.raw_end, t9);
                 if !fallback.is_empty() {
                     py_parts.push(fallback);
                 }
@@ -607,6 +711,7 @@ fn complete(beams: &Beams, end: usize, raw: &str) -> Vec<Candidate> {
 fn singles(
     graph: &Lattice,
     lex: &Lexicon,
+    raw: &str,
     initial_cost: Option<f32>,
     limit: usize,
     results: &mut Vec<Candidate>,
@@ -680,9 +785,23 @@ fn singles(
         if seen.len() > limit {
             return true;
         }
+        let py = format_syllables(syllables.as_slice()).or_else(|| {
+            if graph.t9 {
+                Some(format_raw_abbrev(
+                    lex,
+                    text,
+                    raw,
+                    graph.start,
+                    end,
+                    true,
+                ))
+            } else {
+                None
+            }
+        });
         results.push(candidate_with_pinyin(
             text.into(),
-            format_syllables(syllables.as_slice()),
+            py,
             end,
             1,
             log_freq(entries[0].weight) + cost,
@@ -704,7 +823,11 @@ fn decode(
 ) -> DecodeResult {
     let Some(graph) = Lattice::build(raw, pinned, cfg, t9) else {
         return DecodeResult {
-            preedit: raw.to_owned(),
+            preedit: if t9 {
+                t9_digits_to_pinyin(raw)
+            } else {
+                raw.to_owned()
+            },
             ..DecodeResult::default()
         };
     };
@@ -716,12 +839,12 @@ fn decode(
     } else {
         Some(INITIAL_COST)
     };
-    let (mut beams, mut prefixes) = search(&graph, lex, initials);
+    let (mut beams, mut prefixes) = search(&graph, lex, raw, initials);
     if t9 && !short && cfg.enable_abbreviation && beams[graph.end()].is_empty() {
         initials = Some(INITIAL_COST);
-        (beams, prefixes) = search(&graph, lex, initials);
+        (beams, prefixes) = search(&graph, lex, raw, initials);
     }
-    let mut candidates = complete(&beams, graph.end(), raw);
+    let mut candidates = complete(&beams, graph.end(), raw, lex, t9);
     prefixes.sort_by(|a, b| {
         b.score
             .total_cmp(&a.score)
@@ -735,7 +858,7 @@ fn decode(
         .single_char_floor
         .max(1)
         .saturating_mul(batch.saturating_add(1));
-    let has_more_singles = singles(&graph, lex, initials, limit, &mut candidates);
+    let has_more_singles = singles(&graph, lex, raw, initials, limit, &mut candidates);
     candidates.sort_by(|a, b| {
         let tier = |c: &Candidate| {
             if c.consumed_len == raw.len() {
@@ -770,12 +893,19 @@ fn decode(
             py.to_owned()
         } else {
             let tail = raw[head.consumed_len..].trim_start_matches('\'');
-            if tail.is_empty() {
+            let tail_py = if t9 {
+                t9_digits_to_pinyin(tail)
+            } else {
+                tail.to_owned()
+            };
+            if tail_py.is_empty() {
                 py.to_owned()
             } else {
-                format!("{py}'{tail}")
+                format!("{py}'{tail_py}")
             }
         }
+    } else if t9 {
+        t9_digits_to_pinyin(raw)
     } else if let Some(first) = possible_syllables.first() {
         first.syllable.clone()
     } else {

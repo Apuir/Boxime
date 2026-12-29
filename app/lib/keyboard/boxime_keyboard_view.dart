@@ -36,11 +36,14 @@ class _Press {
   List<KeyBubbleItem> visualChoices = const [];
   KeyBubbleGeometry? geometry;
   Timer? longPressTimer;
+  double lastX;
+  double dragOriginX = 0;
   int selected = 0;
   bool bubbleShown = false;
   bool swipe = false;
 
-  _Press(this.key, this.pointer, this.start, this.bounds, this.hostWidth, this.choices);
+  _Press(this.key, this.pointer, this.start, this.bounds, this.hostWidth, this.choices)
+      : lastX = start.dx;
 }
 
 class _KeyboardState extends State<BoximeKeyboardView> {
@@ -70,6 +73,7 @@ class _KeyboardState extends State<BoximeKeyboardView> {
     press.geometry = g;
     press.visualChoices = g.reversed ? press.choices.reversed.toList() : press.choices;
     press.selected = g.defaultIndex;
+    press.dragOriginX = press.lastX;
     press.bubbleShown = true;
     press.swipe = false;
     c.editor.performHaptic();
@@ -93,10 +97,19 @@ class _KeyboardState extends State<BoximeKeyboardView> {
   void _move(PointerEvent e) {
     final press = _press.value;
     if (press == null || press.pointer != e.pointer) return;
+    press.lastX = e.position.dx;
     final delta = e.position - press.start;
     if (press.bubbleShown) {
       final g = press.geometry!;
-      final idx = g.hitIndex(press.bounds.center.dx + delta.dx);
+      final count = press.visualChoices.length;
+      final dx = e.position.dx - press.dragOriginX;
+      int idx;
+      if (dx.abs() < 10.0 || count <= 1) {
+        idx = g.defaultIndex.clamp(0, count - 1);
+      } else {
+        final cellW = ((g.body.width - g.padding * 2) / count).clamp(26.0, 36.0);
+        idx = (g.defaultIndex + (dx / cellW).round()).clamp(0, count - 1);
+      }
       if (idx != press.selected) {
         press.selected = idx;
         _bubble.value = BubblePainter(g, press.visualChoices, idx, p);
