@@ -7,6 +7,5 @@ license.workspace = true
 [dependencies]
 boxime-core = { path = "../boxime-core" }
 memmap2.workspace = true
-rustc-hash.workspace = true
-serde.workspace = true
 unicode-normalization.workspace = true
+smallvec.workspace = true

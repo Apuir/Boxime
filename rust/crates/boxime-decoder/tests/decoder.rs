@@ -1,0 +1,270 @@
+use boxime_core::{CandidateKind as Kind, EngineConfig, FuzzyPinyinConfig, PinnedSyllable};
+use boxime_decoder::{decode_english, decode_qwerty, decode_t9};
+use boxime_lexicon::{Lexicon, LexiconBuilder, pinyin::syllable_to_t9};
+use std::collections::HashSet;
+
+fn fixture() -> Lexicon {
+    let mut b = LexiconBuilder::new();
+    for (word, code, w) in [
+        ("你", "ni", 1547364),
+        ("泥", "ni", 16000),
+        ("尼", "ni", 15000),
+        ("倪", "ni", 1100),
+        ("妮", "ni", 1000),
+        ("你", "nǐ", 50),
+        ("好", "hao", 800000),
+        ("我", "wo", 2100000),
+        ("真", "zhen", 94520),
+        ("你好", "ni hao", 76730),
+        ("拟好", "ni hao", 400),
+        ("中国", "zhong guo", 438875),
+        ("组合", "zu he", 73171),
+        ("啊", "a", 759839),
+        ("如同", "ru tong", 10500),
+        ("这句话", "zhe ju hua", 67077),
+        ("杞人忧天", "qi ren you tian", 904),
+        ("自己", "zi ji", 1361523),
+        ("哈哈哈哈", "ha ha ha ha", 20184),
+        ("为你", "wei ni", 60),
+        ("明天", "ming tian", 500),
+        ("唐", "tang", 60000),
+        ("他", "ta", 200000),
+        ("嗯", "ng", 5000),
+        ("他嗯", "ta ng", 4000000),
+        ("先", "xian", 80000),
+        ("西", "xi", 60000),
+        ("安", "an", 90000),
+        ("西安", "xi an", 5000000),
+        ("泥潭", "ni tan", 500),
+        ("你先", "ni xian", 18000),
+        ("你西安", "ni xi an", 500000),
+    ] {
+        b.add_pinyin(word, code, w as f32).unwrap();
+    }
+    b.add_abbrev("简拼干扰", "zhen", 1000000.).unwrap();
+    b.add_abbrev("简拼覆盖", "xian", 1000000.).unwrap();
+    b.add_abbrev("尾部干扰", "ian", 1000000.).unwrap();
+    for (word, w) in [("hello", 80000.), ("help", 20000.), ("helmet", 300.)] {
+        b.add_english(word, w).unwrap();
+    }
+    Lexicon::from_bytes(b.build().unwrap()).unwrap()
+}
+
+#[test]
+fn qwerty_exact_fuzzy_abbreviation_and_typos() {
+    let lex = fixture();
+    for (s, expected, abbr) in [
+        ("nihao", "你好", false),
+        ("ni'hao", "你好", false),
+        ("zhongguo", "中国", false),
+        ("zongguo", "中国", false),
+        ("qryt", "杞人忧天", true),
+        ("zjh", "这句话", true),
+        ("nihso", "你好", false),
+        ("nihoa", "你好", false),
+        ("nhao", "你好", true),
+    ] {
+        let out = decode_qwerty(&lex, s, &[], &Default::default(), 0);
+        assert_eq!(out[0].text, expected, "{s} {out:?}");
+        assert_eq!(out[0].is_abbreviation, abbr);
+        assert_eq!(out[0].consumed_len, s.len());
+    }
+    let cfg = EngineConfig {
+        enable_abbreviation: false,
+        enable_typo_correction: false,
+        fuzzy: FuzzyPinyinConfig::none(),
+        ..Default::default()
+    };
+    for (s, unexpected) in [("nihso", "你好"), ("zongguo", "中国"), ("qryt", "杞人忧天")] {
+        assert!(
+            !decode_qwerty(&lex, s, &[], &cfg, 0)
+                .iter()
+                .any(|c| c.text == unexpected)
+        );
+    }
+}
+
+#[test]
+fn nbest_sentences_and_partial_phrases() {
+    let lex = fixture();
+    let out = decode_qwerty(&lex, "nihaozhongguo", &[], &Default::default(), 0);
+    assert_eq!(out[0].text, "你好中国");
+    assert_eq!(out[0].kind, Kind::Sentence);
+    assert_eq!(out[0].syllable_count, 4);
+    assert!(out.iter().any(|c| c.text == "拟好中国"));
+    assert!(
+        out.iter()
+            .any(|c| c.text == "你好" && c.kind == Kind::Phrase && c.consumed_len == 5)
+    );
+    assert!(out.iter().any(|c| c.text == "你" && c.consumed_len == 2));
+    assert_eq!(
+        out.iter().map(|c| &c.text).collect::<HashSet<_>>().len(),
+        out.len()
+    );
+}
+
+#[test]
+fn t9_full_short_and_fallback_passes() {
+    let lex = fixture();
+    let cfg = EngineConfig::default();
+    for (digits, expected, abbr) in [
+        ("94358482", "这句话", false),
+        ("64426", "你好", false),
+        ("95", "自己", true),
+        ("96", "我", false),
+        ("64", "你", false),
+        ("9436", "真", false),
+        ("4444", "哈哈哈哈", true),
+    ] {
+        let out = decode_t9(&lex, digits, &[], &cfg, 0);
+        assert_eq!(out[0].text, expected, "{digits} {out:?}");
+        assert_eq!(out[0].is_abbreviation, abbr);
+        if digits.len() > 3 && !abbr {
+            assert!(out.iter().all(|c| !c.is_abbreviation));
+        }
+        if digits == "64" {
+            assert!(out.iter().any(|c| c.text == "你好" && c.is_abbreviation));
+        }
+    }
+    let cfg = EngineConfig {
+        enable_abbreviation: false,
+        ..cfg
+    };
+    assert!(decode_t9(&lex, "4444", &[], &cfg, 0).is_empty());
+}
+
+#[test]
+fn pinned_spans_are_atomic_on_both_keyboards() {
+    let lex = fixture();
+    for t9 in [false, true] {
+        let decode = if t9 { decode_t9 } else { decode_qwerty };
+        for (s, expected) in [("tang", "唐"), ("xian", "先")] {
+            let input = if t9 { syllable_to_t9(s) } else { s.to_string() } + "'";
+            let pin = PinnedSyllable {
+                raw_start: 0,
+                raw_end: 4,
+                syllable: s.into(),
+            };
+            let out = decode(&lex, &input, &[pin], &Default::default(), 0);
+            assert_eq!(out.len(), 1, "{input} {out:?}");
+            assert_eq!(out[0].text, expected);
+            assert_eq!(out[0].consumed_len, 5);
+            assert!(out.possible_syllables.is_empty());
+        }
+        let pin = PinnedSyllable {
+            raw_start: 2,
+            raw_end: 6,
+            syllable: "xian".into(),
+        };
+        let out = decode(
+            &lex,
+            if t9 { "649426" } else { "nixian" },
+            &[pin],
+            &Default::default(),
+            0,
+        );
+        assert_eq!(out[0].text, "你先");
+        assert!(
+            out.iter()
+                .all(|c| !c.text.contains("西安") && !c.text.contains("干扰"))
+        );
+    }
+}
+
+#[test]
+fn sidebar_advances_past_lock_and_delimiter() {
+    let lex = fixture();
+    let pin = PinnedSyllable {
+        raw_start: 0,
+        raw_end: 2,
+        syllable: "ni".into(),
+    };
+    let out = decode_t9(&lex, "64'426", &[pin], &Default::default(), 0);
+    let first = &out.possible_syllables[0];
+    assert_eq!(
+        (first.raw_start, first.raw_end, first.syllable.as_str()),
+        (3, 6, "hao")
+    );
+    assert_eq!(out[0].text, "你好");
+}
+
+#[test]
+fn cumulative_distinct_single_pages() {
+    let lex = fixture();
+    let cfg = EngineConfig {
+        single_char_floor: 2,
+        ..Default::default()
+    };
+    let mut previous = Vec::new();
+    for batch in 0..3 {
+        let out = decode_qwerty(&lex, "ni", &[], &cfg, batch);
+        let page: Vec<_> = out
+            .iter()
+            .filter(|c| c.kind == Kind::SingleChar)
+            .map(|c| c.text.clone())
+            .collect();
+        assert!(page.starts_with(&previous) && page.len() > previous.len());
+        assert_eq!(page.len(), page.iter().collect::<HashSet<_>>().len());
+        assert_eq!(out.has_more_singles, batch < 2);
+        previous = page;
+    }
+    assert_eq!(previous, ["你", "泥", "尼", "倪", "妮"]);
+}
+
+#[test]
+fn english_raw_head_case_and_fuzzy_completions() {
+    let lex = fixture();
+    for (input, expected) in [
+        ("hel", "hello"),
+        ("HEL", "HELLO"),
+        ("Hel", "Hello"),
+        ("hwl", "hello"),
+        ("hle", "hello"),
+    ] {
+        let out = decode_english(&lex, input, &Default::default());
+        assert_eq!(out[0].kind, Kind::Raw);
+        assert_eq!(out[0].text, input);
+        assert_eq!(out[1].text, expected);
+    }
+    let cfg = EngineConfig {
+        english_raw_head: false,
+        ..Default::default()
+    };
+    assert_eq!(decode_english(&lex, "hel", &cfg)[0].text, "hello");
+}
+
+#[test]
+fn delimiters_prevent_resplitting_and_crossing() {
+    let lex = fixture();
+    let cfg = EngineConfig::default();
+    for (input, expected) in [
+        ("tang'", "唐"),
+        ("xian'", "先"),
+        ("xi'an", "西安"),
+        ("nihao'", "你好"),
+    ] {
+        let out = decode_qwerty(&lex, input, &[], &cfg, 0);
+        assert_eq!(out[0].text, expected);
+        assert_eq!(out[0].consumed_len, input.len());
+        if input == "xian'" {
+            assert!(!out.iter().any(|c| c.text == "西安"));
+        }
+        if input == "xi'an" {
+            assert!(!out.iter().any(|c| c.text == "先"));
+        }
+    }
+}
+
+#[test]
+fn single_initials_share_the_page_limit() {
+    let lex = fixture();
+    let cfg = EngineConfig {
+        single_char_floor: 2,
+        ..Default::default()
+    };
+    let page = decode_qwerty(&lex, "n", &[], &cfg, 0);
+    assert_eq!(page.len(), 2);
+    assert!(page.has_more_singles);
+    assert_eq!(page[0].text, "你");
+    assert!(page[0].is_abbreviation);
+}
