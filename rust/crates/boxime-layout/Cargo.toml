@@ -7,4 +7,6 @@ license.workspace = true
 [dependencies]
 boxime-core = { path = "../boxime-core" }
 serde.workspace = true
+
+[dev-dependencies]
 serde_json.workspace = true

@@ -1,2 +1,17 @@
-//! Keyboard layout geometry, bottom-row plan, bubble path math, swipe-up gestures,
-//! fullscreen nav shortcut bar, and Boxime Craft theme tokens.
+//! Declarative Boxime keyboards, gesture geometry and color tokens.
+//! Key widths and row insets are fractions of the full keyboard width.
+
+pub mod bottom_row;
+pub mod gesture;
+pub mod keyboards;
+mod symbols;
+pub mod theme;
+
+pub use bottom_row::*;
+pub use boxime_core::{KeyInput, KeyboardKind, PunctuationMode};
+pub use gesture::*;
+pub use keyboards::*;
+pub use theme::*;
+
+#[cfg(test)]
+mod tests;
