@@ -1,0 +1,109 @@
+part of 'boxime_ffi.dart';
+
+/// Offline preview using serialized Rust layouts and a small sample vocabulary.
+class MockBoximeBridge implements BoximeBridge {
+  Json _mode=const {'type':'pinyin_t9'};
+  String _raw='';
+  int _generation=0;
+  bool _more=false;
+  static const _samples={
+    '64':'你 尼 拟 泥 妮 倪 逆 迷 米 秘 密 蜜',
+    'ni':'你 尼 拟 泥 妮 倪 逆 倪好 霓 腻',
+    '64426':'你好 你号 拟好','nihao':'你好 你号 拟好',
+    '426':'好 号 浩 豪','hao':'好 号 浩 豪',
+    '94664':'中 钟 种 重','zhong':'中 钟 种 重',
+    '94664486':'中国 中国人','zhongguo':'中国 中国人',
+  };
+  static const _singles='你的我他好是和中人了来有为这在上大国个到说们要会也能你们早安世界今天明天输入法见爱很高兴认识再';
+  @override
+  EngineSnapshot setMode(Json mode){ _mode=mode; _raw=''; _more=false; return EngineSnapshot(mode:mode,generation:++_generation,backendTag:'preview'); }
+
+  List<String> get _choices {
+    if(_raw.isEmpty) return [];
+    if(_mode['type']=='english') return [_raw];
+    final words=_samples[_raw]?.split(' ')??[_raw];
+    return {...words,_raw,..._singles.split('').take(_more?_singles.length:26)}.toList();
+  }
+
+  @override
+  EngineSnapshot handleInput(Json input){
+    final clock=Stopwatch()..start();
+    String? commit;
+    final kind=input['kind'];
+    switch(kind){
+      case 'char':_raw+=input['ch'] as String;
+      case 't9_digit':_raw+=input['digit'].toString();
+      case 'segment':if(_raw.isNotEmpty) _raw+="'";
+      case 'backspace':if(_raw.isNotEmpty) _raw=_raw.substring(0,_raw.length-1);
+      case 'clear':_raw='';
+      case 'load_more_singles':_more=true;
+      case 'select_possible_syllable':_raw=['ni','mi'][input['index'] as int];
+      case 'select_candidate':commit=_choices[input['index'] as int];
+      case 'space':commit=_choices.firstOrNull??' ';
+      case 'enter':commit=_raw.isEmpty?'\n':_raw;
+      case 'commit_text':commit=(_choices.firstOrNull??'')+(input['text'] as String);
+      case 'commit_pair':commit=(_choices.firstOrNull??'')+(input['open'] as String)+(input['close'] as String);
+    }
+    if(commit!=null) _raw='';
+    if(kind!='load_more_singles') _more=false;
+    final choices=_choices;
+    final candidates=List.generate(choices.length,(i)=>Candidate(id:i,text:choices[i],consumedLen:_raw.length));
+    return EngineSnapshot(generation:++_generation,mode:_mode,rawInput:_raw,preedit:_raw,
+      candidates:candidates,possibleSyllables:_raw=='64'?const [
+        PossibleSyllable(0,2,'ni',1),PossibleSyllable(0,2,'mi',0.8)]:const [],
+      hasMoreSingles:!_more&&choices.length>1,committedText:commit,
+      latencyUs:clock.elapsedMicroseconds,backendTag:'preview');
+  }
+  @override
+  EngineSnapshot? pollAi()=>null;
+  @override
+  bool resetLearning()=>true;
+  @override
+  void dispose(){}
+
+  static final _bottom=jsonDecode(fixtures.qwertyBottom) as Json;
+  static final _palettes=jsonDecode(fixtures.palettes) as Json;
+  @override
+  KeyboardSpec layout(KeyboardKind kind,LayoutPreferences prefs,{bool halfWidth=false}){
+    final spec=jsonDecode(switch(kind){
+      KeyboardKind.t9=>fixtures.t9,KeyboardKind.qwerty=>fixtures.qwerty,
+      KeyboardKind.number=>fixtures.number,_=>fixtures.symbol,
+    }) as Json;
+    final rows=spec['rows'] as List;
+    final right=prefs.schemaSwitchOnRight;
+    if(kind==KeyboardKind.qwerty){
+      rows[3]=_bottom['$halfWidth-$right-${prefs.showDot}-${prefs.showComma}'];
+    }else if(kind==KeyboardKind.t9){
+      if(right) rows[3]=jsonDecode(fixtures.rightT9);
+      if(halfWidth) ((rows[0] as Json)['keys'] as List)[0]=jsonDecode(fixtures.halfSide);
+    }else if(kind==KeyboardKind.number && right){
+      rows[3]=jsonDecode(fixtures.rightNumber);
+    }
+    return KeyboardSpec.fromJson(spec);
+  }
+
+  @override
+  ThemePalette palette(ThemeStyle style,bool dark,{int seed=dynamicSeed})=>
+    ThemePalette.fromJson(_palettes['${style.wire}-$dark'] as Json);
+
+  @override
+  KeyBubbleGeometry bubble(Rect key,double width,int count,{double cornerRadius=0}){
+    width=math.max(0,width);
+    count=math.max(1,count);
+    final margin=math.min(2.0,width/2);
+    final w=math.min(width-margin*2,math.max(key.width*1.8,34.0*count));
+    final center=key.center.dx;
+    final x=margin+(center-w/2-margin).clamp(0.0,width-margin*2-w);
+    final radius=math.min(cornerRadius,math.min(21.0,w/2));
+    final half=math.min(6.0,w/2-radius);
+    final inset=half+radius;
+    final pointer=x+inset+(center-x-inset).clamp(0.0,w-2*inset);
+    return KeyBubbleGeometry(Rect.fromLTWH(x,key.top-48,w,42),pointer,key.top,half,count);
+  }
+  @override
+  bool isSwipeUp(double dx,double dy,double height,{double ratio=1,double directionTan=1.5,double slop=8}){
+    final distance=height*(ratio.isNaN?1:ratio.clamp(0.4,1.5));
+    final slope=directionTan.isNaN?1.5:directionTan.clamp(0.5,4.0);
+    return dy>0 && dy>=math.max(distance,slop*2) && dy>=dx.abs()*slope;
+  }
+}

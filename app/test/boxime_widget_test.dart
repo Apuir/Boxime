@@ -1,0 +1,202 @@
+import 'dart:io';
+
+import 'package:boxime_app/ffi/boxime_ffi.dart';
+import 'package:boxime_app/ime/ime_host_channel.dart';
+import 'package:boxime_app/keyboard/boxime_keyboard_view.dart';
+import 'package:boxime_app/keyboard/keyboard_controller.dart';
+import 'package:boxime_app/models/layout.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+class _TestEditorHost implements EditorHost {
+  final List<String> commits = [];
+  String composing = '';
+  int cursorDelta = 0;
+  int haptics = 0;
+  int deletes = 0;
+
+  @override
+  void commitText(String text) => commits.add(text);
+
+  @override
+  void deleteSurroundingText({int before = 1, int after = 0}) => deletes += before;
+
+  @override
+  void moveCursor(int steps) => cursorDelta += steps;
+
+  @override
+  void performEditorAction() {}
+
+  @override
+  void performHaptic() => haptics += 1;
+
+  @override
+  void requestSwitchIme() {}
+
+  @override
+  void setComposingText(String text) => composing = text;
+}
+
+Widget _wrapSurface(KeyboardController controller, {double width = 360, double height = 340}) {
+  return MaterialApp(
+    home: Scaffold(
+      body: Align(
+        alignment: Alignment.bottomCenter,
+        child: SizedBox(
+          width: width,
+          height: height,
+          child: BoximeKeyboardView(controller, showTelemetry: true),
+        ),
+      ),
+    ),
+  );
+}
+
+void main() {
+  testWidgets('all four customized keyboards render cleanly at 360dp and 412dp without overflow',
+      (tester) async {
+    for (final width in [360.0, 412.0]) {
+      final editor = _TestEditorHost();
+      final controller = KeyboardController(MockBoximeBridge(), editor);
+      addTearDown(controller.dispose);
+
+      await tester.pumpWidget(_wrapSurface(controller, width: width));
+      for (final kind in [
+        KeyboardKind.t9,
+        KeyboardKind.qwerty,
+        KeyboardKind.number,
+        KeyboardKind.symbol,
+      ]) {
+        controller.switchLayout(kind);
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull, reason: 'overflow on $kind at ${width}dp');
+      }
+    }
+  });
+
+  testWidgets('bottom row customization swaps switches, hides punctuation, and tracks Number Resume',
+      (tester) async {
+    final editor = _TestEditorHost();
+    final controller = KeyboardController(MockBoximeBridge(), editor);
+    addTearDown(controller.dispose);
+
+    controller.switchLayout(KeyboardKind.qwerty);
+    controller.customize(const LayoutPreferences(
+      schemaSwitchOnRight: true,
+      showDot: false,
+      showComma: false,
+    ));
+    await tester.pumpWidget(_wrapSurface(controller, width: 412));
+    await tester.pumpAndSettle();
+
+    final qwertyBottom = controller.spec.rows[3].keys;
+    expect(qwertyBottom.length, 5);
+    expect(qwertyBottom[1].width, closeTo(0.21, 1e-4));
+    expect(qwertyBottom[3].width, closeTo(0.21, 1e-4));
+
+    controller.switchLayout(KeyboardKind.number);
+    await tester.pumpAndSettle();
+    final numberBottom = controller.spec.rows[3].keys;
+    expect(numberBottom[1].action?.type, 'resume');
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('candidate bar renders, expands to 5x5 grid, and commits selection', (tester) async {
+    final editor = _TestEditorHost();
+    final controller = KeyboardController(MockBoximeBridge(), editor);
+    addTearDown(controller.dispose);
+
+    controller.switchLayout(KeyboardKind.qwerty);
+    await tester.pumpWidget(_wrapSurface(controller, width: 412));
+
+    controller.input({'kind': 'char', 'ch': 'n'});
+    controller.input({'kind': 'char', 'ch': 'i'});
+    await tester.pumpAndSettle();
+    expect(controller.snapshot.candidates, isNotEmpty);
+
+    await tester.tap(find.byIcon(Icons.expand_more));
+    await tester.pumpAndSettle();
+    expect(controller.expanded, isTrue);
+
+    final firstText = controller.snapshot.candidates.first.text;
+    await tester.tap(find.text(firstText).first);
+    await tester.pumpAndSettle();
+    expect(editor.commits, contains(firstText));
+    expect(controller.expanded, isFalse);
+  });
+
+  testWidgets('Boxime Craft, Classic Crisp, and Dynamic themes render in light and dark modes',
+      (tester) async {
+    final editor = _TestEditorHost();
+    final controller = KeyboardController(MockBoximeBridge(), editor);
+    addTearDown(controller.dispose);
+
+    await tester.pumpWidget(_wrapSurface(controller, width: 390));
+    for (final style in ThemeStyle.values) {
+      for (final dark in [false, true]) {
+        controller.appearance(style, dark);
+        await tester.pumpAndSettle();
+        expect(controller.palette.keyPressed, isNot(equals(controller.palette.keyboardBg)));
+        expect(tester.takeException(), isNull);
+      }
+    }
+  });
+
+  test('live dart:ffi NativeBoximeBridge integrates with release libboxime_ffi.so and Wanxiang lexicon',
+      () {
+    if (!Platform.isLinux) return;
+    final libExists = File('../rust/target/release/libboxime_ffi.so').existsSync();
+    final lexExists = File('../bench/work/wanxiang.bxlex').existsSync();
+    if (!libExists || !lexExists) return;
+
+    final bridge = BoximeBridge.open();
+    expect(bridge, isA<NativeBoximeBridge>());
+    try {
+      // Layout & theme parity via dart:ffi
+      final t9 = bridge.layout(KeyboardKind.t9, const LayoutPreferences());
+      expect(t9.rows.length, 4);
+      expect(t9.rows[2].keys[3].rowSpan, 2);
+
+      final craft = bridge.palette(ThemeStyle.craft, false);
+      expect(craft.accent.toARGB32(), 0xffd97724);
+
+      // Gesture & bubble geometry via dart:ffi
+      expect(bridge.isSwipeUp(4, 72, 60), isTrue);
+      expect(bridge.isSwipeUp(60, 72, 60), isFalse);
+      final bubble = bridge.bubble(const Rect.fromLTWH(20, 0, 36, 52), 400, 3);
+      expect(bubble.body.top, lessThan(0));
+
+      // Live Qwerty decoding: nihao -> 你好
+      bridge.setMode({'type': 'pinyin_qwerty'});
+      var snap = bridge.handleInput({'kind': 'clear'});
+      for (final ch in ['n', 'i', 'h', 'a', 'o']) {
+        snap = bridge.handleInput({'kind': 'char', 'ch': ch});
+      }
+      expect(snap.candidates.first.text, '你好');
+      expect(snap.latencyUs, lessThan(5000));
+
+      // Live T9 decoding: 64426 -> 你好, 9436 -> 真
+      bridge.setMode({'type': 'pinyin_t9'});
+      for (final d in [6, 4, 4, 2, 6]) {
+        snap = bridge.handleInput({'kind': 't9_digit', 'digit': d});
+      }
+      expect(snap.candidates.first.text, '你好');
+
+      bridge.handleInput({'kind': 'clear'});
+      for (final d in [9, 4, 3, 6]) {
+        snap = bridge.handleInput({'kind': 't9_digit', 'digit': d});
+      }
+      expect(snap.candidates.first.text, '真');
+
+      // Live English raw-head invariant: hel -> hel
+      bridge.setMode({'type': 'english'});
+      for (final ch in ['h', 'e', 'l']) {
+        snap = bridge.handleInput({'kind': 'char', 'ch': ch});
+      }
+      expect(snap.candidates.first.text, 'hel');
+      expect(snap.candidates.first.kind, 'raw');
+    } finally {
+      bridge.dispose();
+    }
+  });
+}

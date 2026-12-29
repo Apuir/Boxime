@@ -1,0 +1,153 @@
+import 'dart:convert';
+import 'dart:ffi';
+import 'dart:io';
+import 'dart:math' as math;
+import 'dart:ui' show Rect;
+
+import 'package:ffi/ffi.dart';
+
+import '../models/engine.dart';
+import '../models/layout.dart';
+import 'layout_fixtures.g.dart' as fixtures;
+
+part 'mock_boxime_bridge.dart';
+
+const dynamicSeed = 0xff567bce;
+final _pairs = (jsonDecode(fixtures.pairs) as Json).cast<String,String>();
+
+KeyAction symbolAction(String text) {
+  final close = _pairs[text];
+  return close == null ? KeyAction.input('commit_text',{'text':text}) :
+    KeyAction.input('commit_pair',{'open':text,'close':close});
+}
+
+abstract interface class BoximeBridge {
+  static String? _findFile(List<String> candidates) {
+    for (final path in candidates) {
+      if (File(path).existsSync()) return path;
+    }
+    return null;
+  }
+
+  factory BoximeBridge.open({String? lexiconPath, String? lmPath, String? userDbPath}) {
+    final resolvedLexicon = lexiconPath ?? (Platform.isLinux
+        ? _findFile(['../bench/work/wanxiang.bxlex', 'bench/work/wanxiang.bxlex'])
+        : null);
+    final resolvedLm = lmPath ?? (Platform.isLinux
+        ? _findFile(['../bench/work/boxime.bxlm', 'bench/work/boxime.bxlm'])
+        : null);
+    for(final path in [
+      if(Platform.isAndroid) 'libboxime_ffi.so',
+      if(Platform.isLinux) for(final profile in ['release','debug'])
+        '../rust/target/$profile/libboxime_ffi.so',
+      if(Platform.isLinux) for(final profile in ['release','debug'])
+        'rust/target/$profile/libboxime_ffi.so',
+    ]) {
+      if(Platform.isLinux && !File(path).existsSync()) continue;
+      try {
+        return NativeBoximeBridge(
+          DynamicLibrary.open(path),
+          lexiconPath: resolvedLexicon,
+          lmPath: resolvedLm,
+          userDbPath: userDbPath,
+        );
+      } on ArgumentError {
+        // A development build may have the cdylib but no exported ABI yet.
+      } on StateError {
+        // Engine resources may not be installed.
+      }
+    }
+    return MockBoximeBridge();
+  }
+
+  EngineSnapshot setMode(Json mode);
+  EngineSnapshot handleInput(Json input);
+  EngineSnapshot? pollAi();
+  bool resetLearning();
+  KeyboardSpec layout(KeyboardKind kind,LayoutPreferences prefs,{bool halfWidth=false});
+  ThemePalette palette(ThemeStyle style,bool dark,{int seed=dynamicSeed});
+  KeyBubbleGeometry bubble(Rect key,double width,int count,{double cornerRadius=0});
+  bool isSwipeUp(double dx,double dy,double height,{double ratio=1,double directionTan=1.5,double slop=8});
+  void dispose();
+}
+
+typedef _StringPtr = Pointer<Utf8>;
+typedef _Handle = Pointer<Void>;
+typedef _Create = _Handle Function(_StringPtr,_StringPtr,_StringPtr,_StringPtr,_StringPtr,_StringPtr);
+typedef _Layout = _StringPtr Function(_StringPtr,_StringPtr,_StringPtr);
+typedef _Input = _StringPtr Function(_Handle,_StringPtr);
+
+class NativeBoximeBridge implements BoximeBridge {
+  final DynamicLibrary _lib;
+  late final _create=_lib.lookupFunction<_Create,_Create>('boxime_engine_create');
+  late final _destroy=_lib.lookupFunction<Void Function(_Handle),void Function(_Handle)>('boxime_engine_destroy');
+  late final _setMode=_lib.lookupFunction<_Input,_Input>('boxime_engine_set_mode');
+  late final _handleInput=_lib.lookupFunction<_Input,_Input>('boxime_engine_handle_input');
+  late final _poll=_lib.lookupFunction<_StringPtr Function(_Handle),_StringPtr Function(_Handle)>('boxime_engine_poll_ai');
+  late final _reset=_lib.lookupFunction<Bool Function(_Handle),bool Function(_Handle)>('boxime_engine_reset_learning');
+  late final _layout=_lib.lookupFunction<_Layout,_Layout>('boxime_layout_build');
+  late final _theme=_lib.lookupFunction<_StringPtr Function(_StringPtr,Bool,Uint32),_StringPtr Function(_StringPtr,bool,int)>('boxime_theme_palette');
+  late final _bubble=_lib.lookupFunction<_StringPtr Function(Int32,Float,Float,Float,Float,Float,Uint32,Float,Float,Float),
+    _StringPtr Function(int,double,double,double,double,double,int,double,double,double)>('boxime_bubble_geometry');
+  late final _swipe=_lib.lookupFunction<Bool Function(Float,Float,Float,Float,Float,Float),
+    bool Function(double,double,double,double,double,double)>('boxime_is_swipe_up');
+  late final _free=_lib.lookupFunction<Void Function(_StringPtr),void Function(_StringPtr)>('boxime_string_free');
+
+  late _Handle _handle;
+  NativeBoximeBridge(this._lib,{Json? config,String? lexiconPath,String? lmPath,
+      String? userDbPath,String? rimeSharedDir,String? rimeUserDir}) {
+    // Resolve every symbol before taking ownership of a handle.
+    [_destroy,_setMode,_handleInput,_poll,_reset,_layout,_theme,_bubble,_swipe,_free];
+    _handle = using((arena){
+      _StringPtr path(String? value)=>value?.toNativeUtf8(allocator:arena)??nullptr;
+      return _create(path(config==null?null:jsonEncode(config)), path(lexiconPath),path(lmPath),
+        path(userDbPath),path(rimeSharedDir),path(rimeUserDir));
+    });
+    if(_handle==nullptr) throw StateError('Boxime engine initialization failed');
+  }
+
+  _StringPtr _json(Arena arena,Object value)=>jsonEncode(value).toNativeUtf8(allocator:arena);
+
+  Json? _read(_StringPtr ptr){
+    if(ptr==nullptr) return null;
+    try {
+      final result=jsonDecode(ptr.toDartString()) as Json?;
+      if(result?['error']!=null) throw StateError(result!['error'].toString());
+      return result;
+    } finally {
+      _free(ptr);
+    }
+  }
+
+  @override
+  EngineSnapshot setMode(Json mode)=>using((a)=>EngineSnapshot.fromJson(_read(_setMode(_handle,_json(a,mode)))!));
+  @override
+  EngineSnapshot handleInput(Json input)=>using((a)=>
+    EngineSnapshot.fromJson(_read(_handleInput(_handle,_json(a,input)))!));
+  @override
+  EngineSnapshot? pollAi(){
+    final result=_read(_poll(_handle));
+    return result==null?null:EngineSnapshot.fromJson(result);
+  }
+  @override
+  bool resetLearning()=>_reset(_handle);
+  @override
+  KeyboardSpec layout(KeyboardKind kind,LayoutPreferences prefs,{bool halfWidth=false})=>using((a)=>
+    KeyboardSpec.fromJson(_read(_layout(_json(a,kind.name),_json(a,prefs),
+      _json(a,halfWidth?'half_width':'full_width')))!));
+  @override
+  ThemePalette palette(ThemeStyle style,bool dark,{int seed=dynamicSeed})=>using((a)=>
+    ThemePalette.fromJson(_read(_theme(_json(a,style.wire),dark,seed))!));
+  @override
+  KeyBubbleGeometry bubble(Rect key,double width,int count,{double cornerRadius=0})=>
+    // Flutter positions and canvas coordinates are already logical pixels.
+    KeyBubbleGeometry.fromJson(_read(_bubble(width.round(),key.left,key.top,key.right,key.bottom,34,count,42,2,cornerRadius))!);
+  @override
+  bool isSwipeUp(double dx,double dy,double height,{double ratio=1,double directionTan=1.5,double slop=8})=>
+    _swipe(dx,dy,height,ratio,directionTan,slop);
+  @override
+  void dispose(){
+    if(_handle!=nullptr) _destroy(_handle);
+    _handle=nullptr;
+  }
+}
