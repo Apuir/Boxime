@@ -1,10 +1,15 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../ffi/boxime_ffi.dart';
 import '../keyboard/boxime_keyboard_view.dart';
 import '../keyboard/keyboard_controller.dart';
 import '../models/layout.dart';
 import 'simulator_editor.dart';
+
+const _setupChannel = MethodChannel('com.boxime.ime/setup');
 
 class BoximeApp extends StatefulWidget {
   final BoximeBridge? bridge;
@@ -47,7 +52,38 @@ class _BoximeAppState extends State<BoximeApp> {
                 builder:(_)=>SingleChildScrollView(child:ListenableBuilder(listenable:c,
                   builder:(_,_)=>_Settings(c)))),icon:const Icon(Icons.tune_rounded)),
             ]),
-            SizedBox(height:wide?26:18),
+            SizedBox(height:wide?26:14),
+            if(Platform.isAndroid) ...[
+              Material(
+                color: p.keyBg,
+                borderRadius: BorderRadius.circular(16),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                  child: Row(children: [
+                    Expanded(
+                      child: FilledButton.icon(
+                        style: FilledButton.styleFrom(
+                          backgroundColor: p.accent,
+                          foregroundColor: p.accentText,
+                        ),
+                        onPressed: () => _setupChannel.invokeMethod<void>('openImeSettings'),
+                        icon: const Icon(Icons.settings_outlined, size: 18),
+                        label: const Text('启用输入法'),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        onPressed: () => _setupChannel.invokeMethod<void>('showImePicker'),
+                        icon: const Icon(Icons.keyboard_alt_outlined, size: 18),
+                        label: const Text('切换 Boxime'),
+                      ),
+                    ),
+                  ]),
+                ),
+              ),
+              const SizedBox(height: 14),
+            ],
             Row(crossAxisAlignment:CrossAxisAlignment.start,children:[
               Expanded(flex:6,child:_simulator()),
               if(wide)...[const SizedBox(width:24),Expanded(flex:4,child:_Settings(c))],

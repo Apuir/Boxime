@@ -126,9 +126,19 @@ class BoximeInputMethodService : InputMethodService() {
         when (call.method) {
             "commitText" -> ic?.commitText(call.arguments as String, 1)
             "setComposingText" -> ic?.setComposingText(call.arguments as String, 1)
-            "deleteSurroundingText" -> ic?.deleteSurroundingTextInCodePoints(
-                call.argument<Int>("before") ?: 1, call.argument<Int>("after") ?: 0
-            )
+            "deleteSurroundingText" -> {
+                if (ic != null) {
+                    val selected = ic.getSelectedText(0)
+                    if (!selected.isNullOrEmpty()) {
+                        ic.commitText("", 1)
+                    } else {
+                        ic.deleteSurroundingTextInCodePoints(
+                            call.argument<Int>("before") ?: 1,
+                            call.argument<Int>("after") ?: 0
+                        )
+                    }
+                }
+            }
             "getTextBeforeCursor" -> {
                 result.success(ic?.getTextBeforeCursor(call.arguments as Int, 0)?.toString())
                 return

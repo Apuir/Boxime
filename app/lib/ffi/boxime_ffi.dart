@@ -29,27 +29,53 @@ abstract interface class BoximeBridge {
     return null;
   }
 
-  factory BoximeBridge.open({String? lexiconPath, String? lmPath, String? userDbPath}) {
-    final resolvedLexicon = lexiconPath ?? (Platform.isLinux
-        ? _findFile(['../bench/work/wanxiang.bxlex', 'bench/work/wanxiang.bxlex'])
-        : null);
-    final resolvedLm = lmPath ?? (Platform.isLinux
-        ? _findFile(['../bench/work/boxime.bxlm', 'bench/work/boxime.bxlm'])
-        : null);
-    for(final path in [
-      if(Platform.isAndroid) 'libboxime_ffi.so',
-      if(Platform.isLinux) for(final profile in ['release','debug'])
-        '../rust/target/$profile/libboxime_ffi.so',
-      if(Platform.isLinux) for(final profile in ['release','debug'])
-        'rust/target/$profile/libboxime_ffi.so',
+  static String? _findDir(List<String> candidates) {
+    for (final path in candidates) {
+      if (Directory(path).existsSync()) return path;
+    }
+    return null;
+  }
+
+  factory BoximeBridge.open({
+    String? dataDir,
+    String? lexiconPath,
+    String? lmPath,
+    String? userDbPath,
+  }) {
+    final androidDir = Platform.isAndroid
+        ? _findDir([
+            if (dataDir != null && dataDir.isNotEmpty) dataDir,
+            '/data/user/0/com.boxime.ime/files',
+            '/data/data/com.boxime.ime/files',
+          ])
+        : null;
+    final resolvedLexicon = lexiconPath ??
+        (Platform.isLinux
+            ? _findFile(['../bench/work/wanxiang.bxlex', 'bench/work/wanxiang.bxlex'])
+            : androidDir != null
+                ? _findFile(['$androidDir/wanxiang.bxlex'])
+                : null);
+    final resolvedLm = lmPath ??
+        (Platform.isLinux
+            ? _findFile(['../bench/work/boxime.bxlm', 'bench/work/boxime.bxlm'])
+            : androidDir != null
+                ? _findFile(['$androidDir/boxime.bxlm'])
+                : null);
+    final resolvedUserDb = userDbPath ?? (androidDir != null ? '$androidDir/user_lm.db' : null);
+    for (final path in [
+      if (Platform.isAndroid) 'libboxime_ffi.so',
+      if (Platform.isLinux)
+        for (final profile in ['release', 'debug']) '../rust/target/$profile/libboxime_ffi.so',
+      if (Platform.isLinux)
+        for (final profile in ['release', 'debug']) 'rust/target/$profile/libboxime_ffi.so',
     ]) {
-      if(Platform.isLinux && !File(path).existsSync()) continue;
+      if (Platform.isLinux && !File(path).existsSync()) continue;
       try {
         return NativeBoximeBridge(
           DynamicLibrary.open(path),
           lexiconPath: resolvedLexicon,
           lmPath: resolvedLm,
-          userDbPath: userDbPath,
+          userDbPath: resolvedUserDb,
         );
       } on ArgumentError {
         // A development build may have the cdylib but no exported ABI yet.

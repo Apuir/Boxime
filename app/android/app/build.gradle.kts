@@ -7,11 +7,21 @@ plugins {
 android {
     namespace = "com.boxime.ime"
     compileSdk = 36
-    ndkVersion = flutter.ndkVersion
+    ndkVersion = "28.2.13676358"
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    androidResources {
+        noCompress += listOf("bxlex", "bxlm")
+    }
+
+    packaging {
+        jniLibs {
+            useLegacyPackaging = false
+        }
     }
 
     defaultConfig {
@@ -25,7 +35,7 @@ android {
 
     buildTypes {
         release {
-            // Local Phase 0 device measurements.
+            // Local device installation and Phase 0 profiling.
             signingConfig = signingConfigs.getByName("debug")
         }
     }
