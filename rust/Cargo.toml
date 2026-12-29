@@ -1,0 +1,40 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/boxime-core",
+    "crates/boxime-layout",
+    "crates/boxime-lexicon",
+    "crates/boxime-decoder",
+    "crates/boxime-ranker",
+    "crates/boxime-rime",
+    "crates/boxime-ai",
+    "crates/boxime-engine",
+    "crates/boxime-ffi",
+    "crates/boxime-bench",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+
+[workspace.dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+tracing = "0.1"
+memmap2 = "0.9"
+libloading = "0.8"
+crossbeam-channel = "0.5"
+rusqlite = { version = "0.33", features = ["bundled"] }
+rustc-hash = "2.1"
+smallvec = "1.13"
+unicode-normalization = "0.1"
+parking_lot = "0.12"
+tempfile = "3.15"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

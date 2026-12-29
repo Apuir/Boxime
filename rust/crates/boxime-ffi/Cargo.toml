@@ -1,0 +1,15 @@
+[package]
+name = "boxime-ffi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["rlib", "cdylib", "staticlib"]
+
+[dependencies]
+boxime-core = { path = "../boxime-core" }
+boxime-engine = { path = "../boxime-engine" }
+boxime-layout = { path = "../boxime-layout" }
+serde.workspace = true
+serde_json.workspace = true

@@ -1,0 +1,15 @@
+[package]
+name = "boxime-bench"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+boxime-core = { path = "../boxime-core" }
+boxime-decoder = { path = "../boxime-decoder" }
+boxime-engine = { path = "../boxime-engine" }
+boxime-lexicon = { path = "../boxime-lexicon" }
+boxime-ranker = { path = "../boxime-ranker" }
+boxime-rime = { path = "../boxime-rime" }
+serde.workspace = true
+serde_json.workspace = true

@@ -1,0 +1,16 @@
+[package]
+name = "boxime-ranker"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+boxime-core = { path = "../boxime-core" }
+memmap2.workspace = true
+parking_lot.workspace = true
+rusqlite.workspace = true
+rustc-hash.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -1,0 +1,20 @@
+[package]
+name = "boxime-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+boxime-ai = { path = "../boxime-ai" }
+boxime-core = { path = "../boxime-core" }
+boxime-decoder = { path = "../boxime-decoder" }
+boxime-layout = { path = "../boxime-layout" }
+boxime-lexicon = { path = "../boxime-lexicon" }
+boxime-ranker = { path = "../boxime-ranker" }
+boxime-rime = { path = "../boxime-rime" }
+crossbeam-channel.workspace = true
+parking_lot.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -1,0 +1,14 @@
+[package]
+name = "boxime-ai"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+boxime-core = { path = "../boxime-core" }
+crossbeam-channel.workspace = true
+libloading.workspace = true
+parking_lot.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true

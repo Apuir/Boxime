@@ -1,0 +1,11 @@
+[package]
+name = "boxime-decoder"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+boxime-core = { path = "../boxime-core" }
+boxime-lexicon = { path = "../boxime-lexicon" }
+rustc-hash.workspace = true
+smallvec.workspace = true

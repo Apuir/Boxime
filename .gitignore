@@ -1,0 +1,55 @@
+# Build outputs
+/rust/target/
+**/target/
+/app/build/
+/app/.dart_tool/
+/app/.flutter-plugins*
+/app/.packages
+/app/android/.gradle/
+/app/android/build/
+/app/android/local.properties
+/app/android/keystore.properties
+/app/linux/flutter/ephemeral/
+
+# Compiled binaries, models, lexicons & Rime build artifacts
+*.apk
+*.aab
+*.so
+*.a
+*.dylib
+*.dll
+*.onnx
+*.ort
+*.bin
+*.bxlex
+*.bxlm
+*.gram
+*.marisa
+*.zip
+*.tar.gz
+*.tar.bz2
+*.tar.xz
+*.db
+*.db-wal
+*.db-shm
+*.sqlite*
+
+# Python / ML artifacts
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+ml/data/
+ml/checkpoints/
+ml/exports/
+bench/work/
+bench/reports/
+
+# IDE & OS
+.idea/
+.vscode/
+.DS_Store
+*.swp
+*.swo
+.gradle-home/
