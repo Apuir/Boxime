@@ -65,22 +65,30 @@ impl Rect {
     }
 }
 
-/// Absolute pixel coordinates in the keyboard overlay, including negative y.
+/// Floating capsule geometry in keyboard overlay coordinates (including negative y).
+///
+/// Follows Gboard-style smart anchoring: item 0 (the primary long-press choice) sits
+/// directly above the pressed key. When expanding rightward would clip the right edge,
+/// `reversed` is set so visual items expand leftward with `default_index = item_count - 1`
+/// staying anchored directly above the user's finger.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct KeyBubbleGeometry {
     pub body: Rect,
+    pub padding: f32,
     pub pointer_x: f32,
     pub pointer_y: f32,
     pub pointer_half_width: f32,
     pub item_count: usize,
+    pub default_index: usize,
+    pub reversed: bool,
 }
 
 impl KeyBubbleGeometry {
-    pub const BODY_HEIGHT_DP: f32 = 42.0;
-    pub const ITEM_MIN_WIDTH_DP: f32 = 34.0;
-    pub const BODY_TO_KEY_WIDTH_RATIO: f32 = 1.8;
-    pub const SCREEN_MARGIN_DP: f32 = 2.0;
-    const POINTER_DP: f32 = 6.0;
+    pub const BODY_HEIGHT_DP: f32 = 48.0;
+    pub const ITEM_MIN_WIDTH_DP: f32 = 42.0;
+    pub const PADDING_DP: f32 = 5.0;
+    pub const GAP_DP: f32 = 6.0;
+    pub const SCREEN_MARGIN_DP: f32 = 6.0;
 
     pub fn compute(
         key_left: f32,
@@ -91,39 +99,83 @@ impl KeyBubbleGeometry {
         item_count: usize,
     ) -> Self {
         let density = density.max(0.0);
+        Self::compute_with_metrics(
+            key_left,
+            key_top,
+            key_width,
+            screen_width,
+            Self::ITEM_MIN_WIDTH_DP * density,
+            Self::BODY_HEIGHT_DP * density,
+            Self::PADDING_DP * density,
+            Self::GAP_DP * density,
+            Self::SCREEN_MARGIN_DP * density,
+            item_count,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn compute_with_metrics(
+        key_left: f32,
+        key_top: f32,
+        key_width: f32,
+        screen_width: f32,
+        per_item_width: f32,
+        body_height: f32,
+        padding: f32,
+        gap: f32,
+        screen_margin: f32,
+        item_count: usize,
+    ) -> Self {
         let screen_width = screen_width.max(0.0);
         let item_count = item_count.max(1);
         let center = key_left + key_width * 0.5;
-        let margin = (Self::SCREEN_MARGIN_DP * density).min(screen_width * 0.5);
-        let available = screen_width - margin * 2.0;
-        let width = (key_width * Self::BODY_TO_KEY_WIDTH_RATIO)
-            .max(Self::ITEM_MIN_WIDTH_DP * density * item_count as f32)
-            .min(available);
-        let height = Self::BODY_HEIGHT_DP * density;
-        let left = margin + (center - width * 0.5 - margin).clamp(0.0, available - width);
-        let pointer = Self::POINTER_DP * density;
-        let half = pointer.min(width * 0.5);
-        // A parent overlay reserves space above the first row. Moving the bubble
-        // down into the keyboard would put its choices beneath the finger.
+        let margin = screen_margin.max(0.0).min(screen_width * 0.5);
+        let available = (screen_width - margin * 2.0).max(0.0);
+        let pad = padding.max(0.0).min(available * 0.25);
+        let ideal_width = per_item_width.max(1.0) * item_count as f32 + pad * 2.0;
+        let width = ideal_width.min(available);
+        let cell_width = ((width - pad * 2.0).max(0.0)) / item_count as f32;
+
+        // Try anchoring logical item 0 directly above the pressed key (expanding right).
+        // If that overflows the right margin, flip to RTL expansion so item 0 stays on the
+        // rightmost slot directly above the finger.
+        let ltr_left = center - pad - cell_width * 0.5;
+        let rtl_right = center + pad + cell_width * 0.5;
+        let max_left = margin + (available - width).max(0.0);
+        let (left, default_index, reversed) = if item_count > 1 && ltr_left + width > screen_width - margin {
+            let left = (rtl_right - width).clamp(margin, max_left);
+            (left, item_count - 1, true)
+        } else {
+            let left = ltr_left.clamp(margin, max_left);
+            (left, 0, false)
+        };
+
+        let anchor_x = left + pad + cell_width * (default_index as f32 + 0.5);
+        let height = body_height.max(0.0);
+        let half = (gap.max(0.0)).min(width * 0.25);
         Self {
             body: Rect {
                 left,
-                top: key_top - pointer - height,
+                top: key_top - gap.max(0.0) - height,
                 width,
                 height,
             },
-            pointer_x: left + half + (center - left - half).clamp(0.0, width - 2.0 * half),
+            padding: pad,
+            pointer_x: anchor_x.clamp(left + half, (left + width - half).max(left)),
             pointer_y: key_top,
             pointer_half_width: half,
             item_count,
+            default_index,
+            reversed,
         }
     }
 
     pub fn hit_index(&self, finger_x: f32) -> usize {
-        if self.body.width <= 0.0 {
-            return 0;
+        let inner_width = (self.body.width - self.padding * 2.0).max(0.0);
+        if inner_width <= 0.0 {
+            return self.default_index.min(self.item_count.saturating_sub(1));
         }
-        let fraction = (finger_x - self.body.left) / self.body.width;
+        let fraction = ((finger_x - (self.body.left + self.padding)) / inner_width).clamp(0.0, 1.0);
         ((fraction * self.item_count as f32) as usize).min(self.item_count.saturating_sub(1))
     }
 }

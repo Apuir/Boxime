@@ -220,33 +220,19 @@ pub extern "C" fn boxime_bubble_geometry(
         }
         let host = host_width as f32;
         let key_width = key_right - key_left;
-        let density = body_height / KeyBubbleGeometry::BODY_HEIGHT_DP;
-        let mut bubble = KeyBubbleGeometry::compute(
+        let scale = body_height / KeyBubbleGeometry::BODY_HEIGHT_DP;
+        let bubble = KeyBubbleGeometry::compute_with_metrics(
             key_left,
             key_top,
             key_width,
             host,
-            density,
+            per_item_width,
+            body_height,
+            KeyBubbleGeometry::PADDING_DP * scale,
+            KeyBubbleGeometry::GAP_DP * scale,
+            screen_margin,
             item_count as usize,
         );
-        // The ABI supplies independent pixel metrics, including rounded corners.
-        let margin = screen_margin.min(host * 0.5);
-        let available = host - margin * 2.;
-        let width = (key_width * KeyBubbleGeometry::BODY_TO_KEY_WIDTH_RATIO)
-            .max(per_item_width * bubble.item_count as f32)
-            .min(available);
-        let center = key_left + key_width * 0.5;
-        let left = margin + (center - width * 0.5 - margin).clamp(0., available - width);
-        let radius = corner_radius.min(body_height * 0.5).min(width * 0.5);
-        let half = (key_top - bubble.body.top - bubble.body.height)
-            .max(0.)
-            .min(width * 0.5 - radius);
-        let inset = half + radius;
-        bubble.body.left = left;
-        bubble.body.width = width;
-        bubble.pointer_half_width = half;
-        bubble.pointer_x =
-            left + inset + (center - left - inset).clamp(0., (width - inset * 2.).max(0.));
         if !bubble.body.top.is_finite() {
             return None;
         }

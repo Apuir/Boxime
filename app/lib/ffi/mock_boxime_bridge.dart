@@ -10,9 +10,15 @@ class MockBoximeBridge implements BoximeBridge {
     '64':'你 尼 拟 泥 妮 倪 逆 迷 米 秘 密 蜜',
     'ni':'你 尼 拟 泥 妮 倪 逆 倪好 霓 腻',
     '64426':'你好 你号 拟好','nihao':'你好 你号 拟好',
+    '6666':'默默 陌陌 嬷嬷 摸摸 脉脉 墨墨',
     '426':'好 号 浩 豪','hao':'好 号 浩 豪',
     '94664':'中 钟 种 重','zhong':'中 钟 种 重',
     '94664486':'中国 中国人','zhongguo':'中国 中国人',
+  };
+  static const _preedits={
+    '64':'ni','ni':'ni','64426':"ni'hao",'nihao':"ni'hao",
+    '6666':"mo'mo",'426':'hao','hao':'hao','94664':'zhong',
+    '94664486':"zhong'guo",'zhongguo':"zhong'guo",
   };
   static const _singles='你的我他好是和中人了来有为这在上大国个到说们要会也能你们早安世界今天明天输入法见爱很高兴认识再';
   @override
@@ -48,9 +54,11 @@ class MockBoximeBridge implements BoximeBridge {
     if(kind!='load_more_singles') _more=false;
     final choices=_choices;
     final candidates=List.generate(choices.length,(i)=>Candidate(id:i,text:choices[i],consumedLen:_raw.length));
-    return EngineSnapshot(generation:++_generation,mode:_mode,rawInput:_raw,preedit:_raw,
+    final preedit=_mode['type']=='english'?_raw:(_preedits[_raw]??_raw);
+    return EngineSnapshot(generation:++_generation,mode:_mode,rawInput:_raw,preedit:preedit,
       candidates:candidates,possibleSyllables:_raw=='64'?const [
-        PossibleSyllable(0,2,'ni',1),PossibleSyllable(0,2,'mi',0.8)]:const [],
+        PossibleSyllable(0,2,'ni',1),PossibleSyllable(0,2,'mi',0.8)]:_raw=='6666'?const [
+        PossibleSyllable(0,2,'mo',1),PossibleSyllable(0,2,'no',0.8),PossibleSyllable(0,1,'o',0.5)]:const [],
       hasMoreSingles:!_more&&choices.length>1,committedText:commit,
       latencyUs:clock.elapsedMicroseconds,backendTag:'preview');
   }
@@ -90,15 +98,20 @@ class MockBoximeBridge implements BoximeBridge {
   KeyBubbleGeometry bubble(Rect key,double width,int count,{double cornerRadius=0}){
     width=math.max(0,width);
     count=math.max(1,count);
-    final margin=math.min(2.0,width/2);
-    final w=math.min(width-margin*2,math.max(key.width*1.8,34.0*count));
+    final margin=math.min(6.0,width/2);
+    final avail=math.max(0.0,width-margin*2);
+    final pad=math.min(5.0,avail*0.25);
+    final w=math.min(avail,42.0*count+pad*2);
+    final cell=math.max(0.0,w-pad*2)/count;
     final center=key.center.dx;
-    final x=margin+(center-w/2-margin).clamp(0.0,width-margin*2-w);
-    final radius=math.min(cornerRadius,math.min(21.0,w/2));
-    final half=math.min(6.0,w/2-radius);
-    final inset=half+radius;
-    final pointer=x+inset+(center-x-inset).clamp(0.0,w-2*inset);
-    return KeyBubbleGeometry(Rect.fromLTWH(x,key.top-48,w,42),pointer,key.top,half,count);
+    final ltrLeft=center-pad-cell*0.5;
+    final rtlRight=center+pad+cell*0.5;
+    final maxLeft=margin+math.max(0.0,avail-w);
+    final reversed=count>1 && ltrLeft+w>width-margin;
+    final x=(reversed?rtlRight-w:ltrLeft).clamp(margin,maxLeft);
+    final defIdx=reversed?count-1:0;
+    final anchor=x+pad+cell*(defIdx+0.5);
+    return KeyBubbleGeometry(Rect.fromLTWH(x,key.top-6-48,w,48),pad,anchor,key.top,6,count,defIdx,reversed);
   }
   @override
   bool isSwipeUp(double dx,double dy,double height,{double ratio=1,double directionTan=1.5,double slop=8}){

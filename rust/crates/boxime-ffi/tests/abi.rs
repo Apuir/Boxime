@@ -88,10 +88,12 @@ fn layout_palette_and_gesture_contract() {
         let palette: ThemePalette = take(boxime_theme_palette(c"\"craft\"".as_ptr(), true, 0));
         assert_ne!(palette.key_bg, palette.key_text);
         let b: KeyBubbleGeometry = take(boxime_bubble_geometry(
-            320, 270., 80., 320., 120., 50., 4, 42., 8., 5.,
+            320, 270., 80., 320., 120., 50., 4, 48., 8., 5.,
         ));
-        assert_eq!(b.body.width, 200.);
-        assert_eq!(b.body.right(), 312.);
+        assert!(b.reversed);
+        assert_eq!(b.default_index, 3);
+        assert!((b.body.width - 210.).abs() < 1e-3);
+        assert!((b.body.right() - 312.).abs() < 1e-3);
         assert_eq!(b.pointer_y, 80.);
         assert!(boxime_bubble_geometry(320, f32::NAN, 0., 20., 30., 40., 3, 42., 2., 3.).is_null());
         assert!(boxime_is_swipe_up(1., 80., 50., 1., 1.5, 4.));

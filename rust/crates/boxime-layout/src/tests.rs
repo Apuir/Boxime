@@ -169,6 +169,13 @@ fn t9_and_number_align_digit_columns_and_sidebars() {
         t9.rows[2].keys[3].action,
         Some(KeyAction::Input(KeyInput::Enter))
     );
+    // T9 digit key 6 (mno) exposes ["6", "m", "n", "o"] on long-press.
+    let key6_labels: Vec<_> = t9.rows[1].keys[2]
+        .bubble
+        .iter()
+        .map(|b| b.label.as_str())
+        .collect();
+    assert_eq!(key6_labels, ["6", "m", "n", "o"]);
     assert_eq!(t9.rows[3].keys.len(), 4);
     assert_eq!(number.rows[1].keys[3].label, "@");
     assert_eq!(number.rows[2].keys[3].label, ".");
@@ -185,11 +192,11 @@ fn qwerty_bubbles_match_the_letter_and_swipe_action() {
         assert_eq!(keys.len(), count);
         for key in keys.iter().filter(|k| k.visual == KeyVisual::Normal) {
             assert_eq!(key.bubble.len(), 3);
-            assert_eq!(key.bubble[0].label, key.label);
-            assert_eq!(key.bubble[1].label, *key.alt.as_ref().unwrap());
-            assert_eq!(key.bubble[2].label, key.label.to_uppercase());
-            assert_eq!(key.swipe_up.as_ref(), Some(&key.bubble[1].action));
-            alts.push_str(&key.bubble[1].label);
+            assert_eq!(key.bubble[0].label, *key.alt.as_ref().unwrap());
+            assert_eq!(key.bubble[1].label, key.label.to_uppercase());
+            assert_eq!(key.bubble[2].label, key.label);
+            assert_eq!(key.swipe_up.as_ref(), Some(&key.bubble[0].action));
+            alts.push_str(&key.bubble[0].label);
         }
     }
     assert_eq!(alts, "1234567890!@#$%&*()'/-_:;?");
@@ -289,31 +296,34 @@ fn swipe_requires_distance_slop_and_direction() {
 }
 
 #[test]
-fn top_row_bubble_stays_above_with_pointer_inside_both_edges() {
-    for left in [-40.0, 0.0, 150.0, 320.0, 360.0] {
-        let bubble = KeyBubbleGeometry::compute(left, 0.0, 40.0, 360.0, 2.0, 3);
-        assert!(bubble.body.bottom() < 0.0);
-        assert_eq!(bubble.pointer_y, 0.0);
-        assert_eq!(bubble.body.height, 84.0);
-        assert_eq!(bubble.body.width, 204.0);
-        assert!(bubble.body.left >= 4.0 && bubble.body.right() <= 356.0);
-        assert!(bubble.pointer_x - bubble.pointer_half_width >= bubble.body.left);
-        assert!(bubble.pointer_x + bubble.pointer_half_width <= bubble.body.right());
-    }
+fn top_row_bubble_stays_above_with_smart_edge_anchoring() {
+    // Left-edge key expands rightward with default item at index 0.
+    let left_b = KeyBubbleGeometry::compute(10.0, 0.0, 40.0, 400.0, 1.0, 4);
+    assert!(left_b.body.bottom() < 0.0);
+    assert_eq!(left_b.body.height, KeyBubbleGeometry::BODY_HEIGHT_DP);
+    assert!(!left_b.reversed);
+    assert_eq!(left_b.default_index, 0);
+    assert!(left_b.body.left >= KeyBubbleGeometry::SCREEN_MARGIN_DP);
+
+    // Right-edge key (e.g. T9 key 6/9 or Qwerty 'p') expands leftward so the
+    // default item stays directly above the finger at index item_count - 1.
+    let right_b = KeyBubbleGeometry::compute(310.0, 0.0, 70.0, 400.0, 1.0, 4);
+    assert!(right_b.body.bottom() < 0.0);
+    assert!(right_b.reversed);
+    assert_eq!(right_b.default_index, 3);
+    assert!(right_b.body.right() <= 400.0 - KeyBubbleGeometry::SCREEN_MARGIN_DP + 1e-4);
+    assert_eq!(right_b.hit_index(310.0 + 35.0), 3);
 }
 
 #[test]
 fn bubble_hit_testing_clamps_to_visible_choices() {
-    let bubble = KeyBubbleGeometry::compute(100.0, 120.0, 100.0, 360.0, 1.0, 3);
-    near(bubble.body.width, 180.0);
+    let bubble = KeyBubbleGeometry::compute(60.0, 120.0, 60.0, 360.0, 1.0, 3);
+    assert!(!bubble.reversed);
+    assert_eq!(bubble.default_index, 0);
     assert_eq!(bubble.hit_index(-5.0), 0);
-    assert_eq!(bubble.hit_index(120.0), 1);
-    assert_eq!(bubble.hit_index(180.0), 2);
+    assert_eq!(bubble.hit_index(bubble.body.left + bubble.padding + 10.0), 0);
+    assert_eq!(bubble.hit_index(bubble.body.left + bubble.body.width * 0.5), 1);
     assert_eq!(bubble.hit_index(360.0), 2);
-    let narrow = KeyBubbleGeometry::compute(0.0, 0.0, 4.0, 8.0, 1.0, 3);
-    near(narrow.body.width, 4.0);
-    near(narrow.pointer_x, 4.0);
-    assert_eq!(narrow.hit_index(4.0), 1);
 }
 
 #[test]

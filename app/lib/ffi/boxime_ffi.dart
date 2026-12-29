@@ -141,7 +141,7 @@ class NativeBoximeBridge implements BoximeBridge {
   @override
   KeyBubbleGeometry bubble(Rect key,double width,int count,{double cornerRadius=0})=>
     // Flutter positions and canvas coordinates are already logical pixels.
-    KeyBubbleGeometry.fromJson(_read(_bubble(width.round(),key.left,key.top,key.right,key.bottom,34,count,42,2,cornerRadius))!);
+    KeyBubbleGeometry.fromJson(_read(_bubble(width.round(),key.left,key.top,key.right,key.bottom,42,count,48,6,cornerRadius))!);
   @override
   bool isSwipeUp(double dx,double dy,double height,{double ratio=1,double directionTan=1.5,double slop=8})=>
     _swipe(dx,dy,height,ratio,directionTan,slop);

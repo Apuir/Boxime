@@ -272,13 +272,15 @@ pub fn build_qwerty(
             let mut key = KeySpec::key(0.10, &lower, KeyVisual::Normal, input.clone())
                 .with_alt(alt, alternate.clone());
             if with_bubble {
+                // Index 0 matches the top-right key hint (Gboard long-press convention):
+                // holding and releasing commits the hint directly; sliding picks case variants.
                 key.bubble = vec![
-                    KeyBubbleItem::new(&lower, input),
                     KeyBubbleItem::new(alt, alternate),
                     KeyBubbleItem::new(
                         &upper.to_string(),
                         KeyAction::Input(KeyInput::Char { ch: upper }),
                     ),
+                    KeyBubbleItem::new(&lower, input),
                 ];
             }
             keys.push(key);
@@ -346,17 +348,25 @@ pub fn build_t9(prefs: &LayoutPreferences, mode: PunctuationMode) -> KeyboardSpe
         ),
         |digit| {
             let number = digit.to_string();
-            let (label, input) = if digit == 1 {
-                ("分词", KeyInput::Segment)
+            let (label, input, letters) = if digit == 1 {
+                ("分词", KeyInput::Segment, "")
             } else {
                 let group = prefs
                     .t9_letter_groups
                     .get(&digit)
                     .map_or(GROUPS[usize::from(digit - 2)], String::as_str);
-                (group, KeyInput::T9Digit { digit })
+                (group, KeyInput::T9Digit { digit }, group)
             };
-            KeySpec::key(COLUMN, label, KeyVisual::Normal, KeyAction::Input(input))
-                .with_alt(&number, KeyAction::literal(&number))
+            let mut key = KeySpec::key(COLUMN, label, KeyVisual::Normal, KeyAction::Input(input))
+                .with_alt(&number, KeyAction::literal(&number));
+            // Primary long-press choice is the digit (top-right hint), followed by each letter.
+            let mut bubble = vec![KeyBubbleItem::new(&number, KeyAction::literal(&number))];
+            for ch in letters.chars() {
+                let text = ch.to_string();
+                bubble.push(KeyBubbleItem::new(&text, KeyAction::literal(&text)));
+            }
+            key.bubble = bubble;
+            key
         },
         KeySpec::function(SIDE, "清空", KeyAction::Input(KeyInput::Clear)),
         enter,

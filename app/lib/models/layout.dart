@@ -116,15 +116,24 @@ class ThemePalette {
 
 class KeyBubbleGeometry {
   final Rect body;
-  final double pointerX,pointerY,pointerHalfWidth;
-  final int itemCount;
-  const KeyBubbleGeometry(this.body,this.pointerX,this.pointerY,this.pointerHalfWidth,this.itemCount);
+  final double padding,pointerX,pointerY,pointerHalfWidth;
+  final int itemCount,defaultIndex;
+  final bool reversed;
+  const KeyBubbleGeometry(this.body,this.padding,this.pointerX,this.pointerY,
+    this.pointerHalfWidth,this.itemCount,this.defaultIndex,this.reversed);
   factory KeyBubbleGeometry.fromJson(Json j){
     final b=j['body'] as Json;
     return KeyBubbleGeometry(Rect.fromLTWH((b['left'] as num).toDouble(),(b['top'] as num).toDouble(),
       (b['width'] as num).toDouble(),(b['height'] as num).toDouble()),
+      (j['padding'] as num? ?? 5).toDouble(),
       (j['pointer_x'] as num).toDouble(),(j['pointer_y'] as num).toDouble(),
-      (j['pointer_half_width'] as num).toDouble(), j['item_count'] as int);
+      (j['pointer_half_width'] as num).toDouble(), j['item_count'] as int,
+      j['default_index'] as int? ?? 0, j['reversed'] as bool? ?? false);
   }
-  int hitIndex(double x)=>body.width<=0?0:(((x-body.left)/body.width)*itemCount).floor().clamp(0,itemCount-1);
+  int hitIndex(double x){
+    final inner=body.width-padding*2;
+    if(inner<=0) return defaultIndex.clamp(0,itemCount-1);
+    final fraction=((x-(body.left+padding))/inner).clamp(0.0,1.0);
+    return (fraction*itemCount).floor().clamp(0,itemCount-1);
+  }
 }

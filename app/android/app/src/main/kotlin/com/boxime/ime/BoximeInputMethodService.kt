@@ -81,8 +81,8 @@ class BoximeInputMethodService : InputMethodService() {
         keyboard = view
         val config = resources.configuration
         floating = config.smallestScreenWidthDp >= 600
-        // 52dp candidates + four 58dp rows + 40dp shortcuts, compressed in landscape.
-        val height = dp(minOf(324, config.screenHeightDp * 2 / 3))
+        // 28dp floating preedit + 52dp candidates + four 58dp rows + 40dp shortcuts.
+        val height = dp(minOf(352, config.screenHeightDp * 2 / 3))
         val width = if (floating) dp(480) else FrameLayout.LayoutParams.MATCH_PARENT
         return FrameLayout(this).apply {
             addView(view, FrameLayout.LayoutParams(width, height, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
