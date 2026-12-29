@@ -100,14 +100,15 @@ class ToolbarSettings {
     final seen = <BoximeToolId>{};
     final result = <BoximeToolId>[];
     for (final item in raw) {
-      // Dismiss sits on the fixed right slot when enabled, so keep middle bar clean.
       if (item == BoximeToolId.dismiss) continue;
       if (seen.add(item)) {
         result.add(item);
         if (result.length >= maxPinnedCount) break;
       }
     }
-    return result.isEmpty ? List<BoximeToolId>.unmodifiable(defaultPinned) : List.unmodifiable(result);
+    return result.isEmpty
+        ? List<BoximeToolId>.unmodifiable(defaultPinned)
+        : List.unmodifiable(result);
   }
 
   factory ToolbarSettings.fromJson(Json? j) {
@@ -154,26 +155,18 @@ class ToolbarSettings {
 
 @immutable
 class OrientationGeometry {
-  static const double portraitMinHeightDp = 260.0;
-  static const double portraitMaxHeightDp = 460.0;
+  static const double minHeightDp = 160.0;
   static const double portraitDefaultHeightDp = 352.0;
+  static const double landscapeDefaultHeightDp = 256.0;
 
-  static const double landscapeMinHeightDp = 200.0;
-  static const double landscapeMaxHeightDp = 340.0;
-  static const double landscapeDefaultHeightDp = 268.0;
-
-  static const double minWidthFraction = 0.68;
+  static const double minWidthFraction = 0.45;
   static const double maxWidthFraction = 1.0;
   static const double oneHandedDefaultWidthFraction = 0.84;
 
-  static const double maxBottomOffsetDp = 96.0;
-
-  static const double floatingMinWidthDp = 280.0;
-  static const double floatingMaxWidthDp = 520.0;
-  static const double floatingMinHeightDp = 220.0;
-  static const double floatingMaxHeightDp = 420.0;
-  static const double floatingEdgeMarginDp = 8.0;
-  static const double maxScreenHeightRatio = 0.72;
+  static const double floatingMinWidthDp = 220.0;
+  static const double floatingMinHeightDp = 180.0;
+  static const double floatingEdgeMarginDp = 6.0;
+  static const double topSafeClearanceDp = 24.0;
 
   final double heightDp;
   final double widthFraction;
@@ -181,6 +174,7 @@ class OrientationGeometry {
   final KeyboardHorizontalAlign horizontalAlign;
   final bool floatingEnabled;
   final bool floatingAutoLandscape;
+
   /// `0.0` uses adaptive width derived from screen width.
   final double floatingWidthDp;
   final double floatingHeightDp;
@@ -208,7 +202,7 @@ class OrientationGeometry {
         floatingEnabled = false,
         floatingAutoLandscape = true,
         floatingWidthDp = 0.0,
-        floatingHeightDp = 320.0,
+        floatingHeightDp = 300.0,
         floatingXFraction = 0.5,
         floatingYFraction = 0.84;
 
@@ -220,7 +214,7 @@ class OrientationGeometry {
         floatingEnabled = true,
         floatingAutoLandscape = true,
         floatingWidthDp = 0.0,
-        floatingHeightDp = 268.0,
+        floatingHeightDp = 232.0,
         floatingXFraction = 0.5,
         floatingYFraction = 0.88;
 
@@ -239,12 +233,12 @@ class OrientationGeometry {
   }
 
   static double adaptiveFloatingWidthDp(double screenWidthDp, {required bool isLandscape}) {
-    final ratio = isLandscape ? 0.54 : 0.84;
+    final ratio = isLandscape ? 0.48 : 0.84;
     final maxSafe = math.max(
       math.min(floatingMinWidthDp, screenWidthDp),
       screenWidthDp - floatingEdgeMarginDp * 2.0,
     );
-    return math.min((screenWidthDp * ratio).clamp(floatingMinWidthDp, 460.0), maxSafe);
+    return math.min((screenWidthDp * ratio).clamp(floatingMinWidthDp, 440.0), maxSafe);
   }
 
   double resolvedFloatingWidthDp(double screenWidthDp, {required bool isLandscape}) {
@@ -252,28 +246,25 @@ class OrientationGeometry {
     final raw = floatingWidthDp > 0.0
         ? floatingWidthDp
         : adaptiveFloatingWidthDp(screenWidthDp, isLandscape: isLandscape);
-    return raw.clamp(math.min(floatingMinWidthDp, maxSafe), maxSafe);
+    return raw.clamp(math.min(floatingMinWidthDp, maxSafe), maxSafe).toDouble();
   }
 
   OrientationGeometry sanitized({required bool isLandscape}) {
-    final minH = isLandscape ? landscapeMinHeightDp : portraitMinHeightDp;
-    final maxH = isLandscape ? landscapeMaxHeightDp : portraitMaxHeightDp;
     final defH = isLandscape ? landscapeDefaultHeightDp : portraitDefaultHeightDp;
     double finite(double v, double fallback) => v.isFinite ? v : fallback;
     final rawFloatW = finite(floatingWidthDp, 0.0);
     return OrientationGeometry(
-      heightDp: finite(heightDp, defH).clamp(minH, maxH).toDouble(),
+      heightDp: math.max(minHeightDp, finite(heightDp, defH)),
       widthFraction: finite(widthFraction, 1.0).clamp(minWidthFraction, maxWidthFraction).toDouble(),
-      bottomOffsetDp: finite(bottomOffsetDp, 0.0).clamp(0.0, maxBottomOffsetDp).toDouble(),
+      bottomOffsetDp: math.max(0.0, finite(bottomOffsetDp, 0.0)),
       horizontalAlign: horizontalAlign,
       floatingEnabled: floatingEnabled,
       floatingAutoLandscape: floatingAutoLandscape,
-      floatingWidthDp: rawFloatW <= 0.0
-          ? 0.0
-          : rawFloatW.clamp(floatingMinWidthDp, floatingMaxWidthDp).toDouble(),
-      floatingHeightDp: finite(floatingHeightDp, isLandscape ? 268.0 : 320.0)
-          .clamp(floatingMinHeightDp, floatingMaxHeightDp)
-          .toDouble(),
+      floatingWidthDp: rawFloatW <= 0.0 ? 0.0 : math.max(floatingMinWidthDp, rawFloatW),
+      floatingHeightDp: math.max(
+        floatingMinHeightDp,
+        finite(floatingHeightDp, isLandscape ? 232.0 : 300.0),
+      ),
       floatingXFraction: finite(floatingXFraction, 0.5).clamp(0.0, 1.0).toDouble(),
       floatingYFraction: finite(floatingYFraction, 0.85).clamp(0.0, 1.0).toDouble(),
     );
@@ -354,10 +345,9 @@ class OrientationGeometry {
     const margin = floatingEdgeMarginDp;
     final availW = math.max(1.0, containerWidth - margin * 2.0);
     final availH = math.max(1.0, containerHeight - topInset - bottomInset - margin * 2.0);
-    final maxH = math.min(availH, math.max(180.0, containerHeight * maxScreenHeightRatio));
     final width =
         resolvedFloatingWidthDp(containerWidth, isLandscape: isLandscape).clamp(1.0, availW).toDouble();
-    final height = floatingHeightDp.clamp(math.min(floatingMinHeightDp, maxH), maxH).toDouble();
+    final height = floatingHeightDp.clamp(math.min(floatingMinHeightDp, availH), availH).toDouble();
     final travelX = math.max(0.0, availW - width);
     final travelY = math.max(0.0, availH - height);
     return Rect.fromLTWH(

@@ -570,6 +570,20 @@ void main() {
       expect(RegExp(r'[2-9]').hasMatch(snap.preedit), isFalse,
           reason: 'T9 preedit must never contain raw digits: ${snap.preedit}');
 
+      // Live T9 96 ("我"): sidebar must expose BOTH full syllables (wo/yo) AND all key-9 initials (w/x/y/z)!
+      bridge.handleInput({'kind': 'clear'});
+      for (final d in [9, 6]) {
+        snap = bridge.handleInput({'kind': 't9_digit', 'digit': d});
+      }
+      expect(snap.candidates.first.text, '我');
+      final syl96 = snap.possibleSyllables.map((s) => s.syllable).toList();
+      expect(syl96, containsAll(['wo', 'yo', 'w', 'x', 'y', 'z']));
+      final zIdx = syl96.indexOf('z');
+      final pinnedZ = bridge.handleInput({'kind': 'select_possible_syllable', 'index': zIdx});
+      expect(pinnedZ.candidates, isNotEmpty);
+      expect(pinnedZ.candidates.any((c) => c.text == '怎么' || c.text == '智能' || c.text == '咱们'), isTrue);
+      expect(pinnedZ.possibleSyllables.map((s) => s.syllable).toList(), containsAll(['m', 'n', 'o']));
+
       // Live T9 decoding: 64426 -> 你好 (ni'hao), 9436 -> 真 (zhen)
       bridge.handleInput({'kind': 'clear'});
       for (final d in [6, 4, 4, 2, 6]) {

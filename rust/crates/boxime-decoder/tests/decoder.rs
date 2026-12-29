@@ -44,6 +44,12 @@ fn fixture() -> Lexicon {
         ("来", "lai", 50000),
         ("根", "gen", 50000),
         ("据", "ju", 50000),
+        ("怎么", "zen me", 92000),
+        ("我们", "wo men", 95000),
+        ("项目", "xiang mu", 85000),
+        ("因为", "yin wei", 88000),
+        ("玉米", "yu mi", 70000),
+        ("这", "zhe", 120000),
     ] {
         b.add_pinyin(word, code, w as f32).unwrap();
     }
@@ -301,4 +307,48 @@ fn t9_pinned_initial_restricts_candidates_and_advances_sidebar() {
         ),
         (1, 2)
     );
+}
+
+#[test]
+fn t9_96_sidebar_includes_both_full_syllables_and_all_digit_initials() {
+    let lex = fixture();
+    let cfg = EngineConfig::default();
+    let raw = decode_t9(&lex, "96", &[], &cfg, 0);
+    assert_eq!(raw[0].text, "我");
+    let labels: Vec<&str> = raw
+        .possible_syllables
+        .iter()
+        .map(|s| s.syllable.as_str())
+        .collect();
+    assert!(labels.contains(&"wo"), "missing wo in {labels:?}");
+    for initial in ["w", "x", "y", "z"] {
+        assert!(labels.contains(&initial), "missing {initial} in {labels:?}");
+    }
+
+    // Pinning 'z' on "96" filters to z-initial phrases ("怎么") and advances sidebar to digit 6.
+    let pin_z = PinnedSyllable {
+        raw_start: 0,
+        raw_end: 1,
+        syllable: "z".into(),
+    };
+    let filtered_z = decode_t9(&lex, "96", &[pin_z], &cfg, 0);
+    assert_eq!(filtered_z[0].text, "怎么");
+    assert!(filtered_z.iter().all(|c| c.text != "我"));
+    let next_labels: Vec<&str> = filtered_z
+        .possible_syllables
+        .iter()
+        .map(|s| s.syllable.as_str())
+        .collect();
+    for initial in ["m", "n", "o"] {
+        assert!(next_labels.contains(&initial), "missing {initial} in {next_labels:?}");
+    }
+
+    // Pinning 'x' resolves "项目".
+    let pin_x = PinnedSyllable {
+        raw_start: 0,
+        raw_end: 1,
+        syllable: "x".into(),
+    };
+    let filtered_x = decode_t9(&lex, "96", &[pin_x], &cfg, 0);
+    assert_eq!(filtered_x[0].text, "项目");
 }

@@ -1,6 +1,8 @@
 //! Keyboard viewport sizing, one-handed alignment, and floating card clamping.
 //!
 //! Coordinates are logical dp with origin at the top-left of the IME host window.
+//! Sizing avoids artificial upper caps; bounds only protect physical usability
+//! so the keyboard cannot collapse to zero or escape off-screen.
 
 use serde::{Deserialize, Serialize};
 
@@ -38,26 +40,18 @@ impl Default for OrientationGeometry {
 }
 
 impl OrientationGeometry {
-    pub const PORTRAIT_MIN_HEIGHT_DP: f32 = 260.0;
-    pub const PORTRAIT_MAX_HEIGHT_DP: f32 = 460.0;
+    pub const MIN_HEIGHT_DP: f32 = 160.0;
     pub const PORTRAIT_DEFAULT_HEIGHT_DP: f32 = 352.0;
+    pub const LANDSCAPE_DEFAULT_HEIGHT_DP: f32 = 256.0;
 
-    pub const LANDSCAPE_MIN_HEIGHT_DP: f32 = 200.0;
-    pub const LANDSCAPE_MAX_HEIGHT_DP: f32 = 340.0;
-    pub const LANDSCAPE_DEFAULT_HEIGHT_DP: f32 = 268.0;
-
-    pub const MIN_WIDTH_FRACTION: f32 = 0.68;
+    pub const MIN_WIDTH_FRACTION: f32 = 0.45;
     pub const MAX_WIDTH_FRACTION: f32 = 1.0;
     pub const ONE_HANDED_DEFAULT_WIDTH_FRACTION: f32 = 0.84;
 
-    pub const MAX_BOTTOM_OFFSET_DP: f32 = 96.0;
-
-    pub const FLOATING_MIN_WIDTH_DP: f32 = 280.0;
-    pub const FLOATING_MAX_WIDTH_DP: f32 = 520.0;
-    pub const FLOATING_MIN_HEIGHT_DP: f32 = 220.0;
-    pub const FLOATING_MAX_HEIGHT_DP: f32 = 420.0;
-    pub const FLOATING_EDGE_MARGIN_DP: f32 = 8.0;
-    pub const MAX_SCREEN_HEIGHT_RATIO: f32 = 0.72;
+    pub const FLOATING_MIN_WIDTH_DP: f32 = 220.0;
+    pub const FLOATING_MIN_HEIGHT_DP: f32 = 180.0;
+    pub const FLOATING_EDGE_MARGIN_DP: f32 = 6.0;
+    pub const TOP_SAFE_CLEARANCE_DP: f32 = 24.0;
 
     pub const fn portrait_default() -> Self {
         Self {
@@ -68,7 +62,7 @@ impl OrientationGeometry {
             floating_enabled: false,
             floating_auto_landscape: true,
             floating_width_dp: 0.0,
-            floating_height_dp: 320.0,
+            floating_height_dp: 300.0,
             floating_x_fraction: 0.5,
             floating_y_fraction: 0.84,
         }
@@ -83,47 +77,38 @@ impl OrientationGeometry {
             floating_enabled: true,
             floating_auto_landscape: true,
             floating_width_dp: 0.0,
-            floating_height_dp: 268.0,
+            floating_height_dp: 232.0,
             floating_x_fraction: 0.5,
             floating_y_fraction: 0.88,
         }
     }
 
     pub fn sanitized(self, is_landscape: bool) -> Self {
-        let (min_h, max_h, def_h) = if is_landscape {
-            (
-                Self::LANDSCAPE_MIN_HEIGHT_DP,
-                Self::LANDSCAPE_MAX_HEIGHT_DP,
-                Self::LANDSCAPE_DEFAULT_HEIGHT_DP,
-            )
+        let def_h = if is_landscape {
+            Self::LANDSCAPE_DEFAULT_HEIGHT_DP
         } else {
-            (
-                Self::PORTRAIT_MIN_HEIGHT_DP,
-                Self::PORTRAIT_MAX_HEIGHT_DP,
-                Self::PORTRAIT_DEFAULT_HEIGHT_DP,
-            )
+            Self::PORTRAIT_DEFAULT_HEIGHT_DP
         };
         let finite_or = |v: f32, fallback: f32| if v.is_finite() { v } else { fallback };
         let floating_width = finite_or(self.floating_width_dp, 0.0);
         Self {
-            height_dp: finite_or(self.height_dp, def_h).clamp(min_h, max_h),
+            height_dp: finite_or(self.height_dp, def_h).max(Self::MIN_HEIGHT_DP),
             width_fraction: finite_or(self.width_fraction, 1.0)
                 .clamp(Self::MIN_WIDTH_FRACTION, Self::MAX_WIDTH_FRACTION),
-            bottom_offset_dp: finite_or(self.bottom_offset_dp, 0.0)
-                .clamp(0.0, Self::MAX_BOTTOM_OFFSET_DP),
+            bottom_offset_dp: finite_or(self.bottom_offset_dp, 0.0).max(0.0),
             horizontal_align: self.horizontal_align,
             floating_enabled: self.floating_enabled,
             floating_auto_landscape: self.floating_auto_landscape,
             floating_width_dp: if floating_width <= 0.0 {
                 0.0
             } else {
-                floating_width.clamp(Self::FLOATING_MIN_WIDTH_DP, Self::FLOATING_MAX_WIDTH_DP)
+                floating_width.max(Self::FLOATING_MIN_WIDTH_DP)
             },
             floating_height_dp: finite_or(
                 self.floating_height_dp,
-                if is_landscape { 268.0 } else { 320.0 },
+                if is_landscape { 232.0 } else { 300.0 },
             )
-            .clamp(Self::FLOATING_MIN_HEIGHT_DP, Self::FLOATING_MAX_HEIGHT_DP),
+            .max(Self::FLOATING_MIN_HEIGHT_DP),
             floating_x_fraction: finite_or(self.floating_x_fraction, 0.5).clamp(0.0, 1.0),
             floating_y_fraction: finite_or(self.floating_y_fraction, 0.85).clamp(0.0, 1.0),
         }
@@ -148,11 +133,11 @@ impl OrientationGeometry {
     }
 
     pub fn adaptive_floating_width_dp(screen_width_dp: f32, is_landscape: bool) -> f32 {
-        let ratio = if is_landscape { 0.54 } else { 0.84 };
+        let ratio = if is_landscape { 0.48 } else { 0.84 };
         let max_safe = (screen_width_dp - Self::FLOATING_EDGE_MARGIN_DP * 2.0)
             .max(Self::FLOATING_MIN_WIDTH_DP.min(screen_width_dp));
         (screen_width_dp * ratio)
-            .clamp(Self::FLOATING_MIN_WIDTH_DP, 460.0)
+            .clamp(Self::FLOATING_MIN_WIDTH_DP, 440.0)
             .min(max_safe)
     }
 }
@@ -197,8 +182,9 @@ impl ViewportPlanner {
         let screen_h = screen.height_dp.max(1.0);
         let top_safe = screen.top_inset_dp.max(0.0).min(screen_h * 0.35);
         let bottom_safe = screen.bottom_inset_dp.max(0.0).min(screen_h * 0.35);
-        let max_board_h = (screen_h * OrientationGeometry::MAX_SCREEN_HEIGHT_RATIO)
-            .max(180.0)
+        // Only prevent escaping past the top safe area; no arbitrary height cap.
+        let max_board_h = (screen_h - top_safe - OrientationGeometry::TOP_SAFE_CLEARANCE_DP)
+            .max(OrientationGeometry::MIN_HEIGHT_DP.min(screen_h))
             .min(screen_h);
 
         let floating = g.is_effectively_floating(
@@ -216,7 +202,7 @@ impl ViewportPlanner {
                 OrientationGeometry::adaptive_floating_width_dp(screen_w, screen.is_landscape)
             };
             let width = raw_w.min(avail_w);
-            let height = g.floating_height_dp.min(max_board_h).min(avail_h);
+            let height = g.floating_height_dp.min(avail_h);
             let travel_x = (avail_w - width).max(0.0);
             let travel_y = (avail_h - height).max(0.0);
             let left = margin + travel_x * g.floating_x_fraction;
@@ -231,7 +217,8 @@ impl ViewportPlanner {
                 },
             }
         } else {
-            let width = (screen_w * g.width_fraction).clamp(screen_w * 0.68, screen_w);
+            let width = (screen_w * g.width_fraction)
+                .clamp(screen_w * OrientationGeometry::MIN_WIDTH_FRACTION, screen_w);
             let height = g.height_dp.min(max_board_h);
             let left = match g.horizontal_align {
                 HorizontalAlign::Left => 0.0,

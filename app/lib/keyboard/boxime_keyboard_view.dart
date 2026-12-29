@@ -23,6 +23,7 @@ class BoximeKeyboardView extends StatefulWidget {
   final VoidCallback? onLocalFloatingDragEnd;
 
   static const height = PreeditStrip.height + CandidateBar.height + 4 * 58 + NavShortcutBar.height;
+  static const floatingTopGripHeight = 16.0;
   static const floatingFooterHeight = 36.0;
 
   const BoximeKeyboardView(
@@ -296,13 +297,15 @@ class _KeyboardState extends State<BoximeKeyboardView> {
     return LayoutBuilder(builder: (_, box) {
       final totalHeight = box.hasBoundedHeight ? box.maxHeight : BoximeKeyboardView.height;
       const preeditH = PreeditStrip.height;
+      final topGripH = floatingCard ? BoximeKeyboardView.floatingTopGripHeight : 0.0;
       final footerH = floatingCard
           ? BoximeKeyboardView.floatingFooterHeight
           : (c.activeGeometry.bottomOffsetDp > 0
               ? NavShortcutBar.height
               : math.max(NavShortcutBar.height, MediaQuery.viewPaddingOf(context).bottom));
       final boardTop = preeditH;
-      final keysTop = boardTop + CandidateBar.height;
+      final candidateTop = boardTop + topGripH;
+      final keysTop = candidateTop + CandidateBar.height;
       final bodyHeight = totalHeight - footerH - keysTop;
       final rowHeight = bodyHeight / c.spec.rows.length;
       if (rowHeight <= 0) return const SizedBox.shrink();
@@ -349,11 +352,23 @@ class _KeyboardState extends State<BoximeKeyboardView> {
                 ),
               ),
             ),
+            if (floatingCard)
+              Positioned(
+                left: 0,
+                right: 0,
+                top: boardTop,
+                height: topGripH,
+                child: _FloatingTopGrip(
+                  controller: c,
+                  onLocalDrag: widget.onLocalFloatingDrag,
+                  onLocalDragEnd: widget.onLocalFloatingDragEnd,
+                ),
+              ),
             Positioned(
               left: 0,
               right: 0,
-              top: boardTop,
-              height: c.expanded ? totalHeight - boardTop - footerH : CandidateBar.height,
+              top: candidateTop,
+              height: c.expanded ? totalHeight - candidateTop - footerH : CandidateBar.height,
               child: CandidateBar(c, showTelemetry: widget.showTelemetry),
             ),
             if (showToolDrawer)
@@ -726,6 +741,52 @@ class _RailButton extends StatelessWidget {
           ),
         ),
       ),
+    );
+  }
+}
+
+class _FloatingTopGrip extends StatelessWidget {
+  final KeyboardController controller;
+  final ValueChanged<Offset>? onLocalDrag;
+  final VoidCallback? onLocalDragEnd;
+
+  const _FloatingTopGrip({
+    required this.controller,
+    this.onLocalDrag,
+    this.onLocalDragEnd,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final p = controller.palette;
+    final grip = Center(
+      child: Container(
+        height: 4,
+        width: 44,
+        decoration: BoxDecoration(
+          color: p.hintText.withValues(alpha: 0.5),
+          borderRadius: BorderRadius.circular(3),
+        ),
+      ),
+    );
+    return Tooltip(
+      message: '按住拖动悬浮键盘',
+      child: onLocalDrag != null
+          ? GestureDetector(
+              key: const Key('floating_top_drag_handle'),
+              behavior: HitTestBehavior.opaque,
+              onPanUpdate: (details) => onLocalDrag!(details.delta),
+              onPanEnd: (_) => onLocalDragEnd?.call(),
+              child: SizedBox.expand(child: grip),
+            )
+          : Listener(
+              key: const Key('floating_top_drag_handle'),
+              behavior: HitTestBehavior.opaque,
+              onPointerDown: (_) => controller.editor.beginFloatingDrag(),
+              onPointerUp: (_) => controller.editor.endFloatingDrag(commit: true),
+              onPointerCancel: (_) => controller.editor.endFloatingDrag(commit: false),
+              child: SizedBox.expand(child: grip),
+            ),
     );
   }
 }

@@ -122,20 +122,20 @@ void main() {
     final decoded = BoximeSettings.fromJson(jsonDecode(encoded) as Map<String, dynamic>);
     expect(decoded, equals(original));
 
-    // Extreme / malformed values must clamp cleanly without throwing.
+    // Extreme / malformed values must keep physical minimums without imposing arbitrary upper caps.
     final clamped = BoximeSettings.fromJson({
       'appearance': {'theme_style': 'unknown_style', 'dark_mode': 'invalid'},
       'toolbar': {'pinned_tools': <String>[]},
       'geometry': {
         'portrait': {
-          'height_dp': 9999,
+          'height_dp': 680,
           'width_fraction': 0.1,
           'bottom_offset_dp': -50,
           'floating_x_fraction': 42,
         },
         'landscape': {
           'height_dp': 10,
-          'floating_height_dp': 999,
+          'floating_height_dp': 480,
           'floating_y_fraction': -10,
         },
       },
@@ -143,12 +143,12 @@ void main() {
     expect(clamped.themeStyle, ThemeStyle.craft);
     expect(clamped.darkMode, BoximeThemeMode.system);
     expect(clamped.toolbar.pinnedTools, isNotEmpty);
-    expect(clamped.geometry.portrait.heightDp, OrientationGeometry.portraitMaxHeightDp);
+    expect(clamped.geometry.portrait.heightDp, 680);
     expect(clamped.geometry.portrait.widthFraction, OrientationGeometry.minWidthFraction);
     expect(clamped.geometry.portrait.bottomOffsetDp, 0.0);
     expect(clamped.geometry.portrait.floatingXFraction, 1.0);
-    expect(clamped.geometry.landscape.heightDp, OrientationGeometry.landscapeMinHeightDp);
-    expect(clamped.geometry.landscape.floatingHeightDp, OrientationGeometry.floatingMaxHeightDp);
+    expect(clamped.geometry.landscape.heightDp, OrientationGeometry.minHeightDp);
+    expect(clamped.geometry.landscape.floatingHeightDp, 480);
     expect(clamped.geometry.landscape.floatingYFraction, 0.0);
   });
 
@@ -306,7 +306,7 @@ void main() {
     final c = KeyboardController(MockBoximeBridge(), host);
     addTearDown(c.dispose);
 
-    await tester.pumpWidget(_wrapKeyboard(c, width: 412, height: 480));
+    await tester.pumpWidget(_wrapKeyboard(c, width: 412, height: 780));
     await tester.pumpAndSettle();
 
     // Enter resize mode from idle toolbar.
@@ -315,22 +315,27 @@ void main() {
     expect(c.overlay, KeyboardOverlay.resizeMode);
     expect(host.lastResizeEditing, isTrue);
 
+    // Bottom handle must sit well above the system gesture strip (reachable inside keyboard bounds).
+    final bottomHandleRect = tester.getRect(find.byKey(const Key('resize_bottom_handle')));
+    expect(bottomHandleRect.bottom, lessThanOrEqualTo(780 - 34));
+
     // Tapping a shielded key preview must never trigger text input.
     await tester.tap(find.text('mno'), warnIfMissed: false);
     await tester.pump();
     expect(c.snapshot.rawInput, isEmpty);
     expect(host.commits, isEmpty);
 
-    // Drag top handle upwards -> portrait height increases.
+    // Drag top handle far upwards -> portrait height grows freely beyond legacy 460dp cap.
     final beforeH = c.activeGeometry.heightDp;
-    await tester.drag(find.byKey(const Key('resize_top_handle')), const Offset(0, -40));
+    await tester.drag(find.byKey(const Key('resize_top_handle')), const Offset(0, -180));
     await tester.pumpAndSettle();
-    expect(c.activeGeometry.heightDp, greaterThan(beforeH));
+    expect(c.activeGeometry.heightDp, greaterThan(beforeH + 140));
+    expect(c.activeGeometry.heightDp, greaterThan(480));
 
-    // Drag bottom handle upwards -> bottom offset increases.
-    await tester.drag(find.byKey(const Key('resize_bottom_handle')), const Offset(0, -24));
+    // Drag bottom handle upwards -> bottom offset increases freely.
+    await tester.drag(find.byKey(const Key('resize_bottom_handle')), const Offset(0, -80));
     await tester.pumpAndSettle();
-    expect(c.activeGeometry.bottomOffsetDp, greaterThan(0));
+    expect(c.activeGeometry.bottomOffsetDp, greaterThan(40));
 
     // Tap right-align -> enables right one-handed mode.
     await tester.tap(find.text('靠右'));
@@ -387,6 +392,7 @@ void main() {
 
     await tester.pumpWidget(_wrapKeyboard(c, width: 420, height: 280));
     await tester.pumpAndSettle();
+    expect(find.byKey(const Key('floating_top_drag_handle')), findsOneWidget);
     expect(find.byKey(const Key('floating_drag_handle')), findsOneWidget);
     expect(find.byKey(const Key('floating_redock_btn')), findsOneWidget);
     expect(tester.takeException(), isNull);
@@ -458,17 +464,17 @@ void main() {
     final c = KeyboardController(MockBoximeBridge(), host);
     addTearDown(c.dispose);
 
-    // Extreme narrow portrait one-handed (68% of 360dp) at minimum height 260dp.
+    // Extreme narrow portrait one-handed (45% of 360dp) at compact height 240dp.
     c.updateActiveGeometry(
       (g) => g.copyWith(
-        heightDp: OrientationGeometry.portraitMinHeightDp,
+        heightDp: 240,
         widthFraction: OrientationGeometry.minWidthFraction,
         horizontalAlign: KeyboardHorizontalAlign.right,
         isLandscape: false,
       ),
       persistImmediately: true,
     );
-    await tester.pumpWidget(_wrapKeyboard(c, width: 360, height: 260));
+    await tester.pumpWidget(_wrapKeyboard(c, width: 360, height: 240));
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
 

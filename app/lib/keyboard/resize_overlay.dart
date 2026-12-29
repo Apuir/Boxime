@@ -4,11 +4,15 @@ import 'package:flutter/material.dart';
 
 import '../models/layout.dart';
 import '../models/settings.dart';
+import 'candidate_bar.dart';
 import 'keyboard_controller.dart';
 
-/// Visual in-keyboard size & one-handed alignment editor.
-/// Renders the live scaled keyboard preview behind a non-interactive shield so
-/// dragging height/width/offset handles never triggers accidental key presses.
+/// Visual in-keyboard size & position editor.
+///
+/// The highlight frame wraps ONLY the visible keyboard body (excluding the top
+/// transparent preedit strip and any bottom lift gap). All resize and position
+/// handles stay inside the reachable visible keyboard bounds so the bottom
+/// gesture-navigation strip never intercepts drags.
 class KeyboardResizeOverlay extends StatelessWidget {
   final KeyboardController controller;
   final Widget preview;
@@ -26,6 +30,9 @@ class KeyboardResizeOverlay extends StatelessWidget {
     final p = controller.palette;
     final g = controller.activeGeometry;
     final isLandscape = controller.isLandscape;
+    final viewPadding = MediaQuery.viewPaddingOf(context);
+    final topInset = math.max(controller.hostMetrics.topInsetDp, viewPadding.top);
+    final bottomInset = math.max(controller.hostMetrics.bottomInsetDp, viewPadding.bottom);
 
     return LayoutBuilder(
       builder: (_, box) {
@@ -38,29 +45,33 @@ class KeyboardResizeOverlay extends StatelessWidget {
             controller: controller,
             stageW: stageW,
             stageH: stageH,
+            topInset: topInset,
+            bottomInset: bottomInset,
             preview: preview,
           );
         }
 
-        final minH = isLandscape
-            ? OrientationGeometry.landscapeMinHeightDp
-            : OrientationGeometry.portraitMinHeightDp;
-        final maxH = math.min(
-          isLandscape
-              ? OrientationGeometry.landscapeMaxHeightDp
-              : OrientationGeometry.portraitMaxHeightDp,
-          stageH,
+        const preeditH = PreeditStrip.height;
+        final maxTotalH = math.max(
+          math.min(OrientationGeometry.minHeightDp, stageH),
+          stageH - topInset - OrientationGeometry.topSafeClearanceDp,
         );
-        final cardH = g.heightDp.clamp(math.min(minH, maxH), maxH).toDouble();
-        final maxBottomOffset = math.max(0.0, math.min(OrientationGeometry.maxBottomOffsetDp, stageH - cardH));
+        final fullH = g.heightDp.clamp(math.min(OrientationGeometry.minHeightDp, maxTotalH), maxTotalH).toDouble();
+        final maxBottomOffset = math.max(0.0, stageH - topInset - fullH);
         final bottomOffset = g.bottomOffsetDp.clamp(0.0, maxBottomOffset).toDouble();
-        final cardW = (stageW * g.widthFraction).clamp(stageW * OrientationGeometry.minWidthFraction, stageW).toDouble();
+        final cardW = (stageW * g.widthFraction)
+            .clamp(stageW * OrientationGeometry.minWidthFraction, stageW)
+            .toDouble();
         final left = switch (g.horizontalAlign) {
           KeyboardHorizontalAlign.left => 0.0,
           KeyboardHorizontalAlign.center => (stageW - cardW) * 0.5,
           KeyboardHorizontalAlign.right => stageW - cardW,
         };
-        final top = math.max(0.0, stageH - cardH - bottomOffset);
+        final fullTop = math.max(0.0, stageH - fullH - bottomOffset);
+        final visibleTop = fullTop + preeditH;
+        final visibleH = math.max(80.0, fullH - preeditH);
+        // Keep the bottom position handle well above Android's bottom gesture hot zone.
+        final bottomHandleInset = bottomOffset < 36.0 ? math.max(38.0, bottomInset + 16.0) : 10.0;
 
         return SizedBox(
           width: stageW,
@@ -68,84 +79,101 @@ class KeyboardResizeOverlay extends StatelessWidget {
           child: Stack(
             clipBehavior: Clip.none,
             children: [
-              // Visual bottom-offset indicator guide when lifted above bottom edge.
-              if (bottomOffset > 1)
-                Positioned(
-                  left: left,
-                  width: cardW,
-                  bottom: 0,
-                  height: bottomOffset,
-                  child: Container(
-                    decoration: BoxDecoration(
-                      color: p.accent.withValues(alpha: 0.14),
-                      border: Border.symmetric(
-                        vertical: BorderSide(color: p.accent.withValues(alpha: 0.4), width: 1),
-                      ),
-                    ),
-                    child: Center(
-                      child: Text(
-                        '底留白 ${bottomOffset.round()} dp',
-                        style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: p.accent),
-                      ),
-                    ),
-                  ),
+              // Subtle dim outside keyboard so the user sees live position over the host app.
+              Positioned.fill(
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: controller.exitResizeMode,
+                  child: ColoredBox(color: Colors.black.withValues(alpha: 0.14)),
                 ),
+              ),
+              // Live scaled keyboard preview rendered at the exact target coordinates.
               Positioned(
                 left: left,
-                top: top,
+                top: fullTop,
                 width: cardW,
-                height: cardH,
+                height: fullH,
+                child: IgnorePointer(
+                  child: Opacity(opacity: 0.84, child: preview),
+                ),
+              ),
+              // Resize frame wraps ONLY the visible keyboard surface (candidate bar to footer).
+              Positioned(
+                left: left,
+                top: visibleTop,
+                width: cardW,
+                height: visibleH,
                 child: Stack(
                   clipBehavior: Clip.none,
                   children: [
-                    // Live scaled keyboard preview shielded against accidental keypresses.
+                    // Drag anywhere on the visible keyboard surface to lift/lower its vertical position.
                     Positioned.fill(
-                      child: IgnorePointer(
-                        child: Opacity(opacity: 0.42, child: preview),
-                      ),
-                    ),
-                    Positioned.fill(
-                      child: DecoratedBox(
-                        decoration: BoxDecoration(
-                          color: p.keyboardBg.withValues(alpha: 0.28),
-                          borderRadius: BorderRadius.circular(16),
-                          border: Border.all(color: p.accent, width: 2.2),
+                      child: GestureDetector(
+                        key: const Key('resize_body_move_area'),
+                        behavior: HitTestBehavior.opaque,
+                        onPanUpdate: (details) {
+                          controller.updateActiveGeometry(
+                            (cur) {
+                              final nextOffset = (cur.bottomOffsetDp - details.delta.dy)
+                                  .clamp(0.0, maxBottomOffset)
+                                  .toDouble();
+                              return cur.copyWith(
+                                bottomOffsetDp: nextOffset,
+                                isLandscape: isLandscape,
+                              );
+                            },
+                            persistImmediately: false,
+                          );
+                        },
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            color: p.keyboardBg.withValues(alpha: 0.22),
+                            borderRadius: BorderRadius.circular(16),
+                            border: Border.all(color: p.accent, width: 2.5),
+                          ),
                         ),
                       ),
                     ),
-                    // Top edge handle: drag vertically to adjust keyboard height.
+                    // Top edge handle inside visible keyboard top: drag up/down to resize height freely.
                     Positioned(
-                      left: 28,
-                      right: 28,
-                      top: -2,
-                      height: 30,
+                      left: 36,
+                      right: 36,
+                      top: 0,
+                      height: 36,
                       child: _ResizeHandle(
                         key: const Key('resize_top_handle'),
-                        tooltip: '拖动调节键盘高度',
+                        tooltip: '上下拖动调整键盘高度',
                         cursor: SystemMouseCursors.resizeUpDown,
                         accent: p.accent,
                         accentText: p.accentText,
                         horizontal: true,
+                        label: '调高',
+                        icon: Icons.unfold_more_rounded,
                         onDelta: (delta) {
                           controller.updateActiveGeometry(
-                            (cur) => cur.copyWith(
-                              heightDp: cur.heightDp - delta.dy,
-                              isLandscape: isLandscape,
-                            ),
+                            (cur) {
+                              final nextH = (cur.heightDp - delta.dy)
+                                  .clamp(OrientationGeometry.minHeightDp, maxTotalH)
+                                  .toDouble();
+                              return cur.copyWith(
+                                heightDp: nextH,
+                                isLandscape: isLandscape,
+                              );
+                            },
                             persistImmediately: false,
                           );
                         },
                       ),
                     ),
-                    // Left edge handle: drag horizontally to narrow/widen from left.
+                    // Left edge handle inside visible keyboard bounds.
                     Positioned(
-                      left: -2,
-                      top: 32,
-                      bottom: 32,
-                      width: 28,
+                      left: 0,
+                      top: 38,
+                      bottom: 38,
+                      width: 34,
                       child: _ResizeHandle(
                         key: const Key('resize_left_handle'),
-                        tooltip: '拖动调节左边界与宽度',
+                        tooltip: '左右拖动调整宽度',
                         cursor: SystemMouseCursors.resizeLeftRight,
                         accent: p.accent,
                         accentText: p.accentText,
@@ -155,7 +183,8 @@ class KeyboardResizeOverlay extends StatelessWidget {
                           controller.updateActiveGeometry(
                             (cur) {
                               final nextW = (cur.widthFraction + fracDelta)
-                                  .clamp(OrientationGeometry.minWidthFraction, 1.0);
+                                  .clamp(OrientationGeometry.minWidthFraction, 1.0)
+                                  .toDouble();
                               final align = nextW >= 0.99
                                   ? KeyboardHorizontalAlign.center
                                   : (cur.horizontalAlign == KeyboardHorizontalAlign.center
@@ -172,15 +201,15 @@ class KeyboardResizeOverlay extends StatelessWidget {
                         },
                       ),
                     ),
-                    // Right edge handle: drag horizontally to narrow/widen from right.
+                    // Right edge handle inside visible keyboard bounds.
                     Positioned(
-                      right: -2,
-                      top: 32,
-                      bottom: 32,
-                      width: 28,
+                      right: 0,
+                      top: 38,
+                      bottom: 38,
+                      width: 34,
                       child: _ResizeHandle(
                         key: const Key('resize_right_handle'),
-                        tooltip: '拖动调节右边界与宽度',
+                        tooltip: '左右拖动调整宽度',
                         cursor: SystemMouseCursors.resizeLeftRight,
                         accent: p.accent,
                         accentText: p.accentText,
@@ -190,7 +219,8 @@ class KeyboardResizeOverlay extends StatelessWidget {
                           controller.updateActiveGeometry(
                             (cur) {
                               final nextW = (cur.widthFraction + fracDelta)
-                                  .clamp(OrientationGeometry.minWidthFraction, 1.0);
+                                  .clamp(OrientationGeometry.minWidthFraction, 1.0)
+                                  .toDouble();
                               final align = nextW >= 0.99
                                   ? KeyboardHorizontalAlign.center
                                   : (cur.horizontalAlign == KeyboardHorizontalAlign.center
@@ -207,39 +237,55 @@ class KeyboardResizeOverlay extends StatelessWidget {
                         },
                       ),
                     ),
-                    // Bottom edge handle: drag vertically to adjust bottom offset/padding.
-                    Positioned(
-                      left: 28,
-                      right: 28,
-                      bottom: -2,
-                      height: 30,
-                      child: _ResizeHandle(
-                        key: const Key('resize_bottom_handle'),
-                        tooltip: '拖动调节底部留白偏移',
-                        cursor: SystemMouseCursors.resizeUpDown,
-                        accent: p.accent,
-                        accentText: p.accentText,
-                        horizontal: true,
-                        icon: Icons.height_rounded,
-                        onDelta: (delta) {
-                          controller.updateActiveGeometry(
-                            (cur) => cur.copyWith(
-                              bottomOffsetDp: cur.bottomOffsetDp - delta.dy,
-                              isLandscape: isLandscape,
-                            ),
-                            persistImmediately: false,
-                          );
-                        },
+                    // Reachable lower handle inside the keyboard area (clear of system nav gestures).
+                    if (visibleH >= 150)
+                      Positioned(
+                        left: 42,
+                        right: 42,
+                        bottom: math.min(bottomHandleInset, math.max(4.0, visibleH - 130.0)),
+                        height: 34,
+                        child: _ResizeHandle(
+                          key: const Key('resize_bottom_handle'),
+                          tooltip: '上下拖动调整键盘底部高度',
+                          cursor: SystemMouseCursors.grab,
+                          accent: p.accent,
+                          accentText: p.accentText,
+                          horizontal: true,
+                          label: '上下移动',
+                          icon: Icons.open_with_rounded,
+                          onDelta: (delta) {
+                            controller.updateActiveGeometry(
+                              (cur) {
+                                final nextOffset = (cur.bottomOffsetDp - delta.dy)
+                                    .clamp(0.0, maxBottomOffset)
+                                    .toDouble();
+                                return cur.copyWith(
+                                  bottomOffsetDp: nextOffset,
+                                  isLandscape: isLandscape,
+                                );
+                              },
+                              persistImmediately: false,
+                            );
+                          },
+                        ),
                       ),
-                    ),
-                    // Central compact control card (never intercepts border handles).
+                    // Central compact control card.
                     Positioned.fill(
                       child: Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 30),
+                        padding: EdgeInsets.fromLTRB(
+                          34,
+                          36,
+                          34,
+                          visibleH >= 150 ? math.min(bottomHandleInset + 36, visibleH * 0.42) : 8,
+                        ),
                         child: Center(
                           child: FittedBox(
                             fit: BoxFit.scaleDown,
-                            child: _DockedControlsCard(controller: controller),
+                            child: _DockedControlsCard(
+                              controller: controller,
+                              visibleHeight: visibleH,
+                              bottomOffset: bottomOffset,
+                            ),
                           ),
                         ),
                       ),
@@ -257,8 +303,14 @@ class KeyboardResizeOverlay extends StatelessWidget {
 
 class _DockedControlsCard extends StatelessWidget {
   final KeyboardController controller;
+  final double visibleHeight;
+  final double bottomOffset;
 
-  const _DockedControlsCard({required this.controller});
+  const _DockedControlsCard({
+    required this.controller,
+    required this.visibleHeight,
+    required this.bottomOffset,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -267,7 +319,7 @@ class _DockedControlsCard extends StatelessWidget {
     final orientLabel = controller.isLandscape ? '横屏' : '竖屏';
 
     return Container(
-      constraints: const BoxConstraints(maxWidth: 310),
+      constraints: const BoxConstraints(maxWidth: 316),
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
       decoration: BoxDecoration(
         color: p.keyBg.withValues(alpha: 0.96),
@@ -275,7 +327,7 @@ class _DockedControlsCard extends StatelessWidget {
         border: Border.all(color: p.keyShadow.withValues(alpha: 0.45)),
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withValues(alpha: 0.14),
+            color: Colors.black.withValues(alpha: 0.16),
             blurRadius: 12,
             offset: const Offset(0, 4),
           ),
@@ -285,7 +337,7 @@ class _DockedControlsCard extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         children: [
           Text(
-            '$orientLabel · 高 ${g.heightDp.round()} · 宽 ${(g.widthFraction * 100).round()}% · 底 ${g.bottomOffsetDp.round()}',
+            '$orientLabel · 高 ${visibleHeight.round()} · 宽 ${(g.widthFraction * 100).round()}% · 底 ${bottomOffset.round()}',
             style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: p.keyText),
           ),
           const SizedBox(height: 8),
@@ -349,12 +401,16 @@ class _FloatingResizeStage extends StatelessWidget {
   final KeyboardController controller;
   final double stageW;
   final double stageH;
+  final double topInset;
+  final double bottomInset;
   final Widget preview;
 
   const _FloatingResizeStage({
     required this.controller,
     required this.stageW,
     required this.stageH,
+    required this.topInset,
+    required this.bottomInset,
     required this.preview,
   });
 
@@ -363,12 +419,24 @@ class _FloatingResizeStage extends StatelessWidget {
     final p = controller.palette;
     final g = controller.activeGeometry;
     final isLandscape = controller.isLandscape;
+    const preeditH = PreeditStrip.height;
     final rect = g.resolveFloatingRect(
       containerWidth: stageW,
       containerHeight: stageH,
       isLandscape: isLandscape,
-      topInset: controller.hostMetrics.topInsetDp,
-      bottomInset: controller.hostMetrics.bottomInsetDp,
+      topInset: topInset,
+      bottomInset: bottomInset,
+    );
+    final availW = math.max(1.0, stageW - OrientationGeometry.floatingEdgeMarginDp * 2);
+    final availH = math.max(
+      1.0,
+      stageH - topInset - bottomInset - OrientationGeometry.floatingEdgeMarginDp * 2,
+    );
+    final visibleRect = Rect.fromLTWH(
+      rect.left,
+      rect.top + preeditH,
+      rect.width,
+      math.max(80.0, rect.height - preeditH),
     );
 
     return SizedBox(
@@ -377,30 +445,61 @@ class _FloatingResizeStage extends StatelessWidget {
       child: Stack(
         clipBehavior: Clip.none,
         children: [
+          Positioned.fill(
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: controller.exitResizeMode,
+              child: ColoredBox(color: Colors.black.withValues(alpha: 0.14)),
+            ),
+          ),
           Positioned.fromRect(
             rect: rect,
+            child: IgnorePointer(
+              child: Opacity(opacity: 0.84, child: preview),
+            ),
+          ),
+          Positioned.fromRect(
+            rect: visibleRect,
             child: Stack(
               clipBehavior: Clip.none,
               children: [
+                // Drag anywhere on the floating body to move it freely across the screen.
                 Positioned.fill(
-                  child: IgnorePointer(
-                    child: Opacity(opacity: 0.42, child: preview),
-                  ),
-                ),
-                Positioned.fill(
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      color: p.keyboardBg.withValues(alpha: 0.28),
-                      borderRadius: BorderRadius.circular(18),
-                      border: Border.all(color: p.accent, width: 2.2),
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onPanUpdate: (details) {
+                      final next = g.clampDraggedFloating(
+                        current: rect,
+                        dx: details.delta.dx,
+                        dy: details.delta.dy,
+                        containerWidth: stageW,
+                        containerHeight: stageH,
+                        topInset: topInset,
+                        bottomInset: bottomInset,
+                      );
+                      controller.updateActiveGeometry(
+                        (cur) => cur.copyWith(
+                          floatingXFraction: next.xFraction,
+                          floatingYFraction: next.yFraction,
+                          isLandscape: isLandscape,
+                        ),
+                        persistImmediately: false,
+                      );
+                    },
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: p.keyboardBg.withValues(alpha: 0.22),
+                        borderRadius: BorderRadius.circular(18),
+                        border: Border.all(color: p.accent, width: 2.5),
+                      ),
                     ),
                   ),
                 ),
                 Positioned(
-                  left: 24,
-                  right: 24,
-                  top: -2,
-                  height: 28,
+                  left: 34,
+                  right: 34,
+                  top: 0,
+                  height: 34,
                   child: _ResizeHandle(
                     key: const Key('floating_resize_top_handle'),
                     tooltip: '拖动调节悬浮高度',
@@ -408,10 +507,14 @@ class _FloatingResizeStage extends StatelessWidget {
                     accent: p.accent,
                     accentText: p.accentText,
                     horizontal: true,
+                    label: '调高',
+                    icon: Icons.unfold_more_rounded,
                     onDelta: (delta) {
                       controller.updateActiveGeometry(
                         (cur) => cur.copyWith(
-                          floatingHeightDp: cur.floatingHeightDp - delta.dy,
+                          floatingHeightDp: (cur.floatingHeightDp - delta.dy)
+                              .clamp(OrientationGeometry.floatingMinHeightDp, availH)
+                              .toDouble(),
                           isLandscape: isLandscape,
                         ),
                         persistImmediately: false,
@@ -420,10 +523,36 @@ class _FloatingResizeStage extends StatelessWidget {
                   ),
                 ),
                 Positioned(
-                  right: -2,
-                  top: 28,
-                  bottom: 28,
-                  width: 28,
+                  left: 0,
+                  top: 34,
+                  bottom: 34,
+                  width: 32,
+                  child: _ResizeHandle(
+                    key: const Key('floating_resize_left_handle'),
+                    tooltip: '拖动调节悬浮宽度',
+                    cursor: SystemMouseCursors.resizeLeftRight,
+                    accent: p.accent,
+                    accentText: p.accentText,
+                    horizontal: false,
+                    onDelta: (delta) {
+                      final baseW = g.resolvedFloatingWidthDp(stageW, isLandscape: isLandscape);
+                      controller.updateActiveGeometry(
+                        (cur) => cur.copyWith(
+                          floatingWidthDp: (baseW - delta.dx)
+                              .clamp(OrientationGeometry.floatingMinWidthDp, availW)
+                              .toDouble(),
+                          isLandscape: isLandscape,
+                        ),
+                        persistImmediately: false,
+                      );
+                    },
+                  ),
+                ),
+                Positioned(
+                  right: 0,
+                  top: 34,
+                  bottom: 34,
+                  width: 32,
                   child: _ResizeHandle(
                     key: const Key('floating_resize_right_handle'),
                     tooltip: '拖动调节悬浮宽度',
@@ -435,7 +564,9 @@ class _FloatingResizeStage extends StatelessWidget {
                       final baseW = g.resolvedFloatingWidthDp(stageW, isLandscape: isLandscape);
                       controller.updateActiveGeometry(
                         (cur) => cur.copyWith(
-                          floatingWidthDp: baseW + delta.dx,
+                          floatingWidthDp: (baseW + delta.dx)
+                              .clamp(OrientationGeometry.floatingMinWidthDp, availW)
+                              .toDouble(),
                           isLandscape: isLandscape,
                         ),
                         persistImmediately: false,
@@ -445,7 +576,7 @@ class _FloatingResizeStage extends StatelessWidget {
                 ),
                 Positioned.fill(
                   child: Padding(
-                    padding: const EdgeInsets.all(24),
+                    padding: const EdgeInsets.fromLTRB(32, 34, 32, 12),
                     child: Center(
                       child: FittedBox(
                         fit: BoxFit.scaleDown,
@@ -460,7 +591,7 @@ class _FloatingResizeStage extends StatelessWidget {
                             mainAxisSize: MainAxisSize.min,
                             children: [
                               Text(
-                                '悬浮尺寸 · 宽 ${rect.width.round()} · 高 ${rect.height.round()}',
+                                '悬浮尺寸 · 宽 ${rect.width.round()} · 高 ${visibleRect.height.round()}',
                                 style: TextStyle(
                                   fontSize: 12.5,
                                   fontWeight: FontWeight.w700,
@@ -561,6 +692,7 @@ class _ResizeHandle extends StatelessWidget {
   final Color accent;
   final Color accentText;
   final bool horizontal;
+  final String? label;
   final IconData? icon;
   final ValueChanged<Offset> onDelta;
 
@@ -572,6 +704,7 @@ class _ResizeHandle extends StatelessWidget {
     required this.accentText,
     required this.horizontal,
     required this.onDelta,
+    this.label,
     this.icon,
   });
 
@@ -586,24 +719,47 @@ class _ResizeHandle extends StatelessWidget {
           onPanUpdate: (details) => onDelta(details.delta),
           child: Center(
             child: Container(
-              width: horizontal ? 56 : 18,
-              height: horizontal ? 18 : 56,
+              padding: horizontal
+                  ? const EdgeInsets.symmetric(horizontal: 12, vertical: 3)
+                  : const EdgeInsets.symmetric(horizontal: 3, vertical: 10),
               decoration: BoxDecoration(
                 color: accent,
-                borderRadius: BorderRadius.circular(10),
+                borderRadius: BorderRadius.circular(12),
                 boxShadow: [
                   BoxShadow(
-                    color: Colors.black.withValues(alpha: 0.16),
-                    blurRadius: 4,
+                    color: Colors.black.withValues(alpha: 0.18),
+                    blurRadius: 5,
                     offset: const Offset(0, 1),
                   ),
                 ],
               ),
-              child: Icon(
-                icon ?? (horizontal ? Icons.drag_handle_rounded : Icons.drag_indicator_rounded),
-                size: 14,
-                color: accentText,
-              ),
+              child: horizontal
+                  ? Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          icon ?? Icons.drag_handle_rounded,
+                          size: 15,
+                          color: accentText,
+                        ),
+                        if (label != null) ...[
+                          const SizedBox(width: 4),
+                          Text(
+                            label!,
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w700,
+                              color: accentText,
+                            ),
+                          ),
+                        ],
+                      ],
+                    )
+                  : Icon(
+                      icon ?? Icons.drag_indicator_rounded,
+                      size: 15,
+                      color: accentText,
+                    ),
             ),
           ),
         ),

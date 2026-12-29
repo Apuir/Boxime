@@ -491,6 +491,14 @@ fn viewport_planner_clamps_docked_one_handed_and_floating_cards_inside_safe_boun
     near(dragged_far.x_fraction, 1.0);
     near(dragged_far.y_fraction, 1.0);
 
+    // Users may grow keyboard height well past legacy caps up to physical screen clearance.
+    let tall = OrientationGeometry {
+        height_dp: 720.0,
+        ..OrientationGeometry::portrait_default()
+    };
+    let resolved_tall = ViewportPlanner::resolve(tall, portrait);
+    near(resolved_tall.rect.height, 720.0);
+
     // One-tap redock override immediately exits floating even with landscape auto-floating on.
     let redocked = ViewportPlanner::resolve_with_override(
         OrientationGeometry::landscape_default(),

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 
 import '../models/settings.dart';
@@ -24,34 +26,43 @@ abstract interface class EditorHost {
 class ImeHostChannel implements EditorHost {
   static const channel = MethodChannel('com.boxime.ime/host');
 
-  @override
-  void commitText(String text) => channel.invokeMethod<void>('commitText', text);
+  void _fire(String method, [Object? arguments]) {
+    unawaited(
+      channel.invokeMethod<void>(method, arguments).catchError(
+        (_) {},
+        // The IME FlutterEngine prewarms in Application.onCreate before the
+        // InputMethodService registers com.boxime.ime/host.
+        test: (error) => error is MissingPluginException,
+      ),
+    );
+  }
 
   @override
-  void setComposingText(String text) => channel.invokeMethod<void>('setComposingText', text);
+  void commitText(String text) => _fire('commitText', text);
 
   @override
-  void deleteSurroundingText() =>
-      channel.invokeMethod<void>('deleteSurroundingText', {'before': 1, 'after': 0});
+  void setComposingText(String text) => _fire('setComposingText', text);
 
   @override
-  void performEditorAction() => channel.invokeMethod<void>('performEditorAction');
+  void deleteSurroundingText() => _fire('deleteSurroundingText', {'before': 1, 'after': 0});
 
   @override
-  void moveCursor(int steps) =>
-      channel.invokeMethod<void>('performEditorAction', {'cursorSteps': steps});
+  void performEditorAction() => _fire('performEditorAction');
 
   @override
-  void performHaptic() => channel.invokeMethod<void>('performHaptic');
+  void moveCursor(int steps) => _fire('performEditorAction', {'cursorSteps': steps});
 
   @override
-  void requestSwitchIme() => channel.invokeMethod<void>('requestSwitchIme');
+  void performHaptic() => _fire('performHaptic');
 
   @override
-  void dismissKeyboard() => channel.invokeMethod<void>('dismissKeyboard');
+  void requestSwitchIme() => _fire('requestSwitchIme');
 
   @override
-  void openSettingsApp() => channel.invokeMethod<void>('openSettingsApp');
+  void dismissKeyboard() => _fire('dismissKeyboard');
+
+  @override
+  void openSettingsApp() => _fire('openSettingsApp');
 
   @override
   void syncWindowGeometry({
@@ -59,7 +70,7 @@ class ImeHostChannel implements EditorHost {
     required bool resizeEditing,
     required bool sessionDockOverride,
   }) {
-    channel.invokeMethod<void>('syncWindowGeometry', {
+    _fire('syncWindowGeometry', {
       'geometry': geometry.toJson(),
       'resizeEditing': resizeEditing,
       'sessionDockOverride': sessionDockOverride,
@@ -67,15 +78,18 @@ class ImeHostChannel implements EditorHost {
   }
 
   @override
-  void beginFloatingDrag() => channel.invokeMethod<void>('beginFloatingDrag');
+  void beginFloatingDrag() => _fire('beginFloatingDrag');
 
   @override
-  void endFloatingDrag({bool commit = true}) =>
-      channel.invokeMethod<void>('endFloatingDrag', commit);
+  void endFloatingDrag({bool commit = true}) => _fire('endFloatingDrag', commit);
 
-  Future<String?> getTextBeforeCursor(int length) =>
-      channel.invokeMethod<String>('getTextBeforeCursor', length);
+  Future<String?> getTextBeforeCursor(int length) async {
+    try {
+      return await channel.invokeMethod<String>('getTextBeforeCursor', length);
+    } on MissingPluginException {
+      return null;
+    }
+  }
 
-  void reportTelemetry(int latencyUs) =>
-      channel.invokeMethod<void>('reportTelemetry', {'latency_us': latencyUs});
+  void reportTelemetry(int latencyUs) => _fire('reportTelemetry', {'latency_us': latencyUs});
 }

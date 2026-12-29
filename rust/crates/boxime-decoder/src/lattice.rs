@@ -49,9 +49,12 @@ struct Edge {
 struct Node {
     edges: SmallVec<[Edge; 8]>,
     initial: Option<(u8, usize)>,
+    /// Original T9 keypad digit and post-delimiter next index, preserved even when
+    /// abbreviations are disabled or a delimiter restricts full edges.
+    t9_digit: Option<(u8, usize)>,
     pinned: bool,
     /// When pinned to a single-letter initial (e.g. T9 sidebar 'h' on "45"
-    /// or 'm' on "65"), stores `(lowercase_letter, end_pos)`.
+    /// or 'z' on "96"), stores `(lowercase_letter, end_pos)`.
     pinned_initial: Option<(u8, usize)>,
 }
 
@@ -192,6 +195,9 @@ impl Lattice {
             }
             let node = &mut nodes[i];
             let segment = &s[i..boundary.min(i + MAX_SYLLABLE_LEN)];
+            if t9 && (b'2'..=b'9').contains(&bytes[i]) {
+                node.t9_digit = Some((bytes[i], skip(i + 1)));
+            }
             if cfg.enable_abbreviation {
                 node.initial = Some((bytes[i], skip(i + 1)));
             }
@@ -285,33 +291,40 @@ impl Lattice {
                 score,
             });
         }
-        if choices.is_empty() && self.t9 && i < self.end() {
-            // Abbreviation-only T9 start (e.g. "45"): surface valid Mandarin initials for
-            // the current digit instead of dropping the sidebar back to punctuation.
-            if let Some((digit, end)) = self.nodes[i].initial {
-                let letters: &[&str] = match digit {
-                    b'2' => &["a", "b", "c"],
-                    b'3' => &["d", "e", "f"],
-                    b'4' => &["g", "h"],
-                    b'5' => &["j", "k", "l"],
-                    b'6' => &["m", "n", "o"],
-                    b'7' => &["p", "q", "r", "s"],
-                    b'8' => &["t"],
-                    b'9' => &["w", "x", "y", "z"],
-                    _ => &[],
-                };
-                for (rank, &sym) in letters.iter().enumerate() {
-                    let mut score = -(rank as f32) * 0.1;
-                    if preferred_first == Some(sym) {
-                        score += 5.0;
-                    }
-                    choices.push(PossibleSyllable {
-                        raw_start: i,
-                        raw_end: end,
-                        syllable: sym.into(),
-                        score,
-                    });
+        if self.t9
+            && i < self.end()
+            && let Some((digit, end)) = self.nodes[i].t9_digit
+        {
+            // Always expose every valid pinyin initial/letter on the current T9 key
+            // alongside any multi-letter syllables (e.g. "96" -> wo, yo, w, x, y, z)
+            // so users can always pin a single-letter initial instead of being locked
+            // into full-syllable interpretations.
+            let letters: &[&str] = match digit {
+                b'2' => &["a", "b", "c"],
+                b'3' => &["d", "e", "f"],
+                b'4' => &["g", "h"],
+                b'5' => &["j", "k", "l"],
+                b'6' => &["m", "n", "o"],
+                b'7' => &["p", "q", "r", "s"],
+                b'8' => &["t"],
+                b'9' => &["w", "x", "y", "z"],
+                _ => &[],
+            };
+            let base = if choices.is_empty() { 0.0 } else { -12.0 };
+            for (rank, &sym) in letters.iter().enumerate() {
+                if choices.iter().any(|c| c.syllable == sym) {
+                    continue;
                 }
+                let mut score = base - (rank as f32) * 0.1;
+                if preferred_first == Some(sym) {
+                    score = 100.0;
+                }
+                choices.push(PossibleSyllable {
+                    raw_start: i,
+                    raw_end: end,
+                    syllable: sym.into(),
+                    score,
+                });
             }
         }
         choices.sort_by(|a, b| b.score.total_cmp(&a.score));
@@ -836,7 +849,7 @@ fn singles(
         })
         .collect();
     if let (Some(cost), Some((key, end))) = (initial_cost, graph.nodes[graph.start].initial)
-        && end == graph.end()
+        && (end == graph.end() || graph.nodes[graph.start].pinned_initial.is_some())
     {
         let words = if graph.t9 && graph.nodes[graph.start].pinned_initial.is_none() {
             lex.lookup_t9_abbrev(&[key], usize::MAX)
@@ -928,9 +941,10 @@ fn decode(
         };
     };
     let short = raw.len() <= cfg.t9_abbrev_max_len;
-    let mut initials = if !cfg.enable_abbreviation || (t9 && !short) {
+    let has_pinned_initial = graph.nodes.iter().any(|n| n.pinned_initial.is_some());
+    let mut initials = if !cfg.enable_abbreviation || (t9 && !short && !has_pinned_initial) {
         None
-    } else if t9 && graph.has_full_parse() {
+    } else if t9 && graph.has_full_parse() && !has_pinned_initial {
         Some(INITIAL_COST - 5.0)
     } else {
         Some(INITIAL_COST)

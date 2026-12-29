@@ -30,23 +30,21 @@ data class NativeOrientationGeometry(
     val floatingYFraction: Float,
 ) {
     fun sanitized(isLandscape: Boolean): NativeOrientationGeometry {
-        val minH = if (isLandscape) LANDSCAPE_MIN_HEIGHT_DP else PORTRAIT_MIN_HEIGHT_DP
-        val maxH = if (isLandscape) LANDSCAPE_MAX_HEIGHT_DP else PORTRAIT_MAX_HEIGHT_DP
         val defH = if (isLandscape) LANDSCAPE_DEFAULT_HEIGHT_DP else PORTRAIT_DEFAULT_HEIGHT_DP
         val safeFloatW = if (!floatingWidthDp.isFinite() || floatingWidthDp <= 0f) {
             0f
         } else {
-            floatingWidthDp.coerceIn(FLOATING_MIN_WIDTH_DP, FLOATING_MAX_WIDTH_DP)
+            max(FLOATING_MIN_WIDTH_DP, floatingWidthDp)
         }
         return copy(
-            heightDp = finiteOr(heightDp, defH).coerceIn(minH, maxH),
+            heightDp = max(MIN_HEIGHT_DP, finiteOr(heightDp, defH)),
             widthFraction = finiteOr(widthFraction, 1f).coerceIn(MIN_WIDTH_FRACTION, 1f),
-            bottomOffsetDp = finiteOr(bottomOffsetDp, 0f).coerceIn(0f, MAX_BOTTOM_OFFSET_DP),
+            bottomOffsetDp = max(0f, finiteOr(bottomOffsetDp, 0f)),
             floatingWidthDp = safeFloatW,
-            floatingHeightDp = finiteOr(
-                floatingHeightDp,
-                if (isLandscape) 268f else 320f
-            ).coerceIn(FLOATING_MIN_HEIGHT_DP, FLOATING_MAX_HEIGHT_DP),
+            floatingHeightDp = max(
+                FLOATING_MIN_HEIGHT_DP,
+                finiteOr(floatingHeightDp, if (isLandscape) 232f else 300f)
+            ),
             floatingXFraction = finiteOr(floatingXFraction, 0.5f).coerceIn(0f, 1f),
             floatingYFraction = finiteOr(floatingYFraction, 0.85f).coerceIn(0f, 1f),
         )
@@ -64,23 +62,17 @@ data class NativeOrientationGeometry(
     }
 
     companion object {
-        const val PORTRAIT_MIN_HEIGHT_DP = 260f
-        const val PORTRAIT_MAX_HEIGHT_DP = 460f
+        const val MIN_HEIGHT_DP = 160f
         const val PORTRAIT_DEFAULT_HEIGHT_DP = 352f
+        const val LANDSCAPE_DEFAULT_HEIGHT_DP = 256f
 
-        const val LANDSCAPE_MIN_HEIGHT_DP = 200f
-        const val LANDSCAPE_MAX_HEIGHT_DP = 340f
-        const val LANDSCAPE_DEFAULT_HEIGHT_DP = 268f
+        const val MIN_WIDTH_FRACTION = 0.45f
 
-        const val MIN_WIDTH_FRACTION = 0.68f
-        const val MAX_BOTTOM_OFFSET_DP = 96f
-
-        const val FLOATING_MIN_WIDTH_DP = 280f
-        const val FLOATING_MAX_WIDTH_DP = 520f
-        const val FLOATING_MIN_HEIGHT_DP = 220f
-        const val FLOATING_MAX_HEIGHT_DP = 420f
-        const val FLOATING_EDGE_MARGIN_DP = 8f
-        const val MAX_SCREEN_HEIGHT_RATIO = 0.72f
+        const val FLOATING_MIN_WIDTH_DP = 220f
+        const val FLOATING_MIN_HEIGHT_DP = 180f
+        const val FLOATING_EDGE_MARGIN_DP = 6f
+        const val TOP_SAFE_CLEARANCE_DP = 24f
+        const val PREEDIT_STRIP_DP = 28f
 
         fun portraitDefault() = NativeOrientationGeometry(
             heightDp = PORTRAIT_DEFAULT_HEIGHT_DP,
@@ -90,7 +82,7 @@ data class NativeOrientationGeometry(
             floatingEnabled = false,
             floatingAutoLandscape = true,
             floatingWidthDp = 0f,
-            floatingHeightDp = 320f,
+            floatingHeightDp = 300f,
             floatingXFraction = 0.5f,
             floatingYFraction = 0.84f,
         )
@@ -103,18 +95,18 @@ data class NativeOrientationGeometry(
             floatingEnabled = true,
             floatingAutoLandscape = true,
             floatingWidthDp = 0f,
-            floatingHeightDp = 268f,
+            floatingHeightDp = 232f,
             floatingXFraction = 0.5f,
             floatingYFraction = 0.88f,
         )
 
         fun adaptiveFloatingWidthDp(screenWidthDp: Float, isLandscape: Boolean): Float {
-            val ratio = if (isLandscape) 0.54f else 0.84f
+            val ratio = if (isLandscape) 0.48f else 0.84f
             val maxSafe = max(
                 min(FLOATING_MIN_WIDTH_DP, screenWidthDp),
                 screenWidthDp - FLOATING_EDGE_MARGIN_DP * 2f
             )
-            return min((screenWidthDp * ratio).coerceIn(FLOATING_MIN_WIDTH_DP, 460f), maxSafe)
+            return min((screenWidthDp * ratio).coerceIn(FLOATING_MIN_WIDTH_DP, 440f), maxSafe)
         }
 
         fun fromSettingsJson(json: String?, isLandscape: Boolean): NativeOrientationGeometry {
@@ -230,13 +222,12 @@ object BoximeWindowGeometry {
         val screenW = max(screenWidthPx, 1)
         val screenH = max(screenHeightPx, 1)
         val screenWDp = screenW / safeDensity
-        val screenHDp = screenH / safeDensity
         val topSafePx = topInsetPx.coerceIn(0, (screenH * 0.35f).roundToInt())
         val bottomSafePx = bottomInsetPx.coerceIn(0, (screenH * 0.35f).roundToInt())
-        val maxBoardHPx = min(
-            screenH,
-            max((180f * safeDensity).roundToInt(), (screenH * NativeOrientationGeometry.MAX_SCREEN_HEIGHT_RATIO).roundToInt())
-        )
+        val minBoardHPx = min(screenH, (NativeOrientationGeometry.MIN_HEIGHT_DP * safeDensity).roundToInt())
+        val clearancePx = (NativeOrientationGeometry.TOP_SAFE_CLEARANCE_DP * safeDensity).roundToInt()
+        val maxBoardHPx = min(screenH, max(minBoardHPx, screenH - topSafePx - clearancePx))
+
         val g = geometry.sanitized(isLandscape)
         val isFloating = g.isEffectivelyFloating(isLandscape, smallestWidthDp, sessionDockOverride)
 
@@ -250,10 +241,7 @@ object BoximeWindowGeometry {
                 NativeOrientationGeometry.adaptiveFloatingWidthDp(screenWDp, isLandscape)
             }
             val widthPx = min((rawWDp * safeDensity).roundToInt(), availWPx)
-            val heightPx = min(
-                min((g.floatingHeightDp * safeDensity).roundToInt(), maxBoardHPx),
-                availHPx
-            )
+            val heightPx = min((g.floatingHeightDp * safeDensity).roundToInt(), availHPx)
             val minLeftPx = marginPx
             val maxLeftPx = max(minLeftPx, screenW - marginPx - widthPx)
             val minTopPx = topSafePx + marginPx
@@ -273,9 +261,9 @@ object BoximeWindowGeometry {
                 maxTopPx = maxTopPx,
             )
         } else {
-            val heightPx = min((g.heightDp * safeDensity).roundToInt(), maxBoardHPx)
+            val heightPx = (g.heightDp * safeDensity).roundToInt().coerceIn(minBoardHPx, maxBoardHPx)
             val maxOffsetPx = max(0, screenH - topSafePx - heightPx)
-            val bottomOffsetPx = min((g.bottomOffsetDp * safeDensity).roundToInt(), maxOffsetPx)
+            val bottomOffsetPx = (g.bottomOffsetDp * safeDensity).roundToInt().coerceIn(0, maxOffsetPx)
             val topPx = max(topSafePx, screenH - heightPx - bottomOffsetPx)
             return ResolvedNativeWindowBox(
                 floating = false,
@@ -290,17 +278,6 @@ object BoximeWindowGeometry {
                 maxTopPx = max(topSafePx, screenH - heightPx),
             )
         }
-    }
-
-    fun editStageHeightPx(screenHeightPx: Int, density: Float, isLandscape: Boolean): Int {
-        val maxH = if (isLandscape) {
-            NativeOrientationGeometry.LANDSCAPE_MAX_HEIGHT_DP
-        } else {
-            NativeOrientationGeometry.PORTRAIT_MAX_HEIGHT_DP
-        }
-        val desired = ((maxH + NativeOrientationGeometry.MAX_BOTTOM_OFFSET_DP + 24f) * max(density, 0.5f)).roundToInt()
-        val cap = (screenHeightPx * 0.80f).roundToInt()
-        return min(desired, max(cap, (280f * max(density, 0.5f)).roundToInt()))
     }
 
     fun computeFractions(

@@ -17,11 +17,14 @@ import android.view.MotionEvent
 import android.view.TextureView
 import android.view.View
 import android.view.ViewGroup
+import android.view.Window
 import android.view.WindowInsets
+import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.ExtractedTextRequest
 import android.view.inputmethod.InputMethodManager
 import android.widget.FrameLayout
+import android.widget.LinearLayout
 import io.flutter.embedding.android.FlutterTextureView
 import io.flutter.embedding.android.FlutterView
 import io.flutter.embedding.engine.FlutterEngineCache
@@ -59,6 +62,7 @@ class BoximeInputMethodService : InputMethodService() {
     private var keyStart = 0L
     private var cold = true
     private val position = IntArray(2)
+    private val containerPosition = IntArray(2)
 
     private val settingsListener = object : BoximeSettingsStore.Listener {
         override val origin: String = "ims_native"
@@ -86,28 +90,82 @@ class BoximeInputMethodService : InputMethodService() {
 
     override fun onEvaluateFullscreenMode() = false
 
+    override fun onConfigureWindow(win: Window, isFullscreen: Boolean, isCandidatesOnly: Boolean) {
+        super.onConfigureWindow(win, isFullscreen, isCandidatesOnly)
+        // Commercial IME pattern: keep the transparent SoftInputWindow full-screen so
+        // resizing, bottom offsets, and 360-degree floating drags update immediately without
+        // waiting for WMS dialog relayouts; onComputeInsets carves out the exact touch region.
+        win.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+    }
+
     private fun isLandscape(): Boolean =
         resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
 
-    private fun screenDimensionsPx(): Pair<Int, Int> {
-        val dm = resources.displayMetrics
-        val decor = window?.window?.decorView
-        val w = if (decor != null && decor.width > 0) decor.width else dm.widthPixels
-        val h = if (decor != null && decor.height > 0) decor.height else dm.heightPixels
-        return max(w, 1) to max(h, 1)
+    private fun displayBoundsPx(): Pair<Int, Int> {
+        val wm = getSystemService(WindowManager::class.java)
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && wm != null) {
+            val b = wm.currentWindowMetrics.bounds
+            max(b.width(), 1) to max(b.height(), 1)
+        } else {
+            val dm = resources.displayMetrics
+            max(dm.widthPixels, 1) to max(dm.heightPixels, 1)
+        }
+    }
+
+    private fun hostCanvasDimensionsPx(): Pair<Int, Int> {
+        val (displayW, displayH) = displayBoundsPx()
+        val container = rootContainer
+        if (container != null && container.width > 0 && container.height >= displayH / 2) {
+            return container.width to container.height
+        }
+        return displayW to displayH
     }
 
     private fun safeInsetsPx(): Pair<Int, Int> {
-        val rootInsets = window?.window?.decorView?.rootWindowInsets ?: return 0 to 0
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val sys = rootInsets.getInsetsIgnoringVisibility(
+        val wm = getSystemService(WindowManager::class.java)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && wm != null) {
+            val insets = wm.currentWindowMetrics.windowInsets
+            val top = insets.getInsetsIgnoringVisibility(
                 WindowInsets.Type.statusBars() or WindowInsets.Type.displayCutout()
-            )
-            val nav = rootInsets.getInsetsIgnoringVisibility(WindowInsets.Type.navigationBars())
-            sys.top to nav.bottom
-        } else {
-            @Suppress("DEPRECATION")
-            rootInsets.systemWindowInsetTop to rootInsets.systemWindowInsetBottom
+            ).top
+            val bottom = insets.getInsetsIgnoringVisibility(WindowInsets.Type.navigationBars()).bottom
+            return top to bottom
+        }
+        val rootInsets = window?.window?.decorView?.rootWindowInsets ?: return 0 to 0
+        @Suppress("DEPRECATION")
+        return rootInsets.systemWindowInsetTop to rootInsets.systemWindowInsetBottom
+    }
+
+    private fun ensureFullWindowHost(container: FrameLayout) {
+        window?.window?.setLayout(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT
+        )
+        val decor = window?.window?.decorView
+        var cur: View? = container
+        while (cur != null && cur !== decor) {
+            val parent = cur.parent as? ViewGroup ?: break
+            val lp = cur.layoutParams
+            if (lp != null) {
+                var changed = false
+                if (lp.width != ViewGroup.LayoutParams.MATCH_PARENT) {
+                    lp.width = ViewGroup.LayoutParams.MATCH_PARENT
+                    changed = true
+                }
+                if (lp.height != ViewGroup.LayoutParams.MATCH_PARENT) {
+                    lp.height = ViewGroup.LayoutParams.MATCH_PARENT
+                    changed = true
+                }
+                if (lp is LinearLayout.LayoutParams && lp.weight != 1f) {
+                    lp.weight = 1f
+                    changed = true
+                }
+                if (changed) {
+                    cur.layoutParams = lp
+                }
+            }
+            if (parent === decor) break
+            cur = parent
         }
     }
 
@@ -136,18 +194,56 @@ class BoximeInputMethodService : InputMethodService() {
             }
         }
         view.setOnTouchListener { _, event -> handleSurfaceTouch(event) }
+        view.addOnLayoutChangeListener { _, l, t, r, b, ol, ot, or_, ob ->
+            if (l != ol || t != ot || r != or_ || b != ob) {
+                window?.window?.decorView?.invalidate()
+            }
+        }
         view.attachToFlutterEngine(engine)
         keyboard = view
 
-        val container = FrameLayout(this).apply {
+        val container = object : FrameLayout(this) {
+            override fun onAttachedToWindow() {
+                super.onAttachedToWindow()
+                ensureFullWindowHost(this)
+                post {
+                    if (rootContainer === this) {
+                        ensureFullWindowHost(this)
+                        applyWindowLayout()
+                        pushHostMetrics()
+                    }
+                }
+            }
+        }.apply {
             setBackgroundColor(Color.TRANSPARENT)
             clipChildren = false
             clipToPadding = false
-            addView(view, FrameLayout.LayoutParams(
+            layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-            ))
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+            addView(
+                view,
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    Gravity.TOP or Gravity.START
+                )
+            )
+            addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+                val newW = right - left
+                val newH = bottom - top
+                val oldW = oldRight - oldLeft
+                val oldH = oldBottom - oldTop
+                if ((newW != oldW || newH != oldH) && newW > 0 && newH > 0 && !draggingFloating) {
+                    post {
+                        if (rootContainer === this && !draggingFloating) {
+                            applyWindowLayout()
+                            pushHostMetrics()
+                        }
+                    }
+                }
+            }
         }
         rootContainer = container
         lastIsLandscape = isLandscape()
@@ -211,8 +307,7 @@ class BoximeInputMethodService : InputMethodService() {
             lp.leftMargin = nextLeft
             lp.topMargin = nextTop
             view.layoutParams = lp
-            rootContainer?.requestLayout()
-            window?.window?.decorView?.requestLayout()
+            triggerImmediateRelayout()
         }
     }
 
@@ -227,6 +322,7 @@ class BoximeInputMethodService : InputMethodService() {
             floatingXFraction = fx,
             floatingYFraction = fy
         )
+        triggerImmediateRelayout()
         if (commit) {
             channel.invokeMethod(
                 "floatingPositionCommitted",
@@ -239,11 +335,21 @@ class BoximeInputMethodService : InputMethodService() {
         }
     }
 
+    private fun triggerImmediateRelayout() {
+        keyboard?.requestLayout()
+        rootContainer?.requestLayout()
+        rootContainer?.invalidate()
+        window?.window?.decorView?.requestLayout()
+        window?.window?.decorView?.invalidate()
+    }
+
     private fun applyWindowLayout() {
         val container = rootContainer ?: return
         val view = keyboard ?: return
+        ensureFullWindowHost(container)
+
         val dm = resources.displayMetrics
-        val (screenW, screenH) = screenDimensionsPx()
+        val (screenW, screenH) = hostCanvasDimensionsPx()
         val (topInset, bottomInset) = safeInsetsPx()
         val landscape = isLandscape()
         val geometry = activeGeometry ?: NativeOrientationGeometry.fromSettingsJson(
@@ -264,80 +370,46 @@ class BoximeInputMethodService : InputMethodService() {
         currentBox = box
         floating = box.floating
 
-        val containerLp = container.layoutParams ?: ViewGroup.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT
-        )
         val viewLp = FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            Gravity.TOP or Gravity.START
         )
 
         when {
-            resizeEditing && box.floating -> {
-                // Full-window edit stage lets users resize floating cards smoothly without window jitter.
-                containerLp.width = ViewGroup.LayoutParams.MATCH_PARENT
-                containerLp.height = screenH
-                viewLp.width = ViewGroup.LayoutParams.MATCH_PARENT
+            resizeEditing -> {
+                // Full-screen transparent edit stage lets the user drag height, width, and
+                // vertical offset smoothly anywhere on screen with zero window jitter.
+                viewLp.width = screenW
                 viewLp.height = screenH
-                viewLp.gravity = Gravity.TOP or Gravity.START
                 viewLp.leftMargin = 0
                 viewLp.topMargin = 0
                 viewLp.bottomMargin = 0
             }
             box.floating -> {
-                // Full-window transparent host lets the floating card move anywhere safely while
-                // onComputeInsets restricts touch capture strictly to the card bounds.
-                containerLp.width = ViewGroup.LayoutParams.MATCH_PARENT
-                containerLp.height = screenH
                 viewLp.width = box.widthPx
                 viewLp.height = box.heightPx
-                viewLp.gravity = Gravity.TOP or Gravity.START
                 viewLp.leftMargin = box.leftPx
                 viewLp.topMargin = box.topPx
                 viewLp.bottomMargin = 0
             }
-            resizeEditing -> {
-                // Fixed-height edit stage prevents window-origin oscillation while dragging top handle.
-                val stageH = BoximeWindowGeometry.editStageHeightPx(screenH, dm.density, landscape)
-                containerLp.width = ViewGroup.LayoutParams.MATCH_PARENT
-                containerLp.height = stageH
-                viewLp.width = ViewGroup.LayoutParams.MATCH_PARENT
-                viewLp.height = stageH
-                viewLp.gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-                viewLp.leftMargin = 0
-                viewLp.topMargin = 0
-                viewLp.bottomMargin = 0
-            }
             else -> {
-                val totalDockedH = box.heightPx + box.bottomOffsetPx
-                containerLp.width = ViewGroup.LayoutParams.MATCH_PARENT
-                containerLp.height = totalDockedH
-                viewLp.width = ViewGroup.LayoutParams.MATCH_PARENT
+                viewLp.width = screenW
                 viewLp.height = box.heightPx
-                viewLp.gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
                 viewLp.leftMargin = 0
-                viewLp.topMargin = 0
-                viewLp.bottomMargin = box.bottomOffsetPx
+                viewLp.topMargin = box.topPx
+                viewLp.bottomMargin = 0
             }
         }
 
-        container.minimumHeight = when {
-            box.floating -> screenH
-            resizeEditing -> BoximeWindowGeometry.editStageHeightPx(screenH, dm.density, landscape)
-            else -> box.heightPx + box.bottomOffsetPx
-        }
-        container.layoutParams = containerLp
         view.layoutParams = viewLp
-        view.requestLayout()
-        container.requestLayout()
-        window?.window?.decorView?.requestLayout()
+        triggerImmediateRelayout()
     }
 
     private fun pushHostMetrics() {
         val dm = resources.displayMetrics
         val density = max(dm.density, 0.5f)
-        val (screenW, screenH) = screenDimensionsPx()
+        val (screenW, screenH) = hostCanvasDimensionsPx()
         val (topInset, bottomInset) = safeInsetsPx()
         channel.invokeMethod(
             "hostMetrics",
@@ -376,16 +448,47 @@ class BoximeInputMethodService : InputMethodService() {
             super.onComputeInsets(outInsets)
             return
         }
-        view.getLocationInWindow(position)
-        val x = position[0]
-        val y = position[1]
-        val rootH = view.rootView.height
-        val overlayMode = floating || resizeEditing
-        val top = if (overlayMode) rootH else y
-        outInsets.contentTopInsets = top
-        outInsets.visibleTopInsets = top
-        outInsets.touchableInsets = Insets.TOUCHABLE_INSETS_REGION
-        outInsets.touchableRegion.set(x, y, x + view.width, y + view.height)
+        val rootH = max(view.rootView.height, hostCanvasDimensionsPx().second)
+        if (resizeEditing) {
+            outInsets.contentTopInsets = rootH
+            outInsets.visibleTopInsets = rootH
+            outInsets.touchableInsets = Insets.TOUCHABLE_INSETS_FRAME
+            return
+        }
+
+        val container = rootContainer
+        val lp = view.layoutParams as? FrameLayout.LayoutParams
+        val x: Int
+        val y: Int
+        val w: Int
+        val h: Int
+        if (container != null && lp != null && lp.width > 0 && lp.height > 0) {
+            container.getLocationInWindow(containerPosition)
+            x = containerPosition[0] + lp.leftMargin
+            y = containerPosition[1] + lp.topMargin
+            w = lp.width
+            h = lp.height
+        } else {
+            view.getLocationInWindow(position)
+            x = position[0]
+            y = position[1]
+            w = view.width
+            h = view.height
+        }
+        val preeditPx = (NativeOrientationGeometry.PREEDIT_STRIP_DP * resources.displayMetrics.density).roundToInt()
+        val visibleTop = (y + preeditPx).coerceAtMost(y + h)
+
+        if (floating) {
+            outInsets.contentTopInsets = rootH
+            outInsets.visibleTopInsets = rootH
+            outInsets.touchableInsets = Insets.TOUCHABLE_INSETS_REGION
+            outInsets.touchableRegion.set(x, visibleTop, x + w, y + h)
+        } else {
+            outInsets.contentTopInsets = visibleTop
+            outInsets.visibleTopInsets = visibleTop
+            outInsets.touchableInsets = Insets.TOUCHABLE_INSETS_REGION
+            outInsets.touchableRegion.set(x, visibleTop, x + w, y + h)
+        }
     }
 
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
