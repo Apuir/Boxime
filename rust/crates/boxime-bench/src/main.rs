@@ -1,3 +1,380 @@
-fn main() {
-    println!("boxime-bench stub");
+use boxime_core::{CandidateKind, EngineConfig, InputMode, KeyInput};
+use boxime_engine::BoximeEngine;
+use boxime_lexicon::LexiconBuilder;
+use serde::Deserialize;
+use std::{
+    collections::BTreeMap,
+    env,
+    error::Error,
+    fs,
+    io::{self, BufRead, Write},
+    path::Path,
+    process::ExitCode,
+    time::Instant,
+};
+
+type Result<T> = std::result::Result<T, Box<dyn Error>>;
+const USAGE: &str = "boxime-bench compile --rime-dir DIR --out FILE.bxlex
+boxime-bench eval --lexicon FILE.bxlex --cases CASES.json [--lm FILE.bxlm]
+boxime-bench repl --lexicon FILE.bxlex [--mode qwerty|t9|english]";
+
+fn main() -> ExitCode {
+    match run(env::args().skip(1)) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("boxime-bench: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
+    let cmd = args.next().ok_or(USAGE)?;
+    let allowed: &[&str] = match cmd.as_str() {
+        "compile" => &["--rime-dir", "--out"],
+        "eval" => &["--lexicon", "--cases", "--lm"],
+        "repl" => &["--lexicon", "--mode"],
+        "-h" | "--help" => {
+            println!("{USAGE}");
+            return Ok(());
+        }
+        _ => return Err(USAGE.into()),
+    };
+    let mut flags = BTreeMap::new();
+    while let Some(key) = args.next() {
+        if !allowed.contains(&key.as_str()) || flags.contains_key(&key) {
+            return Err(format!("unknown or repeated option {key}\n{USAGE}").into());
+        }
+        let value = args
+            .next()
+            .filter(|s| !s.is_empty() && !s.starts_with("--"))
+            .ok_or_else(|| format!("missing value for {key}"))?;
+        flags.insert(key, value);
+    }
+    let need = |key: &str| {
+        flags
+            .get(key)
+            .ok_or_else(|| format!("missing {key}\n{USAGE}"))
+    };
+    if cmd == "compile" {
+        let (dir, out) = (need("--rime-dir")?, need("--out")?);
+        let start = Instant::now();
+        let mut builder = LexiconBuilder::new();
+        let count = builder.load_dir(dir)?;
+        if count == 0 {
+            return Err("no usable dictionary entries".into());
+        }
+        let bytes = builder.build()?;
+        // A reader may still have the previous lexicon mapped.
+        let tmp = format!("{out}.{}.tmp", std::process::id());
+        let mut file = fs::File::create_new(&tmp)?;
+        if let Err(e) = file.write_all(&bytes).and_then(|_| fs::rename(&tmp, out)) {
+            let _ = fs::remove_file(&tmp);
+            return Err(e.into());
+        }
+        println!(
+            "Compiled {count} entries, {} bytes in {:.3} s",
+            bytes.len(),
+            start.elapsed().as_secs_f64()
+        );
+        return Ok(());
+    }
+    let config = EngineConfig {
+        npu_enabled: false,
+        ..Default::default()
+    };
+    let mut engine = BoximeEngine::open(
+        config,
+        Some(Path::new(need("--lexicon")?)),
+        flags.get("--lm").map(Path::new),
+        None,
+        None,
+        None,
+    )?;
+    if cmd == "eval" {
+        let cases: Vec<Case> = serde_json::from_slice(&fs::read(need("--cases")?)?)?;
+        evaluate(&mut engine, cases)
+    } else {
+        let name = flags.get("--mode").map_or("qwerty", String::as_str);
+        let mode = parse_mode(name)?;
+        for line in io::stdin().lock().lines() {
+            let line = line?;
+            if line.trim().is_empty() {
+                continue;
+            }
+            let mut latency = vec![];
+            if let Err(e) = type_input(&mut engine, &mode, line.trim(), &mut latency) {
+                eprintln!("{e}");
+                continue;
+            }
+            let frame = engine.snapshot();
+            println!(
+                "{}  [{} us]  {}",
+                frame.preedit,
+                frame.latency_us,
+                frame
+                    .candidates
+                    .iter()
+                    .take(10)
+                    .map(|c| c.text.as_str())
+                    .collect::<Vec<_>>()
+                    .join("  ")
+            );
+        }
+        Ok(())
+    }
+}
+
+fn parse_mode(name: &str) -> Result<InputMode> {
+    match name {
+        "qwerty" => Ok(InputMode::PinyinQwerty),
+        "english" => Ok(InputMode::English),
+        "t9" => Ok(InputMode::PinyinT9),
+        _ => Err(format!("unknown mode {name}").into()),
+    }
+}
+
+fn type_input(
+    engine: &mut BoximeEngine,
+    mode: &InputMode,
+    input: &str,
+    times: &mut Vec<u64>,
+) -> Result<()> {
+    engine.set_mode(mode.clone());
+    for ch in input.chars() {
+        let key = match (mode, ch) {
+            (InputMode::PinyinT9 | InputMode::PinyinQwerty, '\'') => KeyInput::Segment,
+            (InputMode::PinyinT9, '2'..='9') => KeyInput::T9Digit {
+                digit: ch as u8 - b'0',
+            },
+            (InputMode::PinyinT9, _) => return Err(format!("invalid T9 input {input}").into()),
+            _ => KeyInput::Char { ch },
+        };
+        times.push(engine.handle_input(key).latency_us);
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Expected {
+    One(String),
+    Any(Vec<String>),
+}
+impl Expected {
+    fn words(&self) -> &[String] {
+        match self {
+            Self::One(s) => std::slice::from_ref(s),
+            Self::Any(v) => v,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Case {
+    bucket: String,
+    mode: String,
+    input: String,
+    expected: Expected,
+    #[serde(default = "first")]
+    max_rank: usize,
+    #[serde(default)]
+    required: bool,
+    #[serde(default)]
+    pinned: Vec<String>,
+}
+fn first() -> usize {
+    1
+}
+
+#[derive(Default)]
+struct Stats {
+    cases: usize,
+    hits: [usize; 3],
+    times: Vec<u64>,
+}
+
+impl Stats {
+    fn add(&mut self, rank: Option<usize>, times: &[u64]) {
+        self.cases += 1;
+        for (hits, k) in self.hits.iter_mut().zip([1, 3, 5]) {
+            *hits += usize::from(rank.is_some_and(|r| r <= k));
+        }
+        self.times.extend_from_slice(times);
+    }
+
+    fn percentiles(&mut self) -> [u64; 3] {
+        self.times.sort_unstable();
+        [50, 95, 99].map(|p| self.times[(p * self.times.len()).div_ceil(100) - 1])
+    }
+
+    fn report(&mut self, name: &str) {
+        let [a, b, c] = self.hits.map(|hits| 100. * hits as f64 / self.cases as f64);
+        let [p, q, r] = self.percentiles();
+        println!(
+            "{name:<16} {:>5} {a:>7.2}% {b:>7.2}% {c:>7.2}% {:>6} {p:>6} {q:>6} {r:>6}",
+            self.cases,
+            self.times.len()
+        );
+    }
+}
+
+fn evaluate(engine: &mut BoximeEngine, cases: Vec<Case>) -> Result<()> {
+    if cases.is_empty() {
+        return Err("empty case set".into());
+    }
+    let mut buckets = BTreeMap::<String, Stats>::new();
+    let mut total = Stats::default();
+    let (mut singles, mut slots, mut failures) = (0, 0, 0);
+    for case in cases {
+        let mode = parse_mode(&case.mode)?;
+        let expected = case.expected.words();
+        if case.input.is_empty()
+            || case.bucket.is_empty()
+            || expected.is_empty()
+            || expected.iter().any(String::is_empty)
+            || case.max_rank == 0
+        {
+            return Err(format!("invalid case {}", case.input).into());
+        }
+        let mut times = vec![];
+        type_input(engine, &mode, &case.input, &mut times)?;
+        let mut locked = true;
+        for pin in &case.pinned {
+            let Some(index) = engine
+                .snapshot()
+                .possible_syllables
+                .iter()
+                .position(|s| s.syllable == *pin)
+            else {
+                locked = false;
+                break;
+            };
+            times.push(
+                engine
+                    .handle_input(KeyInput::SelectPossibleSyllable { index })
+                    .latency_us,
+            );
+        }
+        let candidates = &engine.snapshot().candidates;
+        if !case.pinned.is_empty()
+            && engine
+                .pinned()
+                .last()
+                .is_some_and(|p| p.raw_end == case.input.len())
+        {
+            locked &= candidates
+                .iter()
+                .all(|c| c.syllable_count <= case.pinned.len() && !c.is_abbreviation);
+        }
+        let rank = candidates
+            .iter()
+            .position(|c| {
+                locked && c.consumed_len == case.input.len() && expected.contains(&c.text)
+            })
+            .map(|i| i + 1);
+        if case.required && rank.is_none_or(|r| r > case.max_rank) {
+            failures += 1;
+            eprintln!(
+                "{} {} expected {:?} within top {}, got {:?}",
+                case.bucket,
+                case.input,
+                expected,
+                case.max_rank,
+                candidates
+                    .iter()
+                    .take(5)
+                    .map(|c| &c.text)
+                    .collect::<Vec<_>>()
+            );
+        }
+        if mode == InputMode::PinyinT9 && (case.bucket == "short_t9" || case.input.len() <= 3) {
+            for candidate in candidates.iter().take(5) {
+                slots += 1;
+                singles += usize::from(candidate.kind == CandidateKind::SingleChar);
+            }
+        }
+        buckets.entry(case.bucket).or_default().add(rank, &times);
+        total.add(rank, &times);
+    }
+    println!(
+        "Bucket           Cases    Top-1    Top-3    Top-5   Keys    P50    P95    P99  (us/key)"
+    );
+    for (name, stats) in &mut buckets {
+        stats.report(name);
+    }
+    total.report("Overall");
+    if slots > 0 {
+        println!(
+            "Short-T9 single-char top-5 ratio: {singles}/{slots} ({:.2}%)",
+            100. * singles as f64 / slots as f64
+        );
+    } else {
+        println!("Short-T9 single-char top-5 ratio: n/a");
+    }
+    if failures != 0 {
+        return Err(format!("{failures} required case(s) failed").into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nearest_rank_latency_and_top_k() {
+        let mut stats = Stats::default();
+        stats.add(Some(3), &(1..=100).rev().collect::<Vec<_>>());
+        stats.add(None, &[]);
+        assert_eq!(stats.percentiles(), [50, 95, 99]);
+        assert_eq!(stats.hits, [0, 1, 1]);
+    }
+
+    #[test]
+    fn required_rank_bound_controls_exit_status() {
+        let mut b = LexiconBuilder::new();
+        b.add_english("hello", 10.).unwrap();
+        let lex = boxime_lexicon::MmapLexicon::from_bytes(b.build().unwrap()).unwrap();
+        let mut e = BoximeEngine::new(
+            EngineConfig {
+                npu_enabled: false,
+                ..Default::default()
+            },
+            Some(lex.into()),
+            None,
+            None,
+        )
+        .unwrap();
+        let case = |required: bool, max_rank: usize| Case {
+            mode: "english".into(),
+            bucket: "test".into(),
+            input: "hel".into(),
+            expected: Expected::One("hello".into()),
+            pinned: vec![],
+            required,
+            max_rank,
+        };
+        assert!(evaluate(&mut e, vec![case(true, 1)]).is_err());
+        assert!(evaluate(&mut e, vec![case(false, 1), case(true, 2)]).is_ok());
+    }
+
+    #[test]
+    fn validates_corpus_and_cli() {
+        let cases: Vec<Case> =
+            serde_json::from_str(include_str!("../../../../bench/cases/core_cases.json")).unwrap();
+        assert!(cases.len() >= 100);
+        for case in cases {
+            parse_mode(&case.mode).unwrap();
+            assert!(!case.expected.words().is_empty());
+        }
+        for args in [
+            "eval --lexicon",
+            "compile --out a --out b",
+            "repl --unknown flag",
+        ] {
+            assert!(run(args.split_whitespace().map(String::from)).is_err());
+        }
+    }
 }
