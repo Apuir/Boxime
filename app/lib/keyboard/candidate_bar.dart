@@ -132,6 +132,9 @@ class _CandidateBarState extends State<CandidateBar> {
     if (c.overlay == KeyboardOverlay.toolbarCustomize) {
       return _ToolbarCustomizeHeader(c);
     }
+    if (c.overlay == KeyboardOverlay.clipboardPanel) {
+      return _ClipboardHeader(c);
+    }
     if (c.kind == KeyboardKind.symbol) {
       return _SymbolToolbar(c, showTelemetry: widget.showTelemetry);
     }
@@ -408,6 +411,59 @@ class _ToolbarCustomizeHeader extends StatelessWidget {
               label: '完成',
               tooltip: '完成自定义',
               active: true,
+              onTap: () => controller.setOverlay(KeyboardOverlay.none),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _ClipboardHeader extends StatelessWidget {
+  final KeyboardController controller;
+
+  const _ClipboardHeader(this.controller);
+
+  @override
+  Widget build(BuildContext context) {
+    final p = controller.palette;
+    final items = controller.clipboardItems;
+    final hasUnpinned = items.any((e) => !e.pinned);
+    return SizedBox(
+      height: CandidateBar.height,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 8),
+        child: Row(
+          children: [
+            _ToolIcon(
+              palette: p,
+              icon: Icons.arrow_back_rounded,
+              tooltip: '返回键盘',
+              onTap: () => controller.setOverlay(KeyboardOverlay.none),
+            ),
+            const SizedBox(width: 4),
+            Expanded(
+              child: Text(
+                items.isEmpty ? '剪贴板' : '剪贴板 (${items.length})',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(color: p.keyText, fontSize: 15, fontWeight: FontWeight.w600),
+              ),
+            ),
+            if (hasUnpinned) ...[
+              _ToolPill(
+                palette: p,
+                label: '清空',
+                tooltip: '清空未置顶剪贴板记录',
+                onTap: () => controller.clearClipboardEntries(includePinned: false),
+              ),
+              const SizedBox(width: 6),
+            ],
+            _ToolIcon(
+              palette: p,
+              icon: Icons.close_rounded,
+              tooltip: '关闭剪贴板',
               onTap: () => controller.setOverlay(KeyboardOverlay.none),
             ),
           ],

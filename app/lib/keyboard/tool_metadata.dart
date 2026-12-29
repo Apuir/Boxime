@@ -31,10 +31,11 @@ ToolVisualSpec describeTool(BoximeToolId tool, KeyboardController c) {
             label: '九键',
             tooltip: '切换到九键拼音',
           ),
-    BoximeToolId.clipboard => const ToolVisualSpec(
+    BoximeToolId.clipboard => ToolVisualSpec(
         icon: Icons.content_paste_rounded,
         label: '剪贴板',
         tooltip: '剪贴板历史',
+        active: c.overlay == KeyboardOverlay.clipboardPanel,
       ),
     BoximeToolId.resize => ToolVisualSpec(
         icon: Icons.aspect_ratio_rounded,

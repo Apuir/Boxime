@@ -7,6 +7,7 @@ import '../ime/ime_host_channel.dart';
 import '../models/engine.dart';
 import '../models/layout.dart';
 import '../models/settings.dart';
+import '../settings/clipboard_store.dart';
 import '../settings/settings_store.dart';
 
 enum ShiftMode { off, once, capsLock }
@@ -16,6 +17,7 @@ enum KeyboardOverlay {
   candidateGrid,
   toolDrawer,
   toolbarCustomize,
+  clipboardPanel,
   resizeMode,
 }
 
@@ -26,12 +28,15 @@ class KeyboardController extends ChangeNotifier {
   final EditorHost editor;
   final BoximeSettingsStore _settingsStore;
   final bool _ownsSettingsStore;
+  final BoximeClipboardStore _clipboardStore;
+  final bool _ownsClipboardStore;
 
   KeyboardController(
     this.bridge,
     this.editor, {
     bool dark = false,
     BoximeSettingsStore? settingsStore,
+    BoximeClipboardStore? clipboardStore,
     HostDisplayMetrics? initialMetrics,
   })  : _platformDark = dark,
         _ownsSettingsStore = settingsStore == null,
@@ -39,9 +44,15 @@ class KeyboardController extends ChangeNotifier {
             BoximeSettingsStore(
               transport: SharedMemorySettingsHub().connect('local'),
             ),
+        _ownsClipboardStore = clipboardStore == null,
+        _clipboardStore = clipboardStore ??
+            BoximeClipboardStore(
+              transport: SharedMemoryClipboardHub().connect('local'),
+            ),
         _hostMetrics = initialMetrics ?? const HostDisplayMetrics() {
     _applySettingsSnapshot(_settingsStore.settings, notify: false, syncNative: false);
     _settingsStore.addListener(_onSettingsStoreChanged);
+    _clipboardStore.addListener(_onClipboardStoreChanged);
     _loadLayout();
     snapshot = bridge.setMode(_mode);
   }
@@ -74,6 +85,8 @@ class KeyboardController extends ChangeNotifier {
   bool _disposed = false;
 
   BoximeSettingsStore get settingsStore => _settingsStore;
+  BoximeClipboardStore get clipboardStore => _clipboardStore;
+  List<ClipboardEntry> get clipboardItems => _clipboardStore.items;
   BoximeSettings get settings => _settingsStore.settings;
   HostDisplayMetrics get hostMetrics => _hostMetrics;
   bool get isLandscape => _hostMetrics.isLandscape;
@@ -124,6 +137,11 @@ class KeyboardController extends ChangeNotifier {
   void _onSettingsStoreChanged() {
     if (_disposed) return;
     _applySettingsSnapshot(_settingsStore.settings, notify: true, syncNative: true);
+  }
+
+  void _onClipboardStoreChanged() {
+    if (_disposed) return;
+    notifyListeners();
   }
 
   void _applySettingsSnapshot(
@@ -472,9 +490,58 @@ class KeyboardController extends ChangeNotifier {
 
   void openToolbarCustomize() => setOverlay(KeyboardOverlay.toolbarCustomize);
 
+  void toggleClipboardPanel() {
+    if (overlay == KeyboardOverlay.clipboardPanel) {
+      setOverlay(KeyboardOverlay.none);
+    } else {
+      unawaited(_clipboardStore.refresh());
+      setOverlay(KeyboardOverlay.clipboardPanel);
+    }
+  }
+
+  void pasteClipboardEntry(ClipboardEntry entry) {
+    editor.performHaptic();
+    if (snapshot.rawInput.isNotEmpty) {
+      _flushComposing(commitRawForAscii: false);
+    }
+    editor.commitText(entry.text);
+    setOverlay(KeyboardOverlay.none);
+  }
+
+  void toggleClipboardPin(String id) => unawaited(_clipboardStore.togglePin(id));
+
+  void deleteClipboardEntry(String id) => unawaited(_clipboardStore.deleteItem(id));
+
+  void clearClipboardEntries({bool includePinned = false}) =>
+      unawaited(_clipboardStore.clearItems(includePinned: includePinned));
+
   void enterResizeMode() => setOverlay(KeyboardOverlay.resizeMode);
 
   void exitResizeMode() => setOverlay(KeyboardOverlay.none);
+
+  void executeNavBarAction(NavBarAction action) {
+    switch (action) {
+      case NavBarAction.switchIme:
+        editor.performHaptic();
+        editor.requestSwitchIme();
+      case NavBarAction.clipboard:
+        editor.performHaptic();
+        toggleClipboardPanel();
+      case NavBarAction.symbol:
+        executeTool(BoximeToolId.symbol);
+      case NavBarAction.number:
+        executeTool(BoximeToolId.number);
+      case NavBarAction.toolDrawer:
+        editor.performHaptic();
+        toggleToolDrawer();
+      case NavBarAction.resize:
+        executeTool(BoximeToolId.resize);
+      case NavBarAction.dismiss:
+        executeTool(BoximeToolId.dismiss);
+      case NavBarAction.none:
+        break;
+    }
+  }
 
   void executeTool(BoximeToolId tool) {
     editor.performHaptic();
@@ -512,7 +579,7 @@ class KeyboardController extends ChangeNotifier {
         setOverlay(KeyboardOverlay.none);
         editor.dismissKeyboard();
       case BoximeToolId.clipboard:
-        showNotice('剪贴板历史将在阶段 2 接入');
+        toggleClipboardPanel();
       case BoximeToolId.voice:
         showNotice('离线语音输入将在阶段 4 接入');
       case BoximeToolId.handwriting:
@@ -786,7 +853,9 @@ class KeyboardController extends ChangeNotifier {
   void input(Json key) {
     final kindTag = key['kind'];
     final composing = snapshot.rawInput.isNotEmpty;
-    if (overlay == KeyboardOverlay.toolDrawer || overlay == KeyboardOverlay.toolbarCustomize) {
+    if (overlay == KeyboardOverlay.toolDrawer ||
+        overlay == KeyboardOverlay.toolbarCustomize ||
+        overlay == KeyboardOverlay.clipboardPanel) {
       overlay = KeyboardOverlay.none;
     }
     if (!composing && kindTag == 'backspace') {
@@ -873,8 +942,12 @@ class KeyboardController extends ChangeNotifier {
     _poll?.cancel();
     _noticeTimer?.cancel();
     _settingsStore.removeListener(_onSettingsStoreChanged);
+    _clipboardStore.removeListener(_onClipboardStoreChanged);
     if (_ownsSettingsStore) {
       _settingsStore.dispose();
+    }
+    if (_ownsClipboardStore) {
+      _clipboardStore.dispose();
     }
     bridge.dispose();
     super.dispose();

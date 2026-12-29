@@ -7,6 +7,7 @@ import '../ime/ime_host_channel.dart';
 import '../keyboard/boxime_keyboard_view.dart';
 import '../keyboard/keyboard_controller.dart';
 import '../models/settings.dart';
+import '../settings/clipboard_store.dart';
 import '../settings/settings_store.dart';
 import 'simulator.dart';
 
@@ -25,6 +26,7 @@ class _ImeSurface extends StatefulWidget {
 
 class _ImeState extends State<_ImeSurface> with WidgetsBindingObserver {
   late final BoximeSettingsStore settingsStore;
+  late final BoximeClipboardStore clipboardStore;
   late final KeyboardController controller;
 
   @override
@@ -32,13 +34,16 @@ class _ImeState extends State<_ImeSurface> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     settingsStore = BoximeSettingsStore();
+    clipboardStore = BoximeClipboardStore();
     controller = KeyboardController(
       BoximeBridge.open(dataDir: widget.dataDir),
       ImeHostChannel(),
       dark: WidgetsBinding.instance.platformDispatcher.platformBrightness == Brightness.dark,
       settingsStore: settingsStore,
+      clipboardStore: clipboardStore,
     );
     unawaited(settingsStore.initialize());
+    unawaited(clipboardStore.initialize());
     ImeHostChannel.channel.setMethodCallHandler((call) async {
       switch (call.method) {
         case 'resetSession':
@@ -76,6 +81,7 @@ class _ImeState extends State<_ImeSurface> with WidgetsBindingObserver {
     WidgetsBinding.instance.removeObserver(this);
     controller.dispose();
     settingsStore.dispose();
+    clipboardStore.dispose();
     super.dispose();
   }
 

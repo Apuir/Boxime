@@ -5,19 +5,29 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../ffi/boxime_ffi.dart';
-import '../keyboard/boxime_keyboard_view.dart';
-import '../keyboard/keyboard_controller.dart';
 import '../models/layout.dart';
 import '../models/settings.dart';
+import '../settings/clipboard_store.dart';
 import '../settings/settings_store.dart';
-import 'simulator_editor.dart';
+import 'pages/appearance_page.dart';
+import 'pages/clipboard_page.dart';
+import 'pages/layout_size_page.dart';
+import 'pages/playground_page.dart';
+import 'pages/toolbar_nav_page.dart';
 
 const _setupChannel = MethodChannel('com.boxime.ime/setup');
 
 class BoximeApp extends StatefulWidget {
   final BoximeBridge? bridge;
   final BoximeSettingsStore? settingsStore;
-  const BoximeApp({super.key, this.bridge, this.settingsStore});
+  final BoximeClipboardStore? clipboardStore;
+
+  const BoximeApp({
+    super.key,
+    this.bridge,
+    this.settingsStore,
+    this.clipboardStore,
+  });
 
   @override
   State<BoximeApp> createState() => _BoximeAppState();
@@ -26,569 +36,451 @@ class BoximeApp extends StatefulWidget {
 class _BoximeAppState extends State<BoximeApp> with WidgetsBindingObserver {
   late final BoximeSettingsStore _store;
   late final bool _ownsStore;
-  late final SimulatorEditor editor;
-  late final KeyboardController c;
-  bool _previewLandscape = false;
-  final _scaffoldKey = GlobalKey<ScaffoldState>();
+  late final BoximeClipboardStore _clipboardStore;
+  late final bool _ownsClipboardStore;
+  late final BoximeBridge _bridge;
+  late final bool _ownsBridge;
+
+  bool _platformDark = false;
+  bool _imeEnabled = !Platform.isAndroid;
+  bool _imeSelected = !Platform.isAndroid;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _platformDark = WidgetsBinding.instance.platformDispatcher.platformBrightness == Brightness.dark;
     _ownsStore = widget.settingsStore == null;
     _store = widget.settingsStore ?? BoximeSettingsStore();
-    editor = SimulatorEditor(
-      () => c.selectChineseSlot(c.chineseSlot == KeyboardKind.t9 ? KeyboardKind.qwerty : KeyboardKind.t9),
-      onDismiss: () => c.showNotice('已收起键盘（模拟器预览）'),
-      onOpenSettings: _openMobileSettingsSheet,
-    );
-    c = KeyboardController(
-      widget.bridge ?? BoximeBridge.open(),
-      editor,
-      dark: WidgetsBinding.instance.platformDispatcher.platformBrightness == Brightness.dark,
-      settingsStore: _store,
-      initialMetrics: _metricsForOrientation(false),
-    );
+    _ownsClipboardStore = widget.clipboardStore == null;
+    _clipboardStore = widget.clipboardStore ?? BoximeClipboardStore();
+    _ownsBridge = widget.bridge == null;
+    _bridge = widget.bridge ?? MockBoximeBridge();
+
     unawaited(_store.initialize());
+    unawaited(_clipboardStore.initialize());
+    unawaited(_refreshImeStatus());
   }
 
-  HostDisplayMetrics _metricsForOrientation(bool landscape) {
-    return landscape
-        ? const HostDisplayMetrics(
-            screenWidthDp: 820,
-            screenHeightDp: 390,
-            isLandscape: true,
-            smallestWidthDp: 390,
-          )
-        : const HostDisplayMetrics(
-            screenWidthDp: 412,
-            screenHeightDp: 915,
-            isLandscape: false,
-            smallestWidthDp: 412,
-          );
+  Future<void> _refreshImeStatus() async {
+    if (!Platform.isAndroid) return;
+    try {
+      final map = await _setupChannel.invokeMapMethod<String, Object?>('getImeStatus');
+      if (!mounted || map == null) return;
+      setState(() {
+        _imeEnabled = map['enabled'] as bool? ?? false;
+        _imeSelected = map['selected'] as bool? ?? false;
+      });
+    } on MissingPluginException {
+      // Ignore in tests.
+    }
   }
 
-  void _setPreviewOrientation(bool landscape) {
-    if (_previewLandscape == landscape) return;
-    setState(() => _previewLandscape = landscape);
-    c.updateHostMetrics(_metricsForOrientation(landscape));
-  }
-
-  void _openMobileSettingsSheet() {
-    final ctx = _scaffoldKey.currentContext;
-    if (ctx == null) return;
-    showModalBottomSheet<void>(
-      context: ctx,
-      showDragHandle: true,
-      isScrollControlled: true,
-      useSafeArea: true,
-      builder: (_) => SingleChildScrollView(
-        child: ListenableBuilder(listenable: c, builder: (_, _) => _Settings(c)),
-      ),
-    );
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      unawaited(_refreshImeStatus());
+      unawaited(_clipboardStore.refresh());
+    }
   }
 
   @override
   void didChangePlatformBrightness() {
-    c.setPlatformBrightness(
-      WidgetsBinding.instance.platformDispatcher.platformBrightness == Brightness.dark,
-    );
+    final next = WidgetsBinding.instance.platformDispatcher.platformBrightness == Brightness.dark;
+    if (next != _platformDark && mounted) {
+      setState(() => _platformDark = next);
+    }
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    c.dispose();
-    editor.dispose();
+    if (_ownsBridge) _bridge.dispose();
     if (_ownsStore) _store.dispose();
+    if (_ownsClipboardStore) _clipboardStore.dispose();
     super.dispose();
   }
 
   @override
-  Widget build(BuildContext context) => ListenableBuilder(
-        listenable: c,
-        builder: (_, _) {
-          final p = c.palette;
-          final scheme = ColorScheme.fromSeed(
-            seedColor: p.accent,
-            brightness: c.dark ? Brightness.dark : Brightness.light,
-            surface: p.keyBg,
-            onSurface: p.keyText,
-          );
-          final canvas = Color.lerp(p.keyboardBg, p.keyBg, 0.56)!;
-          return MaterialApp(
-            title: 'Boxime',
-            debugShowCheckedModeBanner: false,
-            theme: ThemeData(
-              colorScheme: scheme,
-              scaffoldBackgroundColor: canvas,
-              dividerColor: p.keyShadow.withValues(alpha: 0.45),
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: Listenable.merge([_store, _clipboardStore]),
+      builder: (_, _) {
+        final s = _store.settings;
+        final isDark = s.resolveDark(_platformDark);
+        final palette = _bridge.palette(s.themeStyle, isDark);
+        final colorScheme = ColorScheme.fromSeed(
+          seedColor: palette.accent,
+          brightness: isDark ? Brightness.dark : Brightness.light,
+        );
+        return MaterialApp(
+          title: '纸箱输入法',
+          debugShowCheckedModeBanner: false,
+          theme: ThemeData(
+            useMaterial3: true,
+            colorScheme: colorScheme,
+            cardTheme: const CardThemeData(
+              elevation: 0,
+              margin: EdgeInsets.zero,
             ),
-            home: Scaffold(
-              key: _scaffoldKey,
-              body: SafeArea(
-                child: LayoutBuilder(builder: (context, box) {
-                  final wide = box.maxWidth >= 870;
-                  final pad = wide ? 32.0 : 12.0;
-                  return Center(
-                    child: ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 1120),
-                      child: SingleChildScrollView(
-                        padding: EdgeInsets.fromLTRB(pad, 18, pad, 22),
-                        child: Column(children: [
-                          Row(children: [
-                            Container(
-                              height: 42,
-                              width: 42,
-                              decoration: BoxDecoration(
-                                color: p.accent,
-                                borderRadius: BorderRadius.circular(13),
-                              ),
-                              child: Icon(Icons.keyboard_alt_outlined, color: p.accentText),
-                            ),
-                            const SizedBox(width: 12),
-                            const Text(
-                              'Boxime',
-                              style: TextStyle(
-                                fontSize: 26,
-                                fontWeight: FontWeight.w800,
-                                letterSpacing: -1,
-                              ),
-                            ),
-                            const Spacer(),
-                            IconButton(
-                              tooltip: c.dark ? '切换浅色' : '切换深色',
-                              onPressed: () => c.appearance(c.style, !c.dark),
-                              icon: Icon(
-                                c.dark ? Icons.light_mode_outlined : Icons.dark_mode_outlined,
-                              ),
-                            ),
-                            if (!wide)
-                              IconButton(
-                                tooltip: '设置',
-                                onPressed: _openMobileSettingsSheet,
-                                icon: const Icon(Icons.tune_rounded),
-                              ),
-                          ]),
-                          SizedBox(height: wide ? 26 : 14),
-                          if (Platform.isAndroid) ...[
-                            Material(
-                              color: p.keyBg,
-                              borderRadius: BorderRadius.circular(16),
-                              child: Padding(
-                                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                                child: Row(children: [
-                                  Expanded(
-                                    child: FilledButton.icon(
-                                      style: FilledButton.styleFrom(
-                                        backgroundColor: p.accent,
-                                        foregroundColor: p.accentText,
-                                      ),
-                                      onPressed: () =>
-                                          _setupChannel.invokeMethod<void>('openImeSettings'),
-                                      icon: const Icon(Icons.settings_outlined, size: 18),
-                                      label: const Text('启用输入法'),
-                                    ),
-                                  ),
-                                  const SizedBox(width: 10),
-                                  Expanded(
-                                    child: OutlinedButton.icon(
-                                      onPressed: () =>
-                                          _setupChannel.invokeMethod<void>('showImePicker'),
-                                      icon: const Icon(Icons.keyboard_alt_outlined, size: 18),
-                                      label: const Text('切换 Boxime'),
-                                    ),
-                                  ),
-                                ]),
-                              ),
-                            ),
-                            const SizedBox(height: 14),
-                          ],
-                          Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                            Expanded(flex: 6, child: _simulator()),
-                            if (wide) ...[
-                              const SizedBox(width: 24),
-                              Expanded(flex: 4, child: _Settings(c)),
-                            ],
-                          ]),
-                        ]),
-                      ),
-                    ),
-                  );
-                }),
-              ),
-            ),
-          );
-        },
-      );
-
-  Widget _simulator() {
-    final p = c.palette;
-    final g = c.activeGeometry;
-    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      Row(children: [
-        const Text('模拟器', style: TextStyle(fontSize: 21, fontWeight: FontWeight.bold)),
-        const SizedBox(width: 10),
-        SegmentedButton<bool>(
-          style: SegmentedButton.styleFrom(visualDensity: VisualDensity.compact),
-          showSelectedIcon: false,
-          segments: const [
-            ButtonSegment<bool>(value: false, label: Text('竖屏')),
-            ButtonSegment<bool>(value: true, label: Text('横屏')),
-          ],
-          selected: {_previewLandscape},
-          onSelectionChanged: (values) => _setPreviewOrientation(values.first),
-        ),
-        const Spacer(),
-        Icon(Icons.circle, size: 8, color: c.isPreview ? p.accent : Colors.green),
-        const SizedBox(width: 7),
-        Text(
-          c.isPreview ? '预览引擎' : 'Rust FFI',
-          style: TextStyle(fontSize: 13, color: p.hintText),
-        ),
-      ]),
-      const SizedBox(height: 12),
-      TextField(
-        controller: editor,
-        keyboardType: TextInputType.none,
-        showCursor: true,
-        minLines: 2,
-        maxLines: 3,
-        style: const TextStyle(fontSize: 19),
-        onTap: () {
-          if (c.snapshot.rawInput.isNotEmpty) c.resetSession(clearEditorComposing: true);
-        },
-        decoration: InputDecoration(
-          filled: true,
-          fillColor: p.keyBg,
-          border: OutlineInputBorder(
-            borderSide: BorderSide.none,
-            borderRadius: BorderRadius.circular(18),
           ),
-          contentPadding: const EdgeInsets.all(16),
-          hintText: '试试输入 nihao 或 64426',
-          hintStyle: TextStyle(fontSize: 16, color: p.hintText.withValues(alpha: 0.72)),
-          suffixIcon: IconButton(
-            tooltip: '清空文本',
-            icon: const Icon(Icons.clear_rounded, size: 19),
-            onPressed: () {
-              editor.clear();
-              c.resetSession();
-            },
+          home: _SettingsHomeScreen(
+            store: _store,
+            clipboardStore: _clipboardStore,
+            bridge: _bridge,
+            imeEnabled: _imeEnabled,
+            imeSelected: _imeSelected,
+            onRefreshImeStatus: _refreshImeStatus,
           ),
-        ),
-      ),
-      const SizedBox(height: 12),
-      DecoratedBox(
-        decoration: BoxDecoration(color: p.keyboardBg, borderRadius: BorderRadius.circular(14)),
-        child: Padding(
-          padding: const EdgeInsets.all(4),
-          child: Row(children: [
-            for (final (kind, label) in const [
-              (KeyboardKind.t9, '九键'),
-              (KeyboardKind.qwerty, '26键'),
-              (KeyboardKind.number, '数字'),
-              (KeyboardKind.symbol, '符号'),
-            ])
-              Expanded(
-                child: Material(
-                  color: c.kind == kind ? p.keyBg : Colors.transparent,
-                  borderRadius: BorderRadius.circular(10),
-                  child: InkWell(
-                    onTap: () => c.switchLayout(kind),
-                    borderRadius: BorderRadius.circular(10),
-                    child: SizedBox(
-                      height: 36,
-                      child: Center(
-                        child: FittedBox(
-                          fit: BoxFit.scaleDown,
-                          child: Text(
-                            label,
-                            style: TextStyle(
-                              fontWeight: c.kind == kind ? FontWeight.w700 : FontWeight.w500,
-                              color: c.kind == kind ? p.keyText : p.hintText,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-          ]),
-        ),
-      ),
-      const SizedBox(height: 10),
-      _SimulatorKeyboardStage(controller: c, geometry: g),
-      Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 12),
-        child: Row(children: [
-          Icon(Icons.speed_rounded, size: 18, color: p.hintText),
-          const SizedBox(width: 8),
-          Text('Frame 0   ${c.fastUs} µs', style: TextStyle(color: p.hintText, fontSize: 13)),
-          const Spacer(),
-          Text(
-            'Frame 1   ${c.snapshot.stage == "ai_refined_frame1" ? "${c.snapshot.latencyUs} µs" : "—"}',
-            style: TextStyle(color: p.hintText, fontSize: 13),
-          ),
-        ]),
-      ),
-    ]);
+        );
+      },
+    );
   }
 }
 
-class _SimulatorKeyboardStage extends StatelessWidget {
-  final KeyboardController controller;
-  final OrientationGeometry geometry;
+class _SettingsHomeScreen extends StatelessWidget {
+  final BoximeSettingsStore store;
+  final BoximeClipboardStore clipboardStore;
+  final BoximeBridge bridge;
+  final bool imeEnabled;
+  final bool imeSelected;
+  final Future<void> Function() onRefreshImeStatus;
 
-  const _SimulatorKeyboardStage({
-    required this.controller,
-    required this.geometry,
+  const _SettingsHomeScreen({
+    required this.store,
+    required this.clipboardStore,
+    required this.bridge,
+    required this.imeEnabled,
+    required this.imeSelected,
+    required this.onRefreshImeStatus,
   });
+
+  String _themeSummary(BoximeSettings s) {
+    final styleName = switch (s.themeStyle) {
+      ThemeStyle.craft => '纸箱质感',
+      ThemeStyle.classicCrisp => '经典利落',
+      ThemeStyle.dynamic => '动态取色',
+    };
+    return '$styleName · ${s.darkMode.label}';
+  }
+
+  String _layoutSummary(BoximeSettings s) {
+    final slot = s.chineseSlot == KeyboardKind.t9 ? '九键' : '26 键';
+    final pH = s.geometry.portrait.heightDp.round();
+    final lMode = s.geometry.landscape.floatingAutoLandscape ? '横屏悬浮' : '横屏停靠';
+    return '$slot · 竖屏 ${pH}dp · $lMode';
+  }
+
+  String _toolbarSummary(BoximeSettings s) {
+    return '${s.toolbar.pinnedTools.length} 项置顶 · 左:${s.navBar.leftAction.label} / 右:${s.navBar.rightAction.label}';
+  }
+
+  String _clipboardSummary(BoximeSettings s) {
+    if (!s.clipboard.enabled) return '已关闭';
+    return '已开启 · ${clipboardStore.items.length} 条记录';
+  }
+
+  Future<void> _confirmReset(BuildContext context) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('恢复全部默认设置？'),
+        content: const Text('将重置外观、尺寸、工具栏、底栏快捷键与布局选项，并立即同步到系统键盘。'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('确认重置')),
+        ],
+      ),
+    );
+    if (confirmed == true) {
+      await store.resetAll();
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('全部设置已恢复默认并同步')),
+        );
+      }
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
-    final p = controller.palette;
-    final editing = controller.overlay == KeyboardOverlay.resizeMode;
-    final floating = controller.isFloating;
+    final s = store.settings;
+    final cs = Theme.of(context).colorScheme;
+    final ready = imeEnabled && imeSelected;
 
-    if (floating) {
-      final stageH = controller.isLandscape ? 360.0 : 440.0;
-      return Container(
-        height: stageH,
-        clipBehavior: Clip.hardEdge,
-        decoration: BoxDecoration(
-          color: p.keyBg.withValues(alpha: 0.45),
-          borderRadius: BorderRadius.circular(20),
-          border: Border.all(color: p.keyShadow.withValues(alpha: 0.5)),
-        ),
-        child: LayoutBuilder(
-          builder: (_, box) {
-            if (editing) {
-              return BoximeKeyboardView(controller);
-            }
-            final rect = geometry.resolveFloatingRect(
-              containerWidth: box.maxWidth,
-              containerHeight: box.maxHeight,
-              isLandscape: controller.isLandscape,
-            );
-            return Stack(
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('纸箱输入法', style: TextStyle(fontWeight: FontWeight.w700)),
+        actions: [
+          TextButton.icon(
+            onPressed: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (_) => InputPlaygroundPage(
+                  settingsStore: store,
+                  clipboardStore: clipboardStore,
+                ),
+              ),
+            ),
+            icon: const Icon(Icons.keyboard_alt_outlined, size: 19),
+            label: const Text('输入测试'),
+          ),
+        ],
+      ),
+      body: ListView(
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 28),
+        children: [
+          _ImeStatusBanner(
+            enabled: imeEnabled,
+            selected: imeSelected,
+            ready: ready,
+            onOpenSettings: () async {
+              await _setupChannel.invokeMethod<void>('openImeSettings');
+              await onRefreshImeStatus();
+            },
+            onShowPicker: () async {
+              await _setupChannel.invokeMethod<void>('showImePicker');
+              await Future<void>.delayed(const Duration(milliseconds: 500));
+              await onRefreshImeStatus();
+            },
+            onOpenPlayground: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (_) => InputPlaygroundPage(
+                  settingsStore: store,
+                  clipboardStore: clipboardStore,
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(height: 18),
+          _GroupHeader('键盘外观与布局'),
+          Card(
+            color: cs.surfaceContainerLow,
+            clipBehavior: Clip.antiAlias,
+            child: Column(
               children: [
-                Positioned(
-                  left: 12,
-                  top: 10,
-                  child: Text(
-                    controller.isLandscape ? '横屏悬浮卡片预览 · 可拖动底部把手' : '悬浮键盘预览 · 可拖动底部把手',
-                    style: TextStyle(fontSize: 12, color: p.hintText),
+                ListTile(
+                  key: const Key('settings_tile_appearance'),
+                  leading: const Icon(Icons.palette_outlined),
+                  title: const Text('外观与主题'),
+                  subtitle: Text(_themeSummary(s)),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => AppearanceSettingsPage(store: store, bridge: bridge),
+                    ),
                   ),
                 ),
-                Positioned.fromRect(
-                  rect: rect,
-                  child: BoximeKeyboardView(
-                    controller,
-                    onLocalFloatingDrag: (delta) {
-                      final next = geometry.clampDraggedFloating(
-                        current: rect,
-                        dx: delta.dx,
-                        dy: delta.dy,
-                        containerWidth: box.maxWidth,
-                        containerHeight: box.maxHeight,
-                      );
-                      controller.updateActiveGeometry(
-                        (cur) => cur.copyWith(
-                          floatingXFraction: next.xFraction,
-                          floatingYFraction: next.yFraction,
-                          isLandscape: controller.isLandscape,
-                        ),
-                        persistImmediately: false,
-                      );
-                    },
-                    onLocalFloatingDragEnd: () => unawaited(controller.settingsStore.flush()),
+                const Divider(height: 1, indent: 56),
+                ListTile(
+                  key: const Key('settings_tile_layout'),
+                  leading: const Icon(Icons.aspect_ratio_rounded),
+                  title: const Text('键盘布局与尺寸'),
+                  subtitle: Text(_layoutSummary(s)),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => LayoutSizeSettingsPage(store: store),
+                    ),
+                  ),
+                ),
+                const Divider(height: 1, indent: 56),
+                ListTile(
+                  key: const Key('settings_tile_toolbar'),
+                  leading: const Icon(Icons.tune_rounded),
+                  title: const Text('工具栏与底部快捷栏'),
+                  subtitle: Text(_toolbarSummary(s)),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => ToolbarNavSettingsPage(store: store),
+                    ),
                   ),
                 ),
               ],
-            );
-          },
-        ),
-      );
-    }
-
-    if (editing) {
-      final stageH = controller.isLandscape ? 380.0 : 480.0;
-      return Container(
-        height: stageH,
-        decoration: BoxDecoration(
-          color: p.keyBg.withValues(alpha: 0.35),
-          borderRadius: BorderRadius.circular(20),
-          border: Border.all(color: p.keyShadow.withValues(alpha: 0.4)),
-        ),
-        child: BoximeKeyboardView(controller, cardRadius: BorderRadius.circular(18)),
-      );
-    }
-
-    return Padding(
-      padding: EdgeInsets.only(bottom: geometry.bottomOffsetDp),
-      child: SizedBox(
-        height: geometry.heightDp,
-        child: BoximeKeyboardView(controller, cardRadius: BorderRadius.circular(18)),
+            ),
+          ),
+          const SizedBox(height: 18),
+          _GroupHeader('实用工具'),
+          Card(
+            color: cs.surfaceContainerLow,
+            clipBehavior: Clip.antiAlias,
+            child: ListTile(
+              key: const Key('settings_tile_clipboard'),
+              leading: const Icon(Icons.content_paste_rounded),
+              title: const Text('剪贴板历史'),
+              subtitle: Text(_clipboardSummary(s)),
+              trailing: const Icon(Icons.chevron_right_rounded),
+              onTap: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) => ClipboardSettingsPage(
+                    settingsStore: store,
+                    clipboardStore: clipboardStore,
+                  ),
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(height: 18),
+          _GroupHeader('测试与维护'),
+          Card(
+            color: cs.surfaceContainerLow,
+            clipBehavior: Clip.antiAlias,
+            child: Column(
+              children: [
+                ListTile(
+                  key: const Key('settings_tile_playground'),
+                  leading: const Icon(Icons.edit_note_rounded),
+                  title: const Text('输入测试台'),
+                  subtitle: const Text('唤起系统纸箱键盘直接体验打字、调大小、悬浮与剪贴板'),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => InputPlaygroundPage(
+                        settingsStore: store,
+                        clipboardStore: clipboardStore,
+                      ),
+                    ),
+                  ),
+                ),
+                const Divider(height: 1, indent: 56),
+                ListTile(
+                  key: const Key('settings_tile_reset'),
+                  leading: Icon(Icons.restart_alt_rounded, color: cs.error),
+                  title: Text('恢复全部默认设置', style: TextStyle(color: cs.error)),
+                  subtitle: const Text('所有设置修改均自动实时同步至系统输入法'),
+                  onTap: () => _confirmReset(context),
+                ),
+              ],
+            ),
+          ),
+        ],
       ),
     );
   }
 }
 
-class _Settings extends StatelessWidget {
-  final KeyboardController c;
-  const _Settings(this.c);
+class _ImeStatusBanner extends StatelessWidget {
+  final bool enabled;
+  final bool selected;
+  final bool ready;
+  final VoidCallback onOpenSettings;
+  final VoidCallback onShowPicker;
+  final VoidCallback onOpenPlayground;
+
+  const _ImeStatusBanner({
+    required this.enabled,
+    required this.selected,
+    required this.ready,
+    required this.onOpenSettings,
+    required this.onShowPicker,
+    required this.onOpenPlayground,
+  });
 
   @override
   Widget build(BuildContext context) {
-    final p = c.palette;
-    final prefs = c.preferences;
-    final s = c.settings;
-    final g = c.activeGeometry;
-
-    Widget title(String label) => Padding(
-          padding: const EdgeInsets.only(top: 10, bottom: 7),
-          child: Text(label, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
-        );
-    Widget toggle(String label, bool value, ValueChanged<bool> change) => SwitchListTile.adaptive(
-          contentPadding: EdgeInsets.zero,
-          dense: true,
-          title: Text(label),
-          value: value,
-          onChanged: change,
-        );
-    Widget status(String name, String value) => Padding(
-          padding: const EdgeInsets.symmetric(vertical: 6),
-          child: Row(children: [
-            Text(name),
-            const Spacer(),
-            Flexible(
-              child: Text(
-                value,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(color: p.hintText),
-              ),
-            ),
-          ]),
-        );
-
-    return Material(
-      color: p.keyBg,
-      borderRadius: BorderRadius.circular(20),
-      child: Padding(
-        padding: const EdgeInsets.all(20),
-        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Row(
+    final cs = Theme.of(context).colorScheme;
+    if (ready) {
+      return Card(
+        color: cs.primaryContainer,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+          child: Row(
             children: [
-              const Text('设置', style: TextStyle(fontSize: 21, fontWeight: FontWeight.bold)),
-              const Spacer(),
-              Text(
-                '实时热同步',
-                style: TextStyle(fontSize: 12, color: p.accent, fontWeight: FontWeight.w600),
+              Icon(Icons.check_circle_rounded, color: cs.onPrimaryContainer),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '纸箱输入法已就绪',
+                      style: TextStyle(
+                        fontWeight: FontWeight.w700,
+                        color: cs.onPrimaryContainer,
+                      ),
+                    ),
+                    Text(
+                      '所有修改实时热同步到系统键盘',
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        color: cs.onPrimaryContainer.withValues(alpha: 0.85),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              FilledButton.tonal(
+                onPressed: onOpenPlayground,
+                child: const Text('测试打字'),
               ),
             ],
           ),
-          title('外观与主题'),
-          Wrap(spacing: 6, runSpacing: 6, children: [
-            for (final (style, name) in const [
-              (ThemeStyle.craft, '纸箱质感'),
-              (ThemeStyle.classicCrisp, '经典利落'),
-              (ThemeStyle.dynamic, '动态取色'),
-            ])
-              ChoiceChip(
-                showCheckmark: false,
-                label: Text(name),
-                selected: c.style == style,
-                selectedColor: p.accent,
-                labelStyle: TextStyle(fontSize: 13, color: c.style == style ? p.accentText : p.keyText),
-                onSelected: (_) => c.setThemeStyle(style),
+        ),
+      );
+    }
+
+    return Card(
+      color: cs.secondaryContainer,
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              '启用纸箱输入法',
+              style: TextStyle(
+                fontSize: 16,
+                fontWeight: FontWeight.w700,
+                color: cs.onSecondaryContainer,
               ),
-          ]),
-          const SizedBox(height: 8),
-          Wrap(spacing: 6, runSpacing: 6, children: [
-            for (final mode in BoximeThemeMode.values)
-              ChoiceChip(
-                showCheckmark: false,
-                label: Text(mode.label),
-                selected: s.darkMode == mode,
-                selectedColor: p.accent,
-                labelStyle:
-                    TextStyle(fontSize: 12.5, color: s.darkMode == mode ? p.accentText : p.keyText),
-                onSelected: (_) => c.setThemeMode(mode),
-              ),
-          ]),
-          const Divider(),
-          title('键盘形态与尺寸'),
-          toggle(
-            '横屏自动切换悬浮键盘',
-            s.geometry.landscape.floatingAutoLandscape,
-            c.setLandscapeAutoFloating,
-          ),
-          status(
-            c.isLandscape ? '横屏当前尺寸' : '竖屏当前尺寸',
-            c.isFloating
-                ? '悬浮 · 高 ${g.floatingHeightDp.round()}dp'
-                : '高 ${g.heightDp.round()}dp · 宽 ${(g.widthFraction * 100).round()}% · 底 ${g.bottomOffsetDp.round()}dp',
-          ),
-          Wrap(spacing: 8, runSpacing: 6, children: [
-            OutlinedButton.icon(
-              onPressed: c.enterResizeMode,
-              icon: const Icon(Icons.aspect_ratio_rounded, size: 16),
-              label: const Text('调整键盘大小'),
             ),
-            OutlinedButton.icon(
-              onPressed: c.toggleFloating,
-              icon: Icon(
-                c.isFloating ? Icons.dock_rounded : Icons.picture_in_picture_alt_rounded,
-                size: 16,
-              ),
-              label: Text(c.isFloating ? '恢复停靠' : '切换悬浮'),
+            const SizedBox(height: 4),
+            Text(
+              !enabled ? '第 1 步：在系统设置中勾选纸箱输入法' : '第 2 步：将纸箱输入法切换为当前默认输入法',
+              style: TextStyle(fontSize: 13, color: cs.onSecondaryContainer),
             ),
-            TextButton(
-              onPressed: c.resetActiveGeometry,
-              child: const Text('恢复默认'),
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                Expanded(
+                  child: FilledButton.icon(
+                    onPressed: onOpenSettings,
+                    icon: const Icon(Icons.settings_outlined, size: 18),
+                    label: Text(enabled ? '已启用' : '去启用'),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: onShowPicker,
+                    icon: const Icon(Icons.keyboard_alt_outlined, size: 18),
+                    label: const Text('切换默认'),
+                  ),
+                ),
+              ],
             ),
-          ]),
-          const Divider(),
-          title('空闲工具栏'),
-          toggle(
-            '显示右侧收起键盘按钮',
-            s.toolbar.showDismissButton,
-            (v) => c.settingsStore.update(
-              (cur) => cur.copyWith(toolbar: cur.toolbar.copyWith(showDismissButton: v)),
-            ),
-          ),
-          Wrap(spacing: 8, children: [
-            OutlinedButton.icon(
-              onPressed: c.openToolbarCustomize,
-              icon: const Icon(Icons.reorder_rounded, size: 16),
-              label: Text('自定义工具栏 (${s.toolbar.pinnedTools.length})'),
-            ),
-            TextButton(
-              onPressed: c.resetToolbar,
-              child: const Text('恢复默认'),
-            ),
-          ]),
-          const Divider(),
-          title('底行按键'),
-          toggle('互换 中/英 与 123', prefs.schemaSwitchOnRight,
-              (v) => c.customize(prefs.copyWith(right: v))),
-          toggle('显示句号键', prefs.showDot, (v) => c.customize(prefs.copyWith(dot: v))),
-          toggle('显示逗号键', prefs.showComma, (v) => c.customize(prefs.copyWith(comma: v))),
-          const Divider(),
-          title('输入引擎'),
-          status('中文主槽', c.chineseSlot == KeyboardKind.t9 ? '九键拼音' : '26键全拼'),
-          status('当前语言', c.english ? '英文（固定槽）' : '中文'),
-          status(
-            'AI / NPU',
-            c.isPreview
-                ? '预览模式'
-                : (c.snapshot.backendTag == 'idle' || c.snapshot.backendTag == 'decoder'
-                    ? '未加载模型（本地解码）'
-                    : c.snapshot.backendTag),
-          ),
-        ]),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _GroupHeader extends StatelessWidget {
+  final String title;
+  const _GroupHeader(this.title);
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(4, 0, 4, 8),
+      child: Text(
+        title,
+        style: TextStyle(
+          fontSize: 13,
+          fontWeight: FontWeight.w700,
+          color: Theme.of(context).colorScheme.primary,
+        ),
       ),
     );
   }

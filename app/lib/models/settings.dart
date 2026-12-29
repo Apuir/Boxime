@@ -46,7 +46,7 @@ enum KeyboardHorizontalAlign {
 
 enum BoximeToolId {
   layoutSwitch('layout_switch', '切换布局', '布局', true),
-  clipboard('clipboard', '剪贴板', '剪贴板', false),
+  clipboard('clipboard', '剪贴板', '剪贴板', true),
   resize('resize', '调整大小', '调大小', true),
   floating('floating', '悬浮键盘', '悬浮', true),
   oneHanded('one_handed', '单手模式', '单手', true),
@@ -518,6 +518,125 @@ class HostDisplayMetrics {
 }
 
 @immutable
+class NavBarSettings {
+  final NavBarAction leftAction;
+  final NavBarAction rightAction;
+
+  const NavBarSettings({
+    this.leftAction = NavBarAction.switchIme,
+    this.rightAction = NavBarAction.clipboard,
+  });
+
+  factory NavBarSettings.fromJson(Json? j) {
+    if (j == null) return const NavBarSettings();
+    return NavBarSettings(
+      leftAction: NavBarAction.fromWire(j['left_action'], fallback: NavBarAction.switchIme),
+      rightAction: NavBarAction.fromWire(j['right_action'], fallback: NavBarAction.clipboard),
+    );
+  }
+
+  Json toJson() => {
+        'left_action': leftAction.wire,
+        'right_action': rightAction.wire,
+      };
+
+  NavBarSettings copyWith({
+    NavBarAction? leftAction,
+    NavBarAction? rightAction,
+  }) {
+    return NavBarSettings(
+      leftAction: leftAction ?? this.leftAction,
+      rightAction: rightAction ?? this.rightAction,
+    );
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is NavBarSettings &&
+          leftAction == other.leftAction &&
+          rightAction == other.rightAction;
+
+  @override
+  int get hashCode => Object.hash(leftAction, rightAction);
+}
+
+enum NavBarAction {
+  switchIme('switch_ime', '切换输入法'),
+  clipboard('clipboard', '剪贴板'),
+  symbol('symbol', '符号面板'),
+  number('number', '数字键盘'),
+  toolDrawer('tool_drawer', '更多工具'),
+  resize('resize', '调整大小'),
+  dismiss('dismiss', '收起键盘'),
+  none('none', '留空');
+
+  const NavBarAction(this.wire, this.label);
+  final String wire;
+  final String label;
+
+  static NavBarAction fromWire(Object? raw, {required NavBarAction fallback}) {
+    if (raw is String) {
+      for (final action in values) {
+        if (action.wire == raw) return action;
+      }
+    }
+    return fallback;
+  }
+}
+
+@immutable
+class ClipboardSettings {
+  final bool enabled;
+  final int maxItems;
+  final int retentionDays;
+
+  const ClipboardSettings({
+    this.enabled = true,
+    this.maxItems = 50,
+    this.retentionDays = 7,
+  });
+
+  factory ClipboardSettings.fromJson(Json? j) {
+    if (j == null) return const ClipboardSettings();
+    return ClipboardSettings(
+      enabled: j['enabled'] as bool? ?? true,
+      maxItems: ((j['max_items'] as num?)?.toInt() ?? 50).clamp(10, 200),
+      retentionDays: ((j['retention_days'] as num?)?.toInt() ?? 7).clamp(1, 90),
+    );
+  }
+
+  Json toJson() => {
+        'enabled': enabled,
+        'max_items': maxItems,
+        'retention_days': retentionDays,
+      };
+
+  ClipboardSettings copyWith({
+    bool? enabled,
+    int? maxItems,
+    int? retentionDays,
+  }) {
+    return ClipboardSettings(
+      enabled: enabled ?? this.enabled,
+      maxItems: (maxItems ?? this.maxItems).clamp(10, 200),
+      retentionDays: (retentionDays ?? this.retentionDays).clamp(1, 90),
+    );
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ClipboardSettings &&
+          enabled == other.enabled &&
+          maxItems == other.maxItems &&
+          retentionDays == other.retentionDays;
+
+  @override
+  int get hashCode => Object.hash(enabled, maxItems, retentionDays);
+}
+
+@immutable
 class BoximeSettings {
   static const int currentSchemaVersion = 1;
 
@@ -527,6 +646,8 @@ class BoximeSettings {
   final KeyboardKind chineseSlot;
   final LayoutPreferences layoutPreferences;
   final ToolbarSettings toolbar;
+  final NavBarSettings navBar;
+  final ClipboardSettings clipboard;
   final KeyboardGeometrySettings geometry;
 
   const BoximeSettings({
@@ -536,6 +657,8 @@ class BoximeSettings {
     this.chineseSlot = KeyboardKind.t9,
     this.layoutPreferences = const LayoutPreferences(),
     this.toolbar = const ToolbarSettings(),
+    this.navBar = const NavBarSettings(),
+    this.clipboard = const ClipboardSettings(),
     this.geometry = const KeyboardGeometrySettings(),
   });
 
@@ -572,6 +695,8 @@ class BoximeSettings {
       layoutPreferences:
           layoutJson == null ? const LayoutPreferences() : LayoutPreferences.fromJson(layoutJson),
       toolbar: ToolbarSettings.fromJson(j['toolbar'] as Json?),
+      navBar: NavBarSettings.fromJson(j['nav_bar'] as Json?),
+      clipboard: ClipboardSettings.fromJson(j['clipboard'] as Json?),
       geometry: KeyboardGeometrySettings.fromJson(j['geometry'] as Json?),
     );
   }
@@ -587,6 +712,8 @@ class BoximeSettings {
           'layout_preferences': layoutPreferences.toJson(),
         },
         'toolbar': toolbar.toJson(),
+        'nav_bar': navBar.toJson(),
+        'clipboard': clipboard.toJson(),
         'geometry': geometry.toJson(),
       };
 
@@ -596,6 +723,8 @@ class BoximeSettings {
     KeyboardKind? chineseSlot,
     LayoutPreferences? layoutPreferences,
     ToolbarSettings? toolbar,
+    NavBarSettings? navBar,
+    ClipboardSettings? clipboard,
     KeyboardGeometrySettings? geometry,
   }) {
     final safeSlot = chineseSlot == KeyboardKind.qwerty
@@ -610,6 +739,8 @@ class BoximeSettings {
       chineseSlot: safeSlot,
       layoutPreferences: layoutPreferences ?? this.layoutPreferences,
       toolbar: toolbar ?? this.toolbar,
+      navBar: navBar ?? this.navBar,
+      clipboard: clipboard ?? this.clipboard,
       geometry: geometry ?? this.geometry,
     );
   }
@@ -624,6 +755,8 @@ class BoximeSettings {
           chineseSlot == other.chineseSlot &&
           _layoutPrefsEqual(layoutPreferences, other.layoutPreferences) &&
           toolbar == other.toolbar &&
+          navBar == other.navBar &&
+          clipboard == other.clipboard &&
           geometry == other.geometry;
 
   @override
@@ -636,6 +769,8 @@ class BoximeSettings {
         layoutPreferences.showDot,
         layoutPreferences.showComma,
         toolbar,
+        navBar,
+        clipboard,
         geometry,
       );
 

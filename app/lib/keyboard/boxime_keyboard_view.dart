@@ -7,6 +7,7 @@ import '../models/layout.dart';
 import '../models/settings.dart';
 import 'bubble_painter.dart';
 import 'candidate_bar.dart';
+import 'clipboard_panel.dart';
 import 'keyboard_controller.dart';
 import 'nav_shortcut_bar.dart';
 import 'resize_overlay.dart';
@@ -312,7 +313,8 @@ class _KeyboardState extends State<BoximeKeyboardView> {
 
       final showToolDrawer = c.overlay == KeyboardOverlay.toolDrawer;
       final showToolbarCustomize = c.overlay == KeyboardOverlay.toolbarCustomize;
-      final showKeyGrid = !c.expanded && !showToolDrawer && !showToolbarCustomize;
+      final showClipboard = c.overlay == KeyboardOverlay.clipboardPanel;
+      final showKeyGrid = !c.expanded && !showToolDrawer && !showToolbarCustomize && !showClipboard;
 
       return SizedBox(
         height: totalHeight,
@@ -387,6 +389,14 @@ class _KeyboardState extends State<BoximeKeyboardView> {
                 height: bodyHeight,
                 child: ToolbarCustomizeView(c),
               ),
+            if (showClipboard)
+              Positioned(
+                left: 0,
+                right: 0,
+                top: keysTop,
+                height: bodyHeight,
+                child: ClipboardPanelView(c),
+              ),
             if (showKeyGrid) ..._rows(box.maxWidth, keysTop, rowHeight),
             Positioned(
               left: 0,
@@ -402,22 +412,8 @@ class _KeyboardState extends State<BoximeKeyboardView> {
                   : NavShortcutBar(
                       palette: p,
                       onMove: c.moveCursor,
-                      left: IconButton(
-                        tooltip: '切换输入法',
-                        onPressed: c.editor.requestSwitchIme,
-                        icon: const Icon(Icons.language_rounded),
-                      ),
-                      right: IconButton(
-                        tooltip: c.kind == KeyboardKind.symbol ? '返回键盘' : '符号面板',
-                        onPressed: () => c.kind == KeyboardKind.symbol
-                            ? c.popLayout()
-                            : c.switchLayout(KeyboardKind.symbol),
-                        icon: Icon(
-                          c.kind == KeyboardKind.symbol
-                              ? Icons.keyboard_outlined
-                              : Icons.emoji_symbols_rounded,
-                        ),
-                      ),
+                      left: _buildNavBarButton(c.settings.navBar.leftAction, isLeft: true),
+                      right: _buildNavBarButton(c.settings.navBar.rightAction, isLeft: false),
                     ),
             ),
             Positioned.fill(
@@ -432,6 +428,39 @@ class _KeyboardState extends State<BoximeKeyboardView> {
         ),
       );
     });
+  }
+
+  Widget _buildNavBarButton(NavBarAction action, {required bool isLeft}) {
+    if (action == NavBarAction.none) return const SizedBox.shrink();
+    final key = Key(isLeft ? 'nav_left_action_btn' : 'nav_right_action_btn');
+    final (icon, tooltip, active) = switch (action) {
+      NavBarAction.switchIme => (Icons.language_rounded, '切换输入法', false),
+      NavBarAction.clipboard => (
+          Icons.content_paste_rounded,
+          '剪贴板',
+          c.overlay == KeyboardOverlay.clipboardPanel,
+        ),
+      NavBarAction.symbol => (
+          c.kind == KeyboardKind.symbol ? Icons.keyboard_outlined : Icons.emoji_symbols_rounded,
+          c.kind == KeyboardKind.symbol ? '返回键盘' : '符号面板',
+          c.kind == KeyboardKind.symbol,
+        ),
+      NavBarAction.number => (Icons.pin_outlined, '数字键盘', c.kind == KeyboardKind.number),
+      NavBarAction.toolDrawer => (
+          Icons.grid_view_rounded,
+          '更多工具',
+          c.overlay == KeyboardOverlay.toolDrawer,
+        ),
+      NavBarAction.resize => (Icons.aspect_ratio_rounded, '调整大小', false),
+      NavBarAction.dismiss => (Icons.keyboard_hide_outlined, '收起键盘', false),
+      NavBarAction.none => (Icons.circle_outlined, '', false),
+    };
+    return IconButton(
+      key: key,
+      tooltip: tooltip,
+      onPressed: () => c.executeNavBarAction(action),
+      icon: Icon(icon, color: active ? p.accent : p.hintText),
+    );
   }
 
   Iterable<Widget> _rows(double width, double keysTop, double height) sync* {

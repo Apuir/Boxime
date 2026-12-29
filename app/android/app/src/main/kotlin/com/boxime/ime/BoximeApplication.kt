@@ -15,17 +15,23 @@ class BoximeApplication : Application() {
     }
 
     private var imeSettingsBinding: AutoCloseable? = null
+    private var imeClipboardBinding: AutoCloseable? = null
 
     override fun onCreate() {
         super.onCreate()
         BoximeSettingsStore.init(filesDir)
+        BoximeClipboardStore.init(this)
         ensureAssetExtracted("wanxiang.bxlex")
         ensureAssetExtracted("boxime.bxlm")
 
         val engine = FlutterEngine(this)
-        // Bind settings channel before running imeMain so updates from MainActivity
-        // hot-sync even before the IME service creates its input view.
+        // Bind settings and clipboard channels before running imeMain so updates from
+        // MainActivity hot-sync even before the IME service creates its input view.
         imeSettingsBinding = BoximeSettingsStore.attachChannel(
+            engine.dartExecutor.binaryMessenger,
+            origin = "ime"
+        )
+        imeClipboardBinding = BoximeClipboardStore.attachChannel(
             engine.dartExecutor.binaryMessenger,
             origin = "ime"
         )

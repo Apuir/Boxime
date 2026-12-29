@@ -1,0 +1,409 @@
+package com.boxime.ime
+
+import android.content.ClipData
+import android.content.ClipDescription
+import android.content.ClipboardManager
+import android.content.Context
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
+import io.flutter.plugin.common.BinaryMessenger
+import io.flutter.plugin.common.MethodCall
+import io.flutter.plugin.common.MethodChannel
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.util.UUID
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.Executors
+
+data class ClipboardRecord(
+    val id: String,
+    val text: String,
+    val createdAtMs: Long,
+    val pinned: Boolean = false,
+) {
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("id", id)
+        put("text", text)
+        put("created_at_ms", createdAtMs)
+        put("pinned", pinned)
+    }
+
+    fun toMap(): Map<String, Any> = mapOf(
+        "id" to id,
+        "text" to text,
+        "created_at_ms" to createdAtMs,
+        "pinned" to pinned,
+    )
+
+    companion object {
+        fun fromJson(obj: JSONObject): ClipboardRecord? {
+            val id = obj.optString("id", "").takeIf { it.isNotEmpty() } ?: return null
+            val text = obj.optString("text", "")
+            if (text.isBlank()) return null
+            val ts = obj.optLong("created_at_ms", System.currentTimeMillis())
+            val pinned = obj.optBoolean("pinned", false)
+            return ClipboardRecord(id = id, text = text, createdAtMs = ts, pinned = pinned)
+        }
+    }
+}
+
+/**
+ * Process-wide clipboard monitor and persisted history store shared across
+ * MainActivity and BoximeInputMethodService isolates.
+ *
+ * Strictly ignores password / sensitive clipboard entries and performs all disk
+ * writes off the main thread.
+ */
+object BoximeClipboardStore {
+    const val CHANNEL_NAME = "com.boxime.ime/clipboard"
+    private const val TAG = "BoximeClipboard"
+    private const val FILE_NAME = "boxime_clipboard.json"
+    private const val MAX_ITEM_CHARS = 8192
+
+    interface Listener {
+        val origin: String
+        fun onClipboardChanged(items: List<Map<String, Any>>)
+    }
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val ioExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "boxime-clipboard-io").apply { isDaemon = true }
+    }
+    private val listeners = CopyOnWriteArrayList<Listener>()
+    private val items = ArrayList<ClipboardRecord>()
+
+    @Volatile
+    private var initialized = false
+
+    @Volatile
+    private var storeFile: File? = null
+
+    @Volatile
+    private var clipboardManager: ClipboardManager? = null
+
+    @Volatile
+    private var enabled = true
+
+    @Volatile
+    private var maxItems = 50
+
+    @Volatile
+    private var retentionDays = 7
+
+    private val systemClipListener = ClipboardManager.OnPrimaryClipChangedListener {
+        captureCurrentPrimaryClip()
+    }
+
+    private val settingsSyncListener = object : BoximeSettingsStore.Listener {
+        override val origin: String = "clipboard_native"
+        override fun onSettingsChanged(json: String?, revision: Long) {
+            applyClipboardSettings(json)
+        }
+    }
+
+    @Synchronized
+    fun init(context: Context) {
+        if (initialized) return
+        val appCtx = context.applicationContext
+        storeFile = File(appCtx.filesDir, FILE_NAME)
+        applyClipboardSettings(BoximeSettingsStore.currentJson())
+        BoximeSettingsStore.addListener(settingsSyncListener)
+        loadFromDisk()
+        pruneLocked()
+
+        val cm = appCtx.getSystemService(ClipboardManager::class.java)
+        clipboardManager = cm
+        try {
+            cm?.addPrimaryClipChangedListener(systemClipListener)
+        } catch (e: Exception) {
+            Log.w(TAG, "Unable to register system clipboard listener", e)
+        }
+        initialized = true
+    }
+
+    private fun applyClipboardSettings(json: String?) {
+        var nextEnabled = true
+        var nextMax = 50
+        var nextDays = 7
+        if (!json.isNullOrBlank()) {
+            try {
+                val clipObj = JSONObject(json).optJSONObject("clipboard")
+                if (clipObj != null) {
+                    nextEnabled = clipObj.optBoolean("enabled", true)
+                    nextMax = clipObj.optInt("max_items", 50).coerceIn(10, 200)
+                    nextDays = clipObj.optInt("retention_days", 7).coerceIn(1, 90)
+                }
+            } catch (_: Exception) {
+                // Keep defaults on malformed payload.
+            }
+        }
+        enabled = nextEnabled
+        maxItems = nextMax
+        retentionDays = nextDays
+        synchronized(this) {
+            if (pruneLocked()) {
+                persistAsync(items.toList())
+                broadcast(snapshotMapsLocked(), senderOrigin = "settings")
+            }
+        }
+    }
+
+    private fun captureCurrentPrimaryClip() {
+        if (!enabled) return
+        val cm = clipboardManager ?: return
+        val clip = try {
+            cm.primaryClip
+        } catch (_: SecurityException) {
+            return
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to read primary clip", e)
+            return
+        } ?: return
+
+        if (isSensitiveClip(clip.description)) {
+            return
+        }
+        if (clip.itemCount <= 0) return
+        val rawText = clip.getItemAt(0)?.text?.toString() ?: return
+        addEntry(rawText, origin = "system")
+    }
+
+    private fun isSensitiveClip(desc: ClipDescription?): Boolean {
+        val extras = desc?.extras ?: return false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            extras.getBoolean(ClipDescription.EXTRA_IS_SENSITIVE, false)
+        ) {
+            return true
+        }
+        if (extras.getBoolean("android.content.extra.IS_SENSITIVE", false)) {
+            return true
+        }
+        if (extras.getBoolean("com.lge.clipboard.IS_SENSITIVE", false)) {
+            return true
+        }
+        return false
+    }
+
+    @Synchronized
+    fun addEntry(rawText: String, origin: String) {
+        if (!enabled && origin == "system") return
+        val text = if (rawText.length > MAX_ITEM_CHARS) rawText.substring(0, MAX_ITEM_CHARS) else rawText
+        if (text.isBlank()) return
+
+        val now = System.currentTimeMillis()
+        val existingIdx = items.indexOfFirst { it.text == text }
+        val pinned = if (existingIdx >= 0) items[existingIdx].pinned else false
+        val id = if (existingIdx >= 0) items[existingIdx].id else UUID.randomUUID().toString()
+        if (existingIdx >= 0) {
+            items.removeAt(existingIdx)
+        }
+        items.add(0, ClipboardRecord(id = id, text = text, createdAtMs = now, pinned = pinned))
+        sortAndPruneLocked()
+        val snapshot = items.toList()
+        val maps = snapshotMapsLocked()
+        persistAsync(snapshot)
+        broadcast(maps, senderOrigin = origin)
+    }
+
+    @Synchronized
+    fun togglePin(id: String, origin: String): List<Map<String, Any>> {
+        val idx = items.indexOfFirst { it.id == id }
+        if (idx >= 0) {
+            val cur = items[idx]
+            items[idx] = cur.copy(pinned = !cur.pinned)
+            sortAndPruneLocked()
+            val snapshot = items.toList()
+            val maps = snapshotMapsLocked()
+            persistAsync(snapshot)
+            broadcast(maps, senderOrigin = origin)
+            return maps
+        }
+        return snapshotMapsLocked()
+    }
+
+    @Synchronized
+    fun delete(id: String, origin: String): List<Map<String, Any>> {
+        val removed = items.removeAll { it.id == id }
+        val maps = snapshotMapsLocked()
+        if (removed) {
+            persistAsync(items.toList())
+            broadcast(maps, senderOrigin = origin)
+        }
+        return maps
+    }
+
+    @Synchronized
+    fun clear(includePinned: Boolean, origin: String): List<Map<String, Any>> {
+        val removed = if (includePinned) {
+            val had = items.isNotEmpty()
+            items.clear()
+            had
+        } else {
+            items.removeAll { !it.pinned }
+        }
+        val maps = snapshotMapsLocked()
+        if (removed) {
+            persistAsync(items.toList())
+            broadcast(maps, senderOrigin = origin)
+        }
+        return maps
+    }
+
+    @Synchronized
+    fun copyToSystem(text: String) {
+        try {
+            clipboardManager?.setPrimaryClip(ClipData.newPlainText("Boxime", text))
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to write clip to system", e)
+        }
+    }
+
+    @Synchronized
+    fun currentItems(): List<Map<String, Any>> {
+        if (pruneLocked()) {
+            persistAsync(items.toList())
+        }
+        return snapshotMapsLocked()
+    }
+
+    fun attachChannel(messenger: BinaryMessenger, origin: String): AutoCloseable {
+        val channel = MethodChannel(messenger, CHANNEL_NAME)
+        val listener = object : Listener {
+            override val origin: String = origin
+            override fun onClipboardChanged(items: List<Map<String, Any>>) {
+                channel.invokeMethod("onClipboardChanged", items)
+            }
+        }
+        listeners.addIfAbsent(listener)
+        channel.setMethodCallHandler { call: MethodCall, result: MethodChannel.Result ->
+            when (call.method) {
+                "listItems" -> {
+                    // Opportunistically capture latest primary clip when IME/app opens clipboard.
+                    captureCurrentPrimaryClip()
+                    result.success(currentItems())
+                }
+                "togglePin" -> {
+                    val id = call.argument<String>("id")
+                    if (id == null) {
+                        result.error("INVALID_ARGS", "Missing id", null)
+                    } else {
+                        result.success(togglePin(id, origin))
+                    }
+                }
+                "deleteItem" -> {
+                    val id = call.argument<String>("id")
+                    if (id == null) {
+                        result.error("INVALID_ARGS", "Missing id", null)
+                    } else {
+                        result.success(delete(id, origin))
+                    }
+                }
+                "clearItems" -> {
+                    val includePinned = call.argument<Boolean>("includePinned") ?: false
+                    result.success(clear(includePinned, origin))
+                }
+                "copyText" -> {
+                    val text = call.argument<String>("text")
+                    if (text != null) copyToSystem(text)
+                    result.success(null)
+                }
+                else -> result.notImplemented()
+            }
+        }
+        return AutoCloseable {
+            listeners.remove(listener)
+            channel.setMethodCallHandler(null)
+        }
+    }
+
+    private fun sortAndPruneLocked() {
+        items.sortWith(
+            compareByDescending<ClipboardRecord> { it.pinned }
+                .thenByDescending { it.createdAtMs }
+        )
+        pruneLocked()
+    }
+
+    private fun pruneLocked(): Boolean {
+        val before = items.size
+        val cutoff = System.currentTimeMillis() - retentionDays * 86_400_000L
+        items.removeAll { !it.pinned && it.createdAtMs < cutoff }
+        var unpinnedSeen = 0
+        val iter = items.iterator()
+        while (iter.hasNext()) {
+            val item = iter.next()
+            if (!item.pinned) {
+                unpinnedSeen += 1
+                if (unpinnedSeen > maxItems) {
+                    iter.remove()
+                }
+            }
+        }
+        return items.size != before
+    }
+
+    private fun snapshotMapsLocked(): List<Map<String, Any>> = items.map { it.toMap() }
+
+    private fun broadcast(maps: List<Map<String, Any>>, senderOrigin: String) {
+        val snapshot = listeners.toList()
+        val task = Runnable {
+            for (listener in snapshot) {
+                if (listener.origin == senderOrigin) continue
+                try {
+                    listener.onClipboardChanged(maps)
+                } catch (e: Exception) {
+                    Log.w(TAG, "Failed to push clipboard update to ${listener.origin}", e)
+                }
+            }
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            task.run()
+        } else {
+            mainHandler.post(task)
+        }
+    }
+
+    private fun loadFromDisk() {
+        val file = storeFile ?: return
+        if (!file.isFile) return
+        try {
+            val root = JSONArray(file.readText(Charsets.UTF_8))
+            items.clear()
+            for (i in 0 until root.length()) {
+                val obj = root.optJSONObject(i) ?: continue
+                val record = ClipboardRecord.fromJson(obj) ?: continue
+                items.add(record)
+            }
+            sortAndPruneLocked()
+        } catch (e: Exception) {
+            Log.w(TAG, "Ignoring unreadable clipboard store", e)
+            items.clear()
+        }
+    }
+
+    private fun persistAsync(snapshot: List<ClipboardRecord>) {
+        val target = storeFile ?: return
+        ioExecutor.execute {
+            val tmp = File(target.parentFile, "$FILE_NAME.tmp")
+            try {
+                val arr = JSONArray()
+                for (entry in snapshot) arr.put(entry.toJson())
+                target.parentFile?.mkdirs()
+                tmp.writeText(arr.toString(), Charsets.UTF_8)
+                if (target.exists() && !target.delete()) {
+                    Log.w(TAG, "Could not remove old clipboard file")
+                }
+                if (!tmp.renameTo(target)) {
+                    target.writeText(arr.toString(), Charsets.UTF_8)
+                    tmp.delete()
+                }
+            } catch (e: Exception) {
+                tmp.delete()
+                Log.e(TAG, "Failed to persist clipboard history", e)
+            }
+        }
+    }
+}

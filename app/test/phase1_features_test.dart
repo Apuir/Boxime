@@ -1,17 +1,21 @@
 import 'dart:convert';
 
+import 'package:boxime_app/app_shell/simulator.dart';
 import 'package:boxime_app/ffi/boxime_ffi.dart';
 import 'package:boxime_app/ime/ime_host_channel.dart';
 import 'package:boxime_app/keyboard/boxime_keyboard_view.dart';
 import 'package:boxime_app/keyboard/keyboard_controller.dart';
 import 'package:boxime_app/models/layout.dart';
 import 'package:boxime_app/models/settings.dart';
+import 'package:boxime_app/settings/clipboard_store.dart';
 import 'package:boxime_app/settings/settings_store.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 class _RecordingEditorHost implements EditorHost {
   final List<String> commits = [];
+  int cursorDelta = 0;
+  int switchImeCalls = 0;
   int dismissCalls = 0;
   int openSettingsCalls = 0;
   int windowSyncCalls = 0;
@@ -34,13 +38,13 @@ class _RecordingEditorHost implements EditorHost {
   void performEditorAction() {}
 
   @override
-  void moveCursor(int steps) {}
+  void moveCursor(int steps) => cursorDelta += steps;
 
   @override
   void performHaptic() {}
 
   @override
-  void requestSwitchIme() {}
+  void requestSwitchIme() => switchImeCalls += 1;
 
   @override
   void dismissKeyboard() => dismissCalls += 1;
@@ -503,6 +507,161 @@ void main() {
     c.setOverlay(KeyboardOverlay.resizeMode);
     await tester.pumpWidget(_wrapKeyboard(c, width: 640, height: 320));
     await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'nav bar has blank center cursor track, defaults to switch-IME + clipboard, supports custom sides, and pastes/pins clipboard entries',
+      (tester) async {
+    final clipHub = SharedMemoryClipboardHub();
+    clipHub.addSample('第一条剪贴内容');
+    clipHub.addSample('常用地址文本');
+    final imeClipStore = BoximeClipboardStore(transport: clipHub.connect('ime'));
+    final appClipStore = BoximeClipboardStore(transport: clipHub.connect('app'));
+    await imeClipStore.initialize();
+    await appClipStore.initialize();
+
+    final host = _RecordingEditorHost();
+    final c = KeyboardController(
+      MockBoximeBridge(),
+      host,
+      clipboardStore: imeClipStore,
+    );
+    addTearDown(() {
+      c.dispose();
+      imeClipStore.dispose();
+      appClipStore.dispose();
+    });
+
+    await tester.pumpWidget(_wrapKeyboard(c, width: 412, height: 352));
+    await tester.pumpAndSettle();
+
+    // Center cursor track must be completely blank (no fake white gesture bar Container).
+    final trackFinder = find.byKey(const Key('nav_cursor_track'));
+    expect(trackFinder, findsOneWidget);
+    expect(
+      find.descendant(of: trackFinder, matching: find.byType(Container)),
+      findsNothing,
+    );
+
+    // Horizontal drag on blank center track scrubs cursor cleanly.
+    await tester.drag(trackFinder, const Offset(60, 0));
+    await tester.pump();
+    expect(host.cursorDelta, greaterThan(0));
+
+    // Left button defaults to switching system IMEs.
+    await tester.tap(find.byKey(const Key('nav_left_action_btn')));
+    await tester.pump();
+    expect(host.switchImeCalls, 1);
+
+    // Right button defaults to opening live clipboard panel.
+    await tester.tap(find.byKey(const Key('nav_right_action_btn')));
+    await tester.pumpAndSettle();
+    expect(c.overlay, KeyboardOverlay.clipboardPanel);
+    expect(find.text('常用地址文本'), findsOneWidget);
+
+    // Pin top entry -> syncs to app clipboard store; clear unpinned keeps pinned entry.
+    await tester.tap(find.byTooltip('置顶收藏').first);
+    await tester.pumpAndSettle();
+    expect(appClipStore.items.first.pinned, isTrue);
+
+    await tester.tap(find.text('清空'));
+    await tester.pumpAndSettle();
+    expect(c.clipboardItems.length, 1);
+    expect(c.clipboardItems.first.text, '常用地址文本');
+
+    // Tap entry -> commits text immediately and returns to keyboard.
+    await tester.tap(find.text('常用地址文本'));
+    await tester.pumpAndSettle();
+    expect(host.commits, ['常用地址文本']);
+    expect(c.overlay, KeyboardOverlay.none);
+
+    // Customizing nav bar sides updates actions immediately.
+    c.settingsStore.update(
+      (s) => s.copyWith(
+        navBar: const NavBarSettings(
+          leftAction: NavBarAction.symbol,
+          rightAction: NavBarAction.dismiss,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('nav_left_action_btn')));
+    await tester.pumpAndSettle();
+    expect(c.kind, KeyboardKind.symbol);
+
+    await tester.tap(find.byKey(const Key('nav_right_action_btn')));
+    await tester.pump();
+    expect(host.dismissCalls, 1);
+  });
+
+  testWidgets('BoximeApp opens directly to Material 3 settings home and subpages hot-sync to IME',
+      (tester) async {
+    final settingsHub = SharedMemorySettingsHub();
+    final clipHub = SharedMemoryClipboardHub();
+    clipHub.addSample('同步剪贴板样例');
+
+    final appStore = BoximeSettingsStore(transport: settingsHub.connect('app'));
+    final imeStore = BoximeSettingsStore(transport: settingsHub.connect('ime'));
+    final appClip = BoximeClipboardStore(transport: clipHub.connect('app'));
+    await appStore.initialize();
+    await imeStore.initialize();
+    await appClip.initialize();
+
+    final imeHost = _RecordingEditorHost();
+    final imeController = KeyboardController(
+      MockBoximeBridge(),
+      imeHost,
+      settingsStore: imeStore,
+    );
+    addTearDown(() {
+      imeController.dispose();
+      appStore.dispose();
+      imeStore.dispose();
+      appClip.dispose();
+    });
+
+    await tester.pumpWidget(
+      BoximeApp(
+        bridge: MockBoximeBridge(),
+        settingsStore: appStore,
+        clipboardStore: appClip,
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Home screen is clean grouped settings, NOT a giant keyboard simulator.
+    expect(find.text('纸箱输入法'), findsOneWidget);
+    expect(find.byType(BoximeKeyboardView), findsNothing);
+
+    // Open Appearance subpage -> switch to Classic Crisp -> hot-syncs to IME immediately.
+    await tester.tap(find.byKey(const Key('settings_tile_appearance')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('经典利落'));
+    await tester.pumpAndSettle();
+    expect(imeController.style, ThemeStyle.classicCrisp);
+
+    // Return home -> open Toolbar & Nav subpage -> add tool right inside subpage.
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('settings_tile_toolbar')));
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(
+      find.text('+ 单手模式'),
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.tap(find.text('+ 单手模式'));
+    await tester.pumpAndSettle();
+    expect(imeController.settings.toolbar.pinnedTools, contains(BoximeToolId.oneHanded));
+
+    // Return home -> open Clipboard subpage -> entry is visible and manageable.
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('settings_tile_clipboard')));
+    await tester.pumpAndSettle();
+    expect(find.text('同步剪贴板样例'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 }
