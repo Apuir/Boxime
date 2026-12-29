@@ -8,12 +8,15 @@ import 'package:boxime_app/keyboard/keyboard_controller.dart';
 import 'package:boxime_app/models/layout.dart';
 import 'package:boxime_app/models/settings.dart';
 import 'package:boxime_app/settings/clipboard_store.dart';
+import 'package:boxime_app/settings/phrase_store.dart';
 import 'package:boxime_app/settings/settings_store.dart';
+import 'package:boxime_app/settings/sms_code_store.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 class _RecordingEditorHost implements EditorHost {
   final List<String> commits = [];
+  final List<String> smsCommits = [];
   int cursorDelta = 0;
   int switchImeCalls = 0;
   int dismissCalls = 0;
@@ -29,13 +32,26 @@ class _RecordingEditorHost implements EditorHost {
   void commitText(String text) => commits.add(text);
 
   @override
+  void commitSmsCode(String code) {
+    smsCommits.add(code);
+    commits.add(code);
+  }
+
+  @override
   void setComposingText(String text) {}
 
   @override
   void deleteSurroundingText() {}
 
+  final List<String> textEditCommands = [];
+
   @override
   void performEditorAction() {}
+
+  @override
+  void performTextEditCommand(String command, {bool extendSelection = false}) {
+    textEditCommands.add(extendSelection ? '$command:select' : command);
+  }
 
   @override
   void moveCursor(int steps) => cursorDelta += steps;
@@ -394,22 +410,30 @@ void main() {
     // Landscape automatically starts in floating mode.
     expect(c.isFloating, isTrue);
 
-    await tester.pumpWidget(_wrapKeyboard(c, width: 420, height: 280));
+    await tester.pumpWidget(_wrapKeyboard(c, width: 420, height: 220));
     await tester.pumpAndSettle();
-    expect(find.byKey(const Key('floating_top_drag_handle')), findsOneWidget);
-    expect(find.byKey(const Key('floating_drag_handle')), findsOneWidget);
+    // No fake white top bar or bottom white pill bar on floating keyboard.
+    expect(find.byKey(const Key('floating_top_drag_handle')), findsNothing);
+    final dragHandle = find.byKey(const Key('floating_drag_handle'));
+    expect(dragHandle, findsOneWidget);
+    expect(
+      find.descendant(of: dragHandle, matching: find.byType(Container)),
+      findsNothing,
+    );
     expect(find.byKey(const Key('floating_redock_btn')), findsOneWidget);
     expect(tester.takeException(), isNull);
 
-    // Verify drag boundary clamping math prevents moving off-screen.
+    // Verify compact default floating height leaves generous vertical travel on a 400dp landscape screen.
     final g = c.activeGeometry;
     final rect = g.resolveFloatingRect(
-      containerWidth: 840,
-      containerHeight: 390,
+      containerWidth: 869,
+      containerHeight: 400,
       isLandscape: true,
       topInset: 24,
       bottomInset: 16,
     );
+    final verticalTravel = (400 - 24 - 16 - 2 * OrientationGeometry.floatingEdgeMarginDp) - rect.height;
+    expect(verticalTravel, greaterThan(120));
     final clampedTopLeft = g.clampDraggedFloating(
       current: rect,
       dx: -5000,
@@ -659,9 +683,281 @@ void main() {
     // Return home -> open Clipboard subpage -> entry is visible and manageable.
     await tester.pageBack();
     await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(
+      find.byKey(const Key('settings_tile_clipboard')),
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
     await tester.tap(find.byKey(const Key('settings_tile_clipboard')));
     await tester.pumpAndSettle();
     expect(find.text('同步剪贴板样例'), findsOneWidget);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('ephemeral SMS OTP commits cleanly, disappears, and never enters clipboard history',
+      (tester) async {
+    final clipHub = SharedMemoryClipboardHub();
+    final clipStore = BoximeClipboardStore(transport: clipHub.connect('ime'));
+    final smsStore = BoximeSmsCodeStore(bindPlatform: false);
+    await clipStore.initialize();
+
+    final host = _RecordingEditorHost();
+    final c = KeyboardController(
+      MockBoximeBridge(),
+      host,
+      clipboardStore: clipStore,
+      smsCodeStore: smsStore,
+    );
+    addTearDown(() {
+      c.dispose();
+      clipStore.dispose();
+      smsStore.dispose();
+    });
+
+    // Enable SMS OTP feature and emit an ephemeral code.
+    c.settingsStore.update((s) => s.copyWith(smsCode: const SmsCodeSettings(enabled: true)));
+    smsStore.publishLocal('849203', source: '银行验证');
+
+    await tester.pumpWidget(_wrapKeyboard(c, width: 412, height: 352));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('sms_code_chip')), findsOneWidget);
+    expect(find.textContaining('849203'), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('sms_code_chip')));
+    await tester.pumpAndSettle();
+
+    expect(host.smsCommits, ['849203']);
+    expect(find.byKey(const Key('sms_code_chip')), findsNothing);
+    expect(clipStore.items.any((e) => e.text.contains('849203')), isFalse);
+  });
+
+  testWidgets('phrase panel switches from clipboard tab and commits quick phrases cleanly',
+      (tester) async {
+    final clipHub = SharedMemoryClipboardHub();
+    final phraseHub = SharedMemoryPhraseHub();
+    final clipStore = BoximeClipboardStore(transport: clipHub.connect('ime'));
+    final phraseStore = BoximePhraseStore(transport: phraseHub.connect('ime'));
+    await clipStore.initialize();
+    await phraseStore.initialize();
+
+    final host = _RecordingEditorHost();
+    final c = KeyboardController(
+      MockBoximeBridge(),
+      host,
+      clipboardStore: clipStore,
+      phraseStore: phraseStore,
+    );
+    addTearDown(() {
+      c.dispose();
+      clipStore.dispose();
+      phraseStore.dispose();
+    });
+
+    await tester.pumpWidget(_wrapKeyboard(c, width: 412, height: 352));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('nav_right_action_btn')));
+    await tester.pumpAndSettle();
+    expect(c.overlay, KeyboardOverlay.clipboardPanel);
+
+    await tester.tap(find.text('常用语'));
+    await tester.pumpAndSettle();
+    expect(c.overlay, KeyboardOverlay.phrasePanel);
+    expect(find.text('好的，收到！'), findsOneWidget);
+
+    await tester.tap(find.text('好的，收到！'));
+    await tester.pumpAndSettle();
+    expect(host.commits, ['好的，收到！']);
+    expect(c.overlay, KeyboardOverlay.none);
+  });
+
+  testWidgets('GUI theme editor and all Phase 3 settings subpages work and hot-sync to IME',
+      (tester) async {
+    final settingsHub = SharedMemorySettingsHub();
+    final clipHub = SharedMemoryClipboardHub();
+    final phraseHub = SharedMemoryPhraseHub();
+    final appStore = BoximeSettingsStore(transport: settingsHub.connect('app'));
+    final imeStore = BoximeSettingsStore(transport: settingsHub.connect('ime'));
+    final appClip = BoximeClipboardStore(transport: clipHub.connect('app'));
+    final appPhrase = BoximePhraseStore(transport: phraseHub.connect('app'));
+    final smsStore = BoximeSmsCodeStore(bindPlatform: false);
+    await appStore.initialize();
+    await imeStore.initialize();
+    await appClip.initialize();
+    await appPhrase.initialize();
+
+    final imeHost = _RecordingEditorHost();
+    final imeController = KeyboardController(
+      MockBoximeBridge(),
+      imeHost,
+      settingsStore: imeStore,
+    );
+    addTearDown(() {
+      imeController.dispose();
+      appStore.dispose();
+      imeStore.dispose();
+      appClip.dispose();
+      appPhrase.dispose();
+      smsStore.dispose();
+    });
+
+    await tester.pumpWidget(
+      BoximeApp(
+        bridge: MockBoximeBridge(),
+        settingsStore: appStore,
+        clipboardStore: appClip,
+        phraseStore: appPhrase,
+        smsCodeStore: smsStore,
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Create a custom theme via the GUI Theme Editor and verify live IME sync.
+    await tester.tap(find.byKey(const Key('settings_tile_appearance')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('create_custom_theme_btn')));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const Key('theme_name_input')), '夜空极客');
+    await tester.tap(find.text('保存并应用'));
+    await tester.pumpAndSettle();
+
+    expect(imeController.settings.customThemes.any((t) => t.name == '夜空极客'), isTrue);
+    expect(imeController.settings.selectedThemeId, imeController.settings.customThemes.last.id);
+
+    // Return home and visit Key Mapping, Feedback/Gesture, Input/Engine, SMS OTP, and Backup pages.
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+
+    for (final tileKey in const [
+      Key('settings_tile_key_mapping'),
+      Key('settings_tile_feedback'),
+      Key('settings_tile_engine'),
+      Key('settings_tile_sms_code'),
+      Key('settings_tile_backup'),
+    ]) {
+      await tester.scrollUntilVisible(
+        find.byKey(tileKey),
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.tap(find.byKey(tileKey));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull, reason: 'Failed opening $tileKey');
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+    }
+
+    // Verify SettingsBackupCodec full round-trip including custom themes + validation guard.
+    final exported = SettingsBackupCodec.exportJson(appStore.settings);
+    final restored = SettingsBackupCodec.parseAndValidate(exported);
+    expect(restored.error, isNull);
+    expect(restored.settings, isNotNull);
+    expect(restored.settings!.customThemes.length, 1);
+    expect(restored.settings!.customThemes.first.name, '夜空极客');
+    expect(restored.settings!.selectedThemeId, appStore.settings.selectedThemeId);
+    final invalid = SettingsBackupCodec.parseAndValidate('{"not_boxime": true}');
+    expect(invalid.settings, isNull);
+    expect(invalid.error, isNotNull);
+  });
+
+  testWidgets(
+      'docked lift renders opaque chin, resize cancel restores geometry, candidate long-press demotes, and text edit panel dispatches commands',
+      (tester) async {
+    final hub = SharedMemorySettingsHub();
+    final store = BoximeSettingsStore(transport: hub.connect('ime'));
+    final clipHub = SharedMemoryClipboardHub();
+    final clipStore = BoximeClipboardStore(transport: clipHub.connect('ime'));
+    await store.initialize();
+    await clipStore.initialize();
+    clipHub.addSample('需要删除的历史');
+    await clipStore.refresh();
+
+    final host = _RecordingEditorHost();
+    final c = KeyboardController(
+      MockBoximeBridge(),
+      host,
+      settingsStore: store,
+      clipboardStore: clipStore,
+      initialMetrics: const HostDisplayMetrics(
+        screenWidthDp: 412,
+        screenHeightDp: 869,
+        isLandscape: false,
+      ),
+    );
+    addTearDown(() {
+      c.dispose();
+      store.dispose();
+      clipStore.dispose();
+    });
+
+    // 1. Lift docked keyboard by 80dp and verify opaque surface covers the lifted height.
+    c.updateActiveGeometry(
+      (g) => g.copyWith(heightDp: 352, bottomOffsetDp: 80, isLandscape: false),
+      persistImmediately: true,
+    );
+    await tester.pumpWidget(_wrapKeyboard(c, width: 412, height: 432));
+    await tester.pumpAndSettle();
+    final surfaceRect = tester.getRect(find.byKey(const Key('docked_keyboard_surface')));
+    expect(surfaceRect.height, closeTo(432 - 28, 1.0));
+
+    // 2. Enter resize mode, modify height, tap Cancel -> restores exact backup geometry.
+    c.enterResizeMode();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SizedBox(width: 412, height: 869, child: BoximeKeyboardView(c)),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('resize_docked_chin_preview')), findsOneWidget);
+    c.updateActiveGeometry((g) => g.copyWith(heightDp: 480, isLandscape: false));
+    await tester.pumpAndSettle();
+    expect(c.activeGeometry.heightDp, 480);
+
+    await tester.tap(find.byKey(const Key('resize_cancel_btn')));
+    await tester.pumpAndSettle();
+    expect(c.overlay, KeyboardOverlay.none);
+    expect(c.activeGeometry.heightDp, 352);
+    expect(c.activeGeometry.bottomOffsetDp, 80);
+
+    // 3. Long-press candidate #0 ("你") -> tap "降权" -> drops immediately on Frame 0.
+    await tester.pumpWidget(_wrapKeyboard(c, width: 412, height: 432));
+    c.input({'kind': 't9_digit', 'digit': 6});
+    c.input({'kind': 't9_digit', 'digit': 4});
+    await tester.pumpAndSettle();
+    final firstBefore = c.snapshot.candidates.first.text;
+    await tester.longPress(find.text(firstBefore).first);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('candidate_action_bar')), findsOneWidget);
+    await tester.tap(find.byKey(const Key('candidate_demote_btn')));
+    await tester.pumpAndSettle();
+    expect(c.snapshot.candidates.first.text, isNot(equals(firstBefore)));
+    c.input({'kind': 'clear'});
+    await tester.pumpAndSettle();
+
+    // 4. Open Text Edit panel, toggle selection mode, and verify editor commands dispatch.
+    c.executeTool(BoximeToolId.textEdit);
+    await tester.pumpAndSettle();
+    expect(c.overlay, KeyboardOverlay.textEditPanel);
+    await tester.tap(find.byKey(const Key('text_edit_select_all')));
+    await tester.tap(find.byKey(const Key('text_edit_select_toggle')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('text_edit_right')));
+    await tester.tap(find.byKey(const Key('text_edit_copy')));
+    await tester.pumpAndSettle();
+    expect(host.textEditCommands, ['selectAll', 'right:select', 'copy']);
+    expect(c.textEditSelecting, isFalse);
+
+    // 5. Open Clipboard panel and delete an item via the separated delete button without pasting.
+    c.toggleClipboardPanel();
+    await tester.pumpAndSettle();
+    expect(find.text('需要删除的历史'), findsOneWidget);
+    final itemId = c.clipboardItems.first.id;
+    await tester.tap(find.byKey(ValueKey('clipboard_delete_$itemId')));
+    await tester.pumpAndSettle();
+    expect(c.clipboardItems, isEmpty);
+    expect(host.commits, isEmpty);
   });
 }

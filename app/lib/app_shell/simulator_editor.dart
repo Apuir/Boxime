@@ -33,10 +33,59 @@ class SimulatorEditor extends TextEditingController implements EditorHost {
   void commitText(String text) => _replace(_range, text);
 
   @override
+  void commitSmsCode(String code) => commitText(code);
+
+  @override
   void setComposingText(String text) => _replace(_range, text, composing: true);
+
+  String _localClipboard = '';
 
   @override
   void performEditorAction() => commitText('\n');
+
+  @override
+  void performTextEditCommand(String command, {bool extendSelection = false}) {
+    final cur = selection.isValid ? selection : TextSelection.collapsed(offset: text.length);
+    switch (command) {
+      case 'selectAll':
+        selection = TextSelection(baseOffset: 0, extentOffset: text.length);
+      case 'copy':
+        if (!cur.isCollapsed) _localClipboard = cur.textInside(text);
+      case 'cut':
+        if (!cur.isCollapsed) {
+          _localClipboard = cur.textInside(text);
+          _replace(TextRange(start: cur.start, end: cur.end), '');
+        }
+      case 'paste':
+        if (_localClipboard.isNotEmpty) commitText(_localClipboard);
+      case 'moveHome':
+        selection = extendSelection
+            ? TextSelection(baseOffset: cur.baseOffset, extentOffset: 0)
+            : const TextSelection.collapsed(offset: 0);
+      case 'moveEnd':
+        selection = extendSelection
+            ? TextSelection(baseOffset: cur.baseOffset, extentOffset: text.length)
+            : TextSelection.collapsed(offset: text.length);
+      case 'left':
+      case 'up':
+        final extent = cur.extentOffset;
+        final next = extent == 0
+            ? 0
+            : extent - text.substring(0, extent).characters.last.length;
+        selection = extendSelection
+            ? TextSelection(baseOffset: cur.baseOffset, extentOffset: next)
+            : TextSelection.collapsed(offset: next);
+      case 'right':
+      case 'down':
+        final extent = cur.extentOffset;
+        final next = extent >= text.length
+            ? text.length
+            : extent + text.substring(extent).characters.first.length;
+        selection = extendSelection
+            ? TextSelection(baseOffset: cur.baseOffset, extentOffset: next)
+            : TextSelection.collapsed(offset: next);
+    }
+  }
 
   @override
   void performHaptic() {}

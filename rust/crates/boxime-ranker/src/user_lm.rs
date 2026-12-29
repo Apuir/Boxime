@@ -191,6 +191,25 @@ impl UserLmStore {
         Ok(())
     }
 
+    pub fn record_demote<'a>(
+        &self,
+        prev_word: impl Into<Option<&'a str>>,
+        word: &str,
+        now_ms: u64,
+    ) -> BoximeResult<()> {
+        let prev = prev_word.into().unwrap_or_default();
+        if word.is_empty() {
+            return Err(BoximeError::InvalidArgument("empty demote".into()));
+        }
+        let mut writer = self.writer.lock();
+        let before = self.counts(prev, word);
+        self.update(&mut writer.db, prev, word, before, false, now_ms)?;
+        if writer.last.as_ref().is_some_and(|c| c.word == word) {
+            writer.last = None;
+        }
+        Ok(())
+    }
+
     pub fn on_backspace_deleted(
         &self,
         deleted_text: &str,
@@ -281,6 +300,18 @@ mod tests {
         s.record_commit(None, "好", 10000).unwrap();
         assert!(!s.on_backspace_deleted("好", 18001, 8000).unwrap());
         assert!(s.net_preference(None, "好", 18001) > 0.);
+    }
+
+    #[test]
+    fn explicit_demote_persists_negative_preference() {
+        let dir = crate::TestDir::new();
+        let path = dir.0.join("demote.db");
+        let s = UserLmStore::open(&path).unwrap();
+        s.record_demote("我", "号", 1000).unwrap();
+        assert!(s.net_preference("我", "号", 1000) < 0.0);
+        drop(s);
+        let reopened = UserLmStore::open(&path).unwrap();
+        assert!(reopened.net_preference("我", "号", 1000) < 0.0);
     }
 
     #[test]

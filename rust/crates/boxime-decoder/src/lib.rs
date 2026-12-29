@@ -56,12 +56,37 @@ fn candidate_with_pinyin(
     source: CandidateSource,
     is_abbreviation: bool,
 ) -> Candidate {
+    candidate_with_readings(
+        text,
+        pinyin,
+        None,
+        consumed_len,
+        syllable_count,
+        score,
+        kind,
+        source,
+        is_abbreviation,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn candidate_with_readings(
+    text: String,
+    pinyin: Option<String>,
+    comment: Option<String>,
+    consumed_len: usize,
+    syllable_count: usize,
+    score: f32,
+    kind: CandidateKind,
+    source: CandidateSource,
+    is_abbreviation: bool,
+) -> Candidate {
     let mut hash = FxHasher::default();
     (&text, consumed_len, kind).hash(&mut hash);
     Candidate {
         id: hash.finish(),
         text,
-        comment: None,
+        comment,
         pinyin,
         consumed_len,
         syllable_count,

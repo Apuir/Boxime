@@ -11,7 +11,6 @@ import android.os.Process
 import android.os.SystemClock
 import android.util.Log
 import android.view.Gravity
-import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.TextureView
@@ -48,6 +47,7 @@ class BoximeInputMethodService : InputMethodService() {
     private var floating = false
     private var resizeEditing = false
     private var sessionDockOverride = false
+    private var currentImeAction: String = "newline"
 
     // Raw-screen-coordinate floating drag state prevents view-translation feedback oscillation.
     private var draggingFloating = false
@@ -63,6 +63,7 @@ class BoximeInputMethodService : InputMethodService() {
     private var cold = true
     private val position = IntArray(2)
     private val containerPosition = IntArray(2)
+    private val screenLoc = IntArray(2)
 
     private val settingsListener = object : BoximeSettingsStore.Listener {
         override val origin: String = "ims_native"
@@ -77,6 +78,10 @@ class BoximeInputMethodService : InputMethodService() {
     override fun onCreate() {
         super.onCreate()
         BoximeSettingsStore.init(filesDir)
+        BoximeFeedbackController.init(this)
+        BoximeClipboardStore.init(this)
+        BoximePhraseStore.init(filesDir)
+        BoximeSmsCodeManager.init(this)
         lastIsLandscape = isLandscape()
         activeGeometry = NativeOrientationGeometry.fromSettingsJson(
             BoximeSettingsStore.currentJson(),
@@ -92,9 +97,11 @@ class BoximeInputMethodService : InputMethodService() {
 
     override fun onConfigureWindow(win: Window, isFullscreen: Boolean, isCandidatesOnly: Boolean) {
         super.onConfigureWindow(win, isFullscreen, isCandidatesOnly)
-        // Commercial IME pattern: keep the transparent SoftInputWindow full-screen so
-        // resizing, bottom offsets, and 360-degree floating drags update immediately without
-        // waiting for WMS dialog relayouts; onComputeInsets carves out the exact touch region.
+        // Edge-to-edge full-screen transparent SoftInputWindow ensures landscape floating cards
+        // have the full vertical screen height to move freely and resize changes apply on frame 0.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            win.setDecorFitsSystemWindows(false)
+        }
         win.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
     }
 
@@ -121,7 +128,7 @@ class BoximeInputMethodService : InputMethodService() {
         return displayW to displayH
     }
 
-    private fun safeInsetsPx(): Pair<Int, Int> {
+    private fun rawSafeInsetsPx(): Pair<Int, Int> {
         val wm = getSystemService(WindowManager::class.java)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && wm != null) {
             val insets = wm.currentWindowMetrics.windowInsets
@@ -136,12 +143,44 @@ class BoximeInputMethodService : InputMethodService() {
         return rootInsets.systemWindowInsetTop to rootInsets.systemWindowInsetBottom
     }
 
+    private fun tappableBottomInsetPx(): Int {
+        val wm = getSystemService(WindowManager::class.java)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && wm != null) {
+            return wm.currentWindowMetrics.windowInsets
+                .getInsetsIgnoringVisibility(WindowInsets.Type.tappableElement()).bottom
+        }
+        return 0
+    }
+
+    /**
+     * Computes insets relative to rootContainer so we NEVER double-subtract status/nav bars
+     * when the OEM already shifted the SoftInputWindow below the status bar.
+     */
+    private fun effectiveSafeInsetsPx(canvasH: Int): Pair<Int, Int> {
+        val (rawTop, rawBottom) = rawSafeInsetsPx()
+        val container = rootContainer ?: return rawTop to rawBottom
+        if (!container.isAttachedToWindow || container.height <= 0) return rawTop to rawBottom
+        val (_, displayH) = displayBoundsPx()
+        container.getLocationOnScreen(screenLoc)
+        val topAlreadyCleared = max(0, screenLoc[1])
+        val bottomAlreadyCleared = max(0, displayH - (topAlreadyCleared + canvasH))
+        val effTop = max(0, rawTop - topAlreadyCleared)
+        val effBottom = max(0, rawBottom - bottomAlreadyCleared)
+        return effTop to effBottom
+    }
+
     private fun ensureFullWindowHost(container: FrameLayout) {
-        window?.window?.setLayout(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.MATCH_PARENT
-        )
-        val decor = window?.window?.decorView
+        val win = window?.window
+        if (win != null) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                win.setDecorFitsSystemWindows(false)
+            }
+            win.setLayout(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        }
+        val decor = win?.decorView
         var cur: View? = container
         while (cur != null && cur !== decor) {
             val parent = cur.parent as? ViewGroup ?: break
@@ -350,7 +389,7 @@ class BoximeInputMethodService : InputMethodService() {
 
         val dm = resources.displayMetrics
         val (screenW, screenH) = hostCanvasDimensionsPx()
-        val (topInset, bottomInset) = safeInsetsPx()
+        val (topInset, bottomInset) = effectiveSafeInsetsPx(screenH)
         val landscape = isLandscape()
         val geometry = activeGeometry ?: NativeOrientationGeometry.fromSettingsJson(
             BoximeSettingsStore.currentJson(),
@@ -369,6 +408,12 @@ class BoximeInputMethodService : InputMethodService() {
         )
         currentBox = box
         floating = box.floating
+        if (box.floating) {
+            Log.i(
+                "BoximeGeom",
+                "floating=${box.floating} canvas=${screenW}x${screenH} effInsets=$topInset,$bottomInset card=${box.widthPx}x${box.heightPx} yRange=${box.minTopPx}..${box.maxTopPx}"
+            )
+        }
 
         val viewLp = FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -378,8 +423,6 @@ class BoximeInputMethodService : InputMethodService() {
 
         when {
             resizeEditing -> {
-                // Full-screen transparent edit stage lets the user drag height, width, and
-                // vertical offset smoothly anywhere on screen with zero window jitter.
                 viewLp.width = screenW
                 viewLp.height = screenH
                 viewLp.leftMargin = 0
@@ -410,7 +453,7 @@ class BoximeInputMethodService : InputMethodService() {
         val dm = resources.displayMetrics
         val density = max(dm.density, 0.5f)
         val (screenW, screenH) = hostCanvasDimensionsPx()
-        val (topInset, bottomInset) = safeInsetsPx()
+        val (topInset, bottomInset) = effectiveSafeInsetsPx(screenH)
         channel.invokeMethod(
             "hostMetrics",
             mapOf(
@@ -420,8 +463,24 @@ class BoximeInputMethodService : InputMethodService() {
                 "smallestWidthDp" to resources.configuration.smallestScreenWidthDp.toDouble(),
                 "topInsetDp" to (topInset / density).toDouble(),
                 "bottomInsetDp" to (bottomInset / density).toDouble(),
+                "tappableBottomInsetDp" to (tappableBottomInsetPx() / density).toDouble(),
+                "dynamicSeedArgb" to BoximeFeedbackController.resolveDynamicSeedArgb(this),
+                "imeAction" to currentImeAction,
             )
         )
+    }
+
+    private fun resolveImeActionName(info: EditorInfo?): String {
+        if (info == null) return "newline"
+        if ((info.imeOptions and EditorInfo.IME_FLAG_NO_ENTER_ACTION) != 0) return "newline"
+        return when (info.imeOptions and EditorInfo.IME_MASK_ACTION) {
+            EditorInfo.IME_ACTION_SEARCH -> "search"
+            EditorInfo.IME_ACTION_SEND -> "send"
+            EditorInfo.IME_ACTION_GO -> "go"
+            EditorInfo.IME_ACTION_NEXT -> "next"
+            EditorInfo.IME_ACTION_DONE -> "done"
+            else -> "newline"
+        }
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -429,7 +488,6 @@ class BoximeInputMethodService : InputMethodService() {
         val landscape = newConfig.orientation == Configuration.ORIENTATION_LANDSCAPE
         if (landscape != lastIsLandscape) {
             lastIsLandscape = landscape
-            // Leaving landscape resets temporary redock override so next landscape auto-floats again.
             sessionDockOverride = false
             draggingFloating = false
             resizeEditing = false
@@ -439,6 +497,12 @@ class BoximeInputMethodService : InputMethodService() {
             )
             applyWindowLayout()
             pushHostMetrics()
+            rootContainer?.post {
+                if (rootContainer != null && keyboard != null) {
+                    applyWindowLayout()
+                    pushHostMetrics()
+                }
+            }
         }
     }
 
@@ -475,19 +539,50 @@ class BoximeInputMethodService : InputMethodService() {
             w = view.width
             h = view.height
         }
-        val preeditPx = (NativeOrientationGeometry.PREEDIT_STRIP_DP * resources.displayMetrics.density).roundToInt()
-        val visibleTop = (y + preeditPx).coerceAtMost(y + h)
 
         if (floating) {
+            // Floating cards render edge-to-edge with no idle 28dp air strip at top.
             outInsets.contentTopInsets = rootH
             outInsets.visibleTopInsets = rootH
             outInsets.touchableInsets = Insets.TOUCHABLE_INSETS_REGION
-            outInsets.touchableRegion.set(x, visibleTop, x + w, y + h)
+            outInsets.touchableRegion.set(x, y, x + w, y + h)
         } else {
+            val screenW = max(view.rootView.width, hostCanvasDimensionsPx().first)
+            val preeditPx =
+                (NativeOrientationGeometry.PREEDIT_STRIP_DP * resources.displayMetrics.density).roundToInt()
+            val visibleTop = (y + preeditPx).coerceAtMost(rootH)
             outInsets.contentTopInsets = visibleTop
             outInsets.visibleTopInsets = visibleTop
             outInsets.touchableInsets = Insets.TOUCHABLE_INSETS_REGION
-            outInsets.touchableRegion.set(x, visibleTop, x + w, y + h)
+            outInsets.touchableRegion.set(0, visibleTop, screenW, rootH)
+        }
+    }
+
+    override fun onUpdateSelection(
+        oldSelStart: Int,
+        oldSelEnd: Int,
+        newSelStart: Int,
+        newSelEnd: Int,
+        candidatesStart: Int,
+        candidatesEnd: Int,
+    ) {
+        super.onUpdateSelection(
+            oldSelStart,
+            oldSelEnd,
+            newSelStart,
+            newSelEnd,
+            candidatesStart,
+            candidatesEnd,
+        )
+        if (candidatesStart >= 0 && candidatesEnd > candidatesStart) {
+            val outsideComposing = newSelStart < candidatesStart ||
+                newSelStart > candidatesEnd ||
+                newSelEnd < candidatesStart ||
+                newSelEnd > candidatesEnd
+            if (outsideComposing) {
+                currentInputConnection?.finishComposingText()
+                channel.invokeMethod("externalCursorMoved", null)
+            }
         }
     }
 
@@ -495,6 +590,7 @@ class BoximeInputMethodService : InputMethodService() {
         popupStart = SystemClock.uptimeMillis()
         super.onStartInputView(info, restarting)
         engine.lifecycleChannel.appIsResumed()
+        currentImeAction = resolveImeActionName(info)
         activeGeometry = NativeOrientationGeometry.fromSettingsJson(
             BoximeSettingsStore.currentJson(),
             isLandscape()
@@ -507,7 +603,16 @@ class BoximeInputMethodService : InputMethodService() {
                 pushHostMetrics()
             }
         }
-        if (!restarting) channel.invokeMethod("resetSession", null)
+        val leftContext = try {
+            currentInputConnection?.getTextBeforeCursor(24, 0)?.toString() ?: ""
+        } catch (_: Exception) {
+            ""
+        }
+        if (!restarting) {
+            channel.invokeMethod("resetSession", mapOf("leftContext" to leftContext))
+        } else {
+            channel.invokeMethod("setLeftContext", leftContext)
+        }
     }
 
     override fun onFinishInputView(finishingInput: Boolean) {
@@ -522,10 +627,109 @@ class BoximeInputMethodService : InputMethodService() {
         super.onFinishInputView(finishingInput)
     }
 
+    private fun commitSmsCodeSafely(code: String) {
+        val ic = currentInputConnection ?: return
+        ic.finishComposingText()
+        ic.commitText(code, 1)
+        // Multi-cell OTP fields sometimes accept only the first character on batch commit;
+        // verify with readback and fall back to per-character commits if truncated.
+        val tail = ic.getTextBeforeCursor(code.length, 0)?.toString()
+        if (tail != null && !tail.endsWith(code) && code.length > 1) {
+            if (tail.endsWith(code.substring(0, 1))) {
+                for (i in 1 until code.length) {
+                    ic.commitText(code[i].toString(), 1)
+                }
+            }
+        }
+        BoximeSmsCodeManager.clearCurrentCode()
+    }
+
+    private fun dispatchKeyEventWithMeta(keyCode: Int, metaState: Int) {
+        val ic = currentInputConnection
+        if (ic != null) {
+            val now = SystemClock.uptimeMillis()
+            ic.sendKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0, metaState))
+            ic.sendKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, keyCode, 0, metaState))
+        } else {
+            sendDownUpKeyEvents(keyCode)
+        }
+    }
+
+    private fun handleEditorCommand(command: String, extendSelection: Boolean) {
+        val ic = currentInputConnection ?: return
+        ic.finishComposingText()
+        when (command) {
+            "selectAll" -> ic.performContextMenuAction(android.R.id.selectAll)
+            "copy" -> ic.performContextMenuAction(android.R.id.copy)
+            "cut" -> ic.performContextMenuAction(android.R.id.cut)
+            "paste" -> ic.performContextMenuAction(android.R.id.paste)
+            "moveHome" -> {
+                val extracted = ic.getExtractedText(ExtractedTextRequest(), 0)
+                if (extracted?.text != null) {
+                    val anchor = extracted.selectionStart.coerceAtLeast(0)
+                    ic.setSelection(if (extendSelection) anchor else 0, 0)
+                } else {
+                    dispatchKeyEventWithMeta(
+                        KeyEvent.KEYCODE_MOVE_HOME,
+                        if (extendSelection) KeyEvent.META_SHIFT_ON else 0
+                    )
+                }
+            }
+            "moveEnd" -> {
+                val extracted = ic.getExtractedText(ExtractedTextRequest(), 0)
+                if (extracted?.text != null) {
+                    val end = extracted.text.length
+                    val anchor = extracted.selectionStart.coerceAtLeast(0)
+                    ic.setSelection(if (extendSelection) anchor else end, end)
+                } else {
+                    dispatchKeyEventWithMeta(
+                        KeyEvent.KEYCODE_MOVE_END,
+                        if (extendSelection) KeyEvent.META_SHIFT_ON else 0
+                    )
+                }
+            }
+            "left", "right" -> {
+                val delta = if (command == "left") -1 else 1
+                val extracted = ic.getExtractedText(ExtractedTextRequest(), 0)
+                if (extracted?.text != null) {
+                    val len = extracted.text.length
+                    val start = extracted.selectionStart.coerceIn(0, len)
+                    val end = extracted.selectionEnd.coerceIn(0, len)
+                    if (extendSelection) {
+                        ic.setSelection(start, (end + delta).coerceIn(0, len))
+                    } else {
+                        val target = (end + delta).coerceIn(0, len)
+                        ic.setSelection(target, target)
+                    }
+                } else {
+                    val code = if (delta < 0) KeyEvent.KEYCODE_DPAD_LEFT else KeyEvent.KEYCODE_DPAD_RIGHT
+                    dispatchKeyEventWithMeta(code, if (extendSelection) KeyEvent.META_SHIFT_ON else 0)
+                }
+            }
+            "up" -> dispatchKeyEventWithMeta(
+                KeyEvent.KEYCODE_DPAD_UP,
+                if (extendSelection) KeyEvent.META_SHIFT_ON else 0
+            )
+            "down" -> dispatchKeyEventWithMeta(
+                KeyEvent.KEYCODE_DPAD_DOWN,
+                if (extendSelection) KeyEvent.META_SHIFT_ON else 0
+            )
+        }
+    }
+
     private fun handleCall(call: MethodCall, result: MethodChannel.Result) {
         val ic = currentInputConnection
         when (call.method) {
+            "editorCommand" -> {
+                val cmd = call.argument<String>("command") ?: ""
+                val extend = call.argument<Boolean>("extendSelection") ?: false
+                if (cmd.isNotEmpty()) handleEditorCommand(cmd, extend)
+            }
             "commitText" -> ic?.commitText(call.arguments as String, 1)
+            "commitSmsCode" -> {
+                val code = call.arguments as? String
+                if (!code.isNullOrEmpty()) commitSmsCodeSafely(code)
+            }
             "setComposingText" -> ic?.setComposingText(call.arguments as String, 1)
             "deleteSurroundingText" -> {
                 if (ic != null) {
@@ -553,14 +757,15 @@ class BoximeInputMethodService : InputMethodService() {
                         val target = (base + steps).coerceIn(0, extracted.text.length)
                         ic.setSelection(target, target)
                     } else {
-                        val code = if (steps < 0) KeyEvent.KEYCODE_DPAD_LEFT else KeyEvent.KEYCODE_DPAD_RIGHT
+                        val code =
+                            if (steps < 0) KeyEvent.KEYCODE_DPAD_LEFT else KeyEvent.KEYCODE_DPAD_RIGHT
                         repeat(abs(steps)) { sendDownUpKeyEvents(code) }
                     }
                 } else if (!sendDefaultEditorAction(true)) {
                     sendDownUpKeyEvents(KeyEvent.KEYCODE_ENTER)
                 }
             }
-            "performHaptic" -> keyboard?.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+            "performHaptic" -> BoximeFeedbackController.performKeyFeedback(keyboard)
             "requestSwitchIme" -> getSystemService(InputMethodManager::class.java).showInputMethodPicker()
             "dismissKeyboard" -> requestHideSelf(0)
             "openSettingsApp" -> {

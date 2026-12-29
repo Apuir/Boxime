@@ -37,6 +37,18 @@ ToolVisualSpec describeTool(BoximeToolId tool, KeyboardController c) {
         tooltip: '剪贴板历史',
         active: c.overlay == KeyboardOverlay.clipboardPanel,
       ),
+    BoximeToolId.phrases => ToolVisualSpec(
+        icon: Icons.bolt_rounded,
+        label: '常用语',
+        tooltip: '常用语快捷上屏',
+        active: c.overlay == KeyboardOverlay.phrasePanel,
+      ),
+    BoximeToolId.textEdit => ToolVisualSpec(
+        icon: Icons.text_fields_rounded,
+        label: '编辑',
+        tooltip: '文本编辑与光标选择',
+        active: c.overlay == KeyboardOverlay.textEditPanel,
+      ),
     BoximeToolId.resize => ToolVisualSpec(
         icon: Icons.aspect_ratio_rounded,
         label: '调大小',

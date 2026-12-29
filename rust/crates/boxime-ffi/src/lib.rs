@@ -149,6 +149,23 @@ pub unsafe extern "C" fn boxime_engine_reset_learning(handle: *mut BoximeHandle)
 }
 
 /// # Safety
+/// Non-null arguments must be a live handle and a readable JSON patch string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn boxime_engine_update_config(
+    handle: *mut BoximeHandle,
+    config_json: *const c_char,
+) -> bool {
+    guard(|| unsafe {
+        let cfg = if config_json.is_null() {
+            EngineConfig::default()
+        } else {
+            config(parse(config_json)?)?
+        };
+        Some(engine(handle)?.update_config(cfg).is_ok())
+    })
+}
+
+/// # Safety
 /// Non-null strings must be readable through their NUL terminator.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn boxime_layout_build(

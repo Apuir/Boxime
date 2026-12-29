@@ -6,6 +6,7 @@ class MockBoximeBridge implements BoximeBridge {
   String _raw='';
   int _generation=0;
   bool _more=false;
+  final Set<String> _demoted = {};
   static const _samples={
     '64':'你 尼 拟 泥 妮 倪 逆 迷 米 秘 密 蜜',
     'ni':'你 尼 拟 泥 妮 倪 逆 倪好 霓 腻',
@@ -34,7 +35,13 @@ class MockBoximeBridge implements BoximeBridge {
     if(_mode['type']=='english') return [_raw];
     final words=_samples[_raw]?.split(' ')??const <String>[];
     final includeRaw = _mode['type'] != 'pinyin_t9' && words.isEmpty;
-    return {...words, if (includeRaw) _raw, ..._singles.split('').take(_more?_singles.length:26)}.toList();
+    final list = {...words, if (includeRaw) _raw, ..._singles.split('').take(_more?_singles.length:26)}.toList();
+    if (_demoted.isNotEmpty) {
+      final normal = [for (final w in list) if (!_demoted.contains(w)) w];
+      final demoted = [for (final w in list) if (_demoted.contains(w)) w];
+      return [...normal, ...demoted];
+    }
+    return list;
   }
 
   @override
@@ -56,6 +63,9 @@ class MockBoximeBridge implements BoximeBridge {
           _raw = ['ni', 'mi'][input['index'] as int];
         }
       case 'select_candidate':commit=_choices[input['index'] as int];
+      case 'demote_candidate':
+        final idx = input['index'] as int;
+        if (idx >= 0 && idx < _choices.length) _demoted.add(_choices[idx]);
       case 'space':commit=_choices.firstOrNull??' ';
       case 'enter':
         commit = _raw.isEmpty
@@ -82,7 +92,9 @@ class MockBoximeBridge implements BoximeBridge {
   @override
   EngineSnapshot? pollAi()=>null;
   @override
-  bool resetLearning()=>true;
+  bool resetLearning(){ _demoted.clear(); return true; }
+  @override
+  bool updateConfig(Json configPatch)=>true;
   @override
   void dispose(){}
 

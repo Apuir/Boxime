@@ -25,6 +25,7 @@ char *boxime_engine_handle_input(BoximeHandle *handle, const char *input_json);
 /* NULL when no refinement is ready. */
 char *boxime_engine_poll_ai(BoximeHandle *handle);
 bool boxime_engine_reset_learning(BoximeHandle *handle);
+bool boxime_engine_update_config(BoximeHandle *handle, const char *config_json);
 char *boxime_layout_build(const char *kind_json, const char *prefs_json, const char *punct_json);
 char *boxime_theme_palette(const char *style_json, bool dark, uint32_t seed_argb);
 /* Coordinates and sizes are in pixels. Positive dy points upwards. */

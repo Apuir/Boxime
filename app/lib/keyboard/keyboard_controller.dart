@@ -4,11 +4,15 @@ import 'package:flutter/widgets.dart';
 
 import '../ffi/boxime_ffi.dart';
 import '../ime/ime_host_channel.dart';
+import '../models/custom_theme.dart';
 import '../models/engine.dart';
 import '../models/layout.dart';
 import '../models/settings.dart';
 import '../settings/clipboard_store.dart';
+import '../settings/log_buffer.dart';
+import '../settings/phrase_store.dart';
 import '../settings/settings_store.dart';
+import '../settings/sms_code_store.dart';
 
 enum ShiftMode { off, once, capsLock }
 
@@ -18,6 +22,8 @@ enum KeyboardOverlay {
   toolDrawer,
   toolbarCustomize,
   clipboardPanel,
+  phrasePanel,
+  textEditPanel,
   resizeMode,
 }
 
@@ -30,6 +36,10 @@ class KeyboardController extends ChangeNotifier {
   final bool _ownsSettingsStore;
   final BoximeClipboardStore _clipboardStore;
   final bool _ownsClipboardStore;
+  final BoximePhraseStore _phraseStore;
+  final bool _ownsPhraseStore;
+  final BoximeSmsCodeStore _smsCodeStore;
+  final bool _ownsSmsCodeStore;
 
   KeyboardController(
     this.bridge,
@@ -37,6 +47,8 @@ class KeyboardController extends ChangeNotifier {
     bool dark = false,
     BoximeSettingsStore? settingsStore,
     BoximeClipboardStore? clipboardStore,
+    BoximePhraseStore? phraseStore,
+    BoximeSmsCodeStore? smsCodeStore,
     HostDisplayMetrics? initialMetrics,
   })  : _platformDark = dark,
         _ownsSettingsStore = settingsStore == null,
@@ -49,10 +61,19 @@ class KeyboardController extends ChangeNotifier {
             BoximeClipboardStore(
               transport: SharedMemoryClipboardHub().connect('local'),
             ),
+        _ownsPhraseStore = phraseStore == null,
+        _phraseStore = phraseStore ??
+            BoximePhraseStore(
+              transport: SharedMemoryPhraseHub().connect('local'),
+            ),
+        _ownsSmsCodeStore = smsCodeStore == null,
+        _smsCodeStore = smsCodeStore ?? BoximeSmsCodeStore(bindPlatform: false),
         _hostMetrics = initialMetrics ?? const HostDisplayMetrics() {
     _applySettingsSnapshot(_settingsStore.settings, notify: false, syncNative: false);
     _settingsStore.addListener(_onSettingsStoreChanged);
-    _clipboardStore.addListener(_onClipboardStoreChanged);
+    _clipboardStore.addListener(_onAuxStoreChanged);
+    _phraseStore.addListener(_onAuxStoreChanged);
+    _smsCodeStore.addListener(_onAuxStoreChanged);
     _loadLayout();
     snapshot = bridge.setMode(_mode);
   }
@@ -69,6 +90,7 @@ class KeyboardController extends ChangeNotifier {
 
   LayoutPreferences preferences = const LayoutPreferences();
   ThemeStyle style = ThemeStyle.craft;
+  String selectedThemeId = BuiltinThemePresets.craftId;
   bool _platformDark;
   bool _dark = false;
   late ThemePalette palette;
@@ -77,7 +99,12 @@ class KeyboardController extends ChangeNotifier {
   int fastUs = 0;
 
   HostDisplayMetrics _hostMetrics;
+  InputBehaviorSettings _lastAppliedInputBehavior = const InputBehaviorSettings();
   bool _sessionDockOverride = false;
+  OrientationGeometry? _resizeBackupGeometry;
+  bool _resizeBackupLandscape = false;
+  int? _actionCandidateIndex;
+  bool _textEditSelecting = false;
   String? _statusNotice;
   Timer? _noticeTimer;
   Timer? _poll;
@@ -86,7 +113,11 @@ class KeyboardController extends ChangeNotifier {
 
   BoximeSettingsStore get settingsStore => _settingsStore;
   BoximeClipboardStore get clipboardStore => _clipboardStore;
+  BoximePhraseStore get phraseStore => _phraseStore;
+  BoximeSmsCodeStore get smsCodeStore => _smsCodeStore;
   List<ClipboardEntry> get clipboardItems => _clipboardStore.items;
+  List<PhraseEntry> get phraseItems => _phraseStore.items;
+  ActiveSmsCode? get activeSmsCode => _smsCodeStore.activeCode;
   BoximeSettings get settings => _settingsStore.settings;
   HostDisplayMetrics get hostMetrics => _hostMetrics;
   bool get isLandscape => _hostMetrics.isLandscape;
@@ -100,6 +131,20 @@ class KeyboardController extends ChangeNotifier {
   KeyboardKind get baseLayout => english ? KeyboardKind.qwerty : _chinese;
   List<KeyboardKind> get navStack => List.unmodifiable(_navStack);
   String? get statusNotice => _statusNotice;
+  int? get actionCandidateIndex => _actionCandidateIndex;
+  Candidate? get actionCandidate {
+    final idx = _actionCandidateIndex;
+    if (idx == null || idx < 0 || idx >= snapshot.candidates.length) return null;
+    return snapshot.candidates[idx];
+  }
+  bool get textEditSelecting => _textEditSelecting;
+
+  double get activeFontScale {
+    for (final t in settings.customThemes) {
+      if (t.id == selectedThemeId) return t.fontScale;
+    }
+    return 1.0;
+  }
 
   OrientationGeometry get activeGeometry =>
       settings.geometry.forOrientation(isLandscape: isLandscape);
@@ -139,9 +184,19 @@ class KeyboardController extends ChangeNotifier {
     _applySettingsSnapshot(_settingsStore.settings, notify: true, syncNative: true);
   }
 
-  void _onClipboardStoreChanged() {
+  void _onAuxStoreChanged() {
     if (_disposed) return;
     notifyListeners();
+  }
+
+  void _rebuildPalette() {
+    palette = BuiltinThemePresets.resolve(
+      themeId: selectedThemeId,
+      dark: _dark,
+      seedArgb: _hostMetrics.dynamicSeedArgb,
+      customThemes: settings.customThemes,
+      nativePalette: (st, d, {int seed = dynamicSeed}) => bridge.palette(st, d, seed: seed),
+    );
   }
 
   void _applySettingsSnapshot(
@@ -150,12 +205,10 @@ class KeyboardController extends ChangeNotifier {
     required bool syncNative,
   }) {
     final nextDark = s.resolveDark(_platformDark);
-    final styleChanged = style != s.themeStyle || _dark != nextDark;
     style = s.themeStyle;
+    selectedThemeId = s.selectedThemeId;
     _dark = nextDark;
-    if (styleChanged || !notify) {
-      palette = bridge.palette(style, _dark);
-    }
+    _rebuildPalette();
 
     final prefsChanged = preferences.schemaSwitchOnRight != s.layoutPreferences.schemaSwitchOnRight ||
         preferences.showDot != s.layoutPreferences.showDot ||
@@ -165,6 +218,25 @@ class KeyboardController extends ChangeNotifier {
         preferences.t9SidebarSymbols != s.layoutPreferences.t9SidebarSymbols ||
         preferences.numberSidebarSymbols != s.layoutPreferences.numberSidebarSymbols;
     preferences = s.layoutPreferences;
+
+    final engineBehaviorChanged =
+        _lastAppliedInputBehavior.enableAbbreviation != s.inputBehavior.enableAbbreviation ||
+            _lastAppliedInputBehavior.enableTypoCorrection != s.inputBehavior.enableTypoCorrection ||
+            _lastAppliedInputBehavior.fuzzyZhZ != s.inputBehavior.fuzzyZhZ ||
+            _lastAppliedInputBehavior.fuzzyChC != s.inputBehavior.fuzzyChC ||
+            _lastAppliedInputBehavior.fuzzyShS != s.inputBehavior.fuzzyShS ||
+            _lastAppliedInputBehavior.fuzzyAnAng != s.inputBehavior.fuzzyAnAng ||
+            _lastAppliedInputBehavior.fuzzyEnEng != s.inputBehavior.fuzzyEnEng ||
+            _lastAppliedInputBehavior.fuzzyInIng != s.inputBehavior.fuzzyInIng ||
+            _lastAppliedInputBehavior.fuzzyNL != s.inputBehavior.fuzzyNL;
+    final halfWidthChanged =
+        _lastAppliedInputBehavior.halfWidthPunctuation != s.inputBehavior.halfWidthPunctuation;
+    if (engineBehaviorChanged || halfWidthChanged || !notify) {
+      _lastAppliedInputBehavior = s.inputBehavior;
+      if (engineBehaviorChanged || !notify) {
+        bridge.updateConfig(s.inputBehavior.toEngineConfigPatch());
+      }
+    }
 
     final slotChanged = _chinese != s.chineseSlot;
     _chinese = s.chineseSlot;
@@ -176,7 +248,7 @@ class KeyboardController extends ChangeNotifier {
       snapshot = bridge.setMode(_mode);
     }
 
-    if (notify && (prefsChanged || slotChanged)) {
+    if (notify && (prefsChanged || slotChanged || halfWidthChanged)) {
       _loadLayout();
     }
     if (syncNative) {
@@ -196,7 +268,11 @@ class KeyboardController extends ChangeNotifier {
   }
 
   void _loadLayout() {
-    spec = bridge.layout(kind, preferences, halfWidth: english);
+    spec = bridge.layout(
+      kind,
+      preferences,
+      halfWidth: english || settings.inputBehavior.halfWidthPunctuation,
+    );
   }
 
   void setPlatformBrightness(bool isDark) {
@@ -205,7 +281,7 @@ class KeyboardController extends ChangeNotifier {
     final nextDark = settings.resolveDark(_platformDark);
     if (nextDark != _dark) {
       _dark = nextDark;
-      palette = bridge.palette(style, _dark);
+      _rebuildPalette();
       notifyListeners();
     }
   }
@@ -213,12 +289,20 @@ class KeyboardController extends ChangeNotifier {
   void updateHostMetrics(HostDisplayMetrics metrics) {
     if (_hostMetrics == metrics) return;
     final orientationChanged = _hostMetrics.isLandscape != metrics.isLandscape;
+    final seedChanged = _hostMetrics.dynamicSeedArgb != metrics.dynamicSeedArgb;
     _hostMetrics = metrics;
+    if (seedChanged) {
+      _rebuildPalette();
+    }
     if (orientationChanged) {
       _sessionDockOverride = false;
       if (overlay == KeyboardOverlay.resizeMode) {
         overlay = KeyboardOverlay.none;
       }
+      BoximeLogBuffer.instance.log(
+        'Viewport',
+        'orientation=${metrics.isLandscape ? "landscape" : "portrait"} ${metrics.screenWidthDp.round()}x${metrics.screenHeightDp.round()}',
+      );
       _syncNativeWindow();
     }
     notifyListeners();
@@ -226,11 +310,13 @@ class KeyboardController extends ChangeNotifier {
 
   void appearance(ThemeStyle value, bool night) {
     style = value;
+    selectedThemeId = value.wire;
     _dark = night;
-    palette = bridge.palette(style, _dark);
+    _rebuildPalette();
     _settingsStore.update(
       (s) => s.copyWith(
         themeStyle: value,
+        selectedThemeId: value.wire,
         darkMode: night ? BoximeThemeMode.dark : BoximeThemeMode.light,
       ),
     );
@@ -242,19 +328,29 @@ class KeyboardController extends ChangeNotifier {
   }
 
   void setThemeStyle(ThemeStyle value) {
-    _settingsStore.update((s) => s.copyWith(themeStyle: value));
+    _settingsStore.update((s) => s.copyWith(themeStyle: value, selectedThemeId: value.wire));
+  }
+
+  void selectThemeById(String themeId) {
+    final matchingStyle = switch (themeId) {
+      BuiltinThemePresets.classicId => ThemeStyle.classicCrisp,
+      BuiltinThemePresets.dynamicId => ThemeStyle.dynamic,
+      _ => ThemeStyle.craft,
+    };
+    _settingsStore.update(
+      (s) => s.copyWith(themeStyle: matchingStyle, selectedThemeId: themeId),
+    );
   }
 
   void cycleThemeStyle() {
-    const order = [ThemeStyle.craft, ThemeStyle.classicCrisp, ThemeStyle.dynamic];
-    final next = order[(order.indexOf(style) + 1) % order.length];
-    setThemeStyle(next);
-    final label = switch (next) {
-      ThemeStyle.craft => '纸箱质感',
-      ThemeStyle.classicCrisp => '经典利落',
-      ThemeStyle.dynamic => '动态取色',
-    };
-    showNotice('已切换主题：$label');
+    final ids = [
+      ...BuiltinThemePresets.allIds,
+      for (final t in settings.customThemes) t.id,
+    ];
+    final idx = ids.indexOf(selectedThemeId);
+    final nextId = ids[(idx + 1) % ids.length];
+    selectThemeById(nextId);
+    showNotice('已切换主题：${BuiltinThemePresets.labelFor(nextId, settings.customThemes)}');
   }
 
   void customize(LayoutPreferences prefs) {
@@ -262,6 +358,12 @@ class KeyboardController extends ChangeNotifier {
     _loadLayout();
     _settingsStore.update((s) => s.copyWith(layoutPreferences: prefs));
     notifyListeners();
+  }
+
+  void resetUserLearning() {
+    final ok = bridge.resetLearning();
+    BoximeLogBuffer.instance.log('Engine', 'reset_user_learning=$ok');
+    showNotice(ok ? '本地学习词库已重置' : '重置失败');
   }
 
   void showNotice(String message) {
@@ -282,8 +384,6 @@ class KeyboardController extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Commits all pending composed segments cleanly without ever dumping raw T9
-  /// keypad digits into the target text field.
   void _commitPendingComposing() {
     _poll?.cancel();
     for (var guard = 0; guard < 16 && snapshot.rawInput.isNotEmpty; guard++) {
@@ -307,6 +407,11 @@ class KeyboardController extends ChangeNotifier {
   void _flushComposing({required bool commitRawForAscii}) {
     if (snapshot.rawInput.isEmpty) return;
     _poll?.cancel();
+    if (!settings.inputBehavior.commitOnSwitch) {
+      snapshot = bridge.handleInput({'kind': 'clear'});
+      editor.setComposingText('');
+      return;
+    }
     if (commitRawForAscii && (english || _chinese == KeyboardKind.qwerty)) {
       final result = bridge.handleInput({'kind': 'enter'});
       snapshot = result;
@@ -353,7 +458,6 @@ class KeyboardController extends ChangeNotifier {
       }
     }
     if (next != KeyboardKind.symbol) {
-      // Commercial IME safety rule: leaving the symbol panel always resets lock.
       symbolLocked = false;
     }
     if (next == KeyboardKind.t9 || next == KeyboardKind.qwerty) {
@@ -401,8 +505,6 @@ class KeyboardController extends ChangeNotifier {
     switchLayout(KeyboardKind.qwerty, preserveLanguage: true, pushHistory: false);
   }
 
-  /// Pops one level along the keyboard navigation stack without losing the active
-  /// Chinese/English language slot.
   void popLayout() {
     if (_navStack.isNotEmpty) {
       final previous = _navStack.removeLast();
@@ -459,10 +561,12 @@ class KeyboardController extends ChangeNotifier {
     }
   }
 
-  /// Opens or closes an overlay panel without modifying the active language slot
-  /// or keyboard navigation stack.
   void setOverlay(KeyboardOverlay next) {
     if (overlay == next) return;
+    _actionCandidateIndex = null;
+    if (next != KeyboardOverlay.textEditPanel) {
+      _textEditSelecting = false;
+    }
     final wasResize = overlay == KeyboardOverlay.resizeMode;
     if (next != KeyboardOverlay.none &&
         next != KeyboardOverlay.candidateGrid &&
@@ -472,12 +576,78 @@ class KeyboardController extends ChangeNotifier {
     overlay = next;
     final isResize = overlay == KeyboardOverlay.resizeMode;
     if (wasResize && !isResize) {
+      _resizeBackupGeometry = null;
       unawaited(_settingsStore.flush());
     }
     if (wasResize != isResize) {
       _syncNativeWindow();
     }
     notifyListeners();
+  }
+
+  void openCandidateActions(int index) {
+    if (index < 0 || index >= snapshot.candidates.length) return;
+    editor.performHaptic();
+    _actionCandidateIndex = index;
+    notifyListeners();
+  }
+
+  void closeCandidateActions() {
+    if (_actionCandidateIndex == null) return;
+    _actionCandidateIndex = null;
+    notifyListeners();
+  }
+
+  void demoteActionCandidate() {
+    final idx = _actionCandidateIndex;
+    final target = actionCandidate;
+    if (idx == null || target == null) return;
+    _actionCandidateIndex = null;
+    editor.performHaptic();
+    input({'kind': 'demote_candidate', 'index': idx});
+    showNotice('已降权「${target.text}」');
+  }
+
+  void copyActionCandidate() {
+    final target = actionCandidate;
+    if (target == null) return;
+    _actionCandidateIndex = null;
+    editor.performHaptic();
+    unawaited(_clipboardStore.copyText(target.text));
+    showNotice('已复制「${target.text}」');
+  }
+
+  void toggleTextEditPanel() {
+    if (overlay == KeyboardOverlay.textEditPanel) {
+      setOverlay(KeyboardOverlay.none);
+    } else {
+      _textEditSelecting = false;
+      setOverlay(KeyboardOverlay.textEditPanel);
+    }
+  }
+
+  void toggleTextEditSelection() {
+    editor.performHaptic();
+    _textEditSelecting = !_textEditSelecting;
+    notifyListeners();
+  }
+
+  void runTextEditCommand(String command) {
+    editor.performHaptic();
+    if (snapshot.rawInput.isNotEmpty) {
+      _flushComposing(commitRawForAscii: false);
+    }
+    final isNav = command == 'left' ||
+        command == 'right' ||
+        command == 'up' ||
+        command == 'down' ||
+        command == 'moveHome' ||
+        command == 'moveEnd';
+    editor.performTextEditCommand(command, extendSelection: isNav && _textEditSelecting);
+    if (command == 'cut' || command == 'copy' || command == 'paste') {
+      _textEditSelecting = false;
+      notifyListeners();
+    }
   }
 
   void toggleToolDrawer() {
@@ -499,6 +669,15 @@ class KeyboardController extends ChangeNotifier {
     }
   }
 
+  void togglePhrasePanel() {
+    if (overlay == KeyboardOverlay.phrasePanel) {
+      setOverlay(KeyboardOverlay.none);
+    } else {
+      unawaited(_phraseStore.refresh());
+      setOverlay(KeyboardOverlay.phrasePanel);
+    }
+  }
+
   void pasteClipboardEntry(ClipboardEntry entry) {
     editor.performHaptic();
     if (snapshot.rawInput.isNotEmpty) {
@@ -508,6 +687,32 @@ class KeyboardController extends ChangeNotifier {
     setOverlay(KeyboardOverlay.none);
   }
 
+  void pastePhraseEntry(PhraseEntry entry) {
+    editor.performHaptic();
+    if (snapshot.rawInput.isNotEmpty) {
+      _flushComposing(commitRawForAscii: false);
+    }
+    editor.commitText(entry.text);
+    setOverlay(KeyboardOverlay.none);
+  }
+
+  void commitActiveSmsCode() {
+    final active = activeSmsCode;
+    if (active == null) return;
+    editor.performHaptic();
+    if (snapshot.rawInput.isNotEmpty) {
+      _flushComposing(commitRawForAscii: false);
+    }
+    editor.commitSmsCode(active.code);
+    unawaited(_smsCodeStore.consume());
+    notifyListeners();
+  }
+
+  void dismissActiveSmsCode() {
+    unawaited(_smsCodeStore.consume());
+    notifyListeners();
+  }
+
   void toggleClipboardPin(String id) => unawaited(_clipboardStore.togglePin(id));
 
   void deleteClipboardEntry(String id) => unawaited(_clipboardStore.deleteItem(id));
@@ -515,9 +720,35 @@ class KeyboardController extends ChangeNotifier {
   void clearClipboardEntries({bool includePinned = false}) =>
       unawaited(_clipboardStore.clearItems(includePinned: includePinned));
 
-  void enterResizeMode() => setOverlay(KeyboardOverlay.resizeMode);
+  void enterResizeMode() {
+    _resizeBackupGeometry = activeGeometry;
+    _resizeBackupLandscape = isLandscape;
+    setOverlay(KeyboardOverlay.resizeMode);
+  }
 
-  void exitResizeMode() => setOverlay(KeyboardOverlay.none);
+  void cancelResizeMode() {
+    final backup = _resizeBackupGeometry;
+    final landscape = _resizeBackupLandscape;
+    _resizeBackupGeometry = null;
+    if (backup != null) {
+      _settingsStore.update(
+        (s) => s.copyWith(
+          geometry: s.geometry.updateForOrientation(
+            isLandscape: landscape,
+            geometry: backup,
+          ),
+        ),
+        persistImmediately: true,
+      );
+    }
+    setOverlay(KeyboardOverlay.none);
+    _syncNativeWindow();
+  }
+
+  void exitResizeMode() {
+    _resizeBackupGeometry = null;
+    setOverlay(KeyboardOverlay.none);
+  }
 
   void executeNavBarAction(NavBarAction action) {
     switch (action) {
@@ -527,6 +758,12 @@ class KeyboardController extends ChangeNotifier {
       case NavBarAction.clipboard:
         editor.performHaptic();
         toggleClipboardPanel();
+      case NavBarAction.phrases:
+        editor.performHaptic();
+        togglePhrasePanel();
+      case NavBarAction.textEdit:
+        editor.performHaptic();
+        toggleTextEditPanel();
       case NavBarAction.symbol:
         executeTool(BoximeToolId.symbol);
       case NavBarAction.number:
@@ -580,10 +817,14 @@ class KeyboardController extends ChangeNotifier {
         editor.dismissKeyboard();
       case BoximeToolId.clipboard:
         toggleClipboardPanel();
+      case BoximeToolId.phrases:
+        togglePhrasePanel();
+      case BoximeToolId.textEdit:
+        toggleTextEditPanel();
       case BoximeToolId.voice:
-        showNotice('离线语音输入将在阶段 4 接入');
+        showNotice('离线语音输入将在下一阶段接入');
       case BoximeToolId.handwriting:
-        showNotice('手写输入将在阶段 4 接入');
+        showNotice('手写输入将在下一阶段接入');
     }
   }
 
@@ -819,8 +1060,6 @@ class KeyboardController extends ChangeNotifier {
           if (english) {
             input({...data, 'ch': upper});
           } else {
-            // Commercial Chinese 26-key invariant: Shift/CapsLock + letter
-            // commits literal uppercase ASCII instead of decoding into pinyin.
             input({'kind': 'commit_text', 'text': upper});
           }
         } else {
@@ -853,16 +1092,23 @@ class KeyboardController extends ChangeNotifier {
   void input(Json key) {
     final kindTag = key['kind'];
     final composing = snapshot.rawInput.isNotEmpty;
+    _actionCandidateIndex = null;
     if (overlay == KeyboardOverlay.toolDrawer ||
         overlay == KeyboardOverlay.toolbarCustomize ||
-        overlay == KeyboardOverlay.clipboardPanel) {
+        overlay == KeyboardOverlay.clipboardPanel ||
+        overlay == KeyboardOverlay.phrasePanel ||
+        overlay == KeyboardOverlay.textEditPanel) {
       overlay = KeyboardOverlay.none;
     }
     if (!composing && kindTag == 'backspace') {
       editor.deleteSurroundingText();
     }
     if (!composing && kindTag == 'enter') {
-      editor.performEditorAction();
+      if (settings.inputBehavior.enterFollowsEditorAction) {
+        editor.performEditorAction();
+      } else {
+        editor.commitText('\n');
+      }
       return;
     }
     _poll?.cancel();
@@ -879,8 +1125,17 @@ class KeyboardController extends ChangeNotifier {
         editor.moveCursor(-(key['close'] as String).characters.length);
       }
     }
+    final previewMode = settings.inputBehavior.previewMode;
     if (frame.preedit.isNotEmpty || (composing && (commit == null || commit.isEmpty))) {
-      editor.setComposingText(frame.preedit);
+      final previewText = switch (previewMode) {
+        ComposingPreviewMode.none => '',
+        ComposingPreviewMode.rawPinyin => frame.preedit,
+        ComposingPreviewMode.firstCandidate =>
+          frame.candidates.isNotEmpty ? frame.candidates.first.text : frame.preedit,
+      };
+      if (previewMode != ComposingPreviewMode.none || composing) {
+        editor.setComposingText(previewText);
+      }
     }
     if (frame.candidates.isEmpty || kindTag == 'select_candidate' || !isComposingLayout) {
       if (overlay == KeyboardOverlay.candidateGrid) {
@@ -904,7 +1159,6 @@ class KeyboardController extends ChangeNotifier {
       _poll = Timer.periodic(const Duration(milliseconds: 5), (timer) {
         final refined = bridge.pollAi();
         if (timer.tick >= 24) timer.cancel();
-        // A refinement may update ranks but must never replay a commit.
         if (refined == null || refined.generation != snapshot.generation) return;
         timer.cancel();
         if (!isComposingLayout) return;
@@ -917,13 +1171,34 @@ class KeyboardController extends ChangeNotifier {
     }
   }
 
-  void resetSession({bool clearEditorComposing = false}) {
+  void setLeftContext(String context) {
+    if (snapshot.rawInput.isNotEmpty) return;
+    bridge.handleInput({'kind': 'set_context', 'left_context': context});
+  }
+
+  void onExternalCursorMoved() {
+    if (snapshot.rawInput.isEmpty) return;
     _poll?.cancel();
+    _actionCandidateIndex = null;
+    snapshot = bridge.handleInput({'kind': 'clear'});
+    if (overlay == KeyboardOverlay.candidateGrid) {
+      overlay = KeyboardOverlay.none;
+    }
+    notifyListeners();
+  }
+
+  void resetSession({bool clearEditorComposing = false, String? leftContext}) {
+    _poll?.cancel();
+    _actionCandidateIndex = null;
+    _textEditSelecting = false;
     final wasResize = overlay == KeyboardOverlay.resizeMode;
     if (clearEditorComposing && snapshot.rawInput.isNotEmpty) {
       editor.setComposingText('');
     }
     bridge.handleInput({'kind': 'clear'});
+    if (leftContext != null && leftContext.isNotEmpty) {
+      bridge.handleInput({'kind': 'set_context', 'left_context': leftContext});
+    }
     snapshot = EngineSnapshot(mode: _mode);
     overlay = KeyboardOverlay.none;
     shiftMode = ShiftMode.off;
@@ -942,13 +1217,13 @@ class KeyboardController extends ChangeNotifier {
     _poll?.cancel();
     _noticeTimer?.cancel();
     _settingsStore.removeListener(_onSettingsStoreChanged);
-    _clipboardStore.removeListener(_onClipboardStoreChanged);
-    if (_ownsSettingsStore) {
-      _settingsStore.dispose();
-    }
-    if (_ownsClipboardStore) {
-      _clipboardStore.dispose();
-    }
+    _clipboardStore.removeListener(_onAuxStoreChanged);
+    _phraseStore.removeListener(_onAuxStoreChanged);
+    _smsCodeStore.removeListener(_onAuxStoreChanged);
+    if (_ownsSettingsStore) _settingsStore.dispose();
+    if (_ownsClipboardStore) _clipboardStore.dispose();
+    if (_ownsPhraseStore) _phraseStore.dispose();
+    if (_ownsSmsCodeStore) _smsCodeStore.dispose();
     bridge.dispose();
     super.dispose();
   }

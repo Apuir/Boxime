@@ -27,6 +27,9 @@ class _TestEditorHost implements EditorHost {
   void commitText(String text) => commits.add(text);
 
   @override
+  void commitSmsCode(String code) => commits.add(code);
+
+  @override
   void deleteSurroundingText({int before = 1, int after = 0}) => deletes += before;
 
   @override
@@ -34,6 +37,9 @@ class _TestEditorHost implements EditorHost {
 
   @override
   void performEditorAction() => editorActions += 1;
+
+  @override
+  void performTextEditCommand(String command, {bool extendSelection = false}) {}
 
   @override
   void performHaptic() => haptics += 1;
@@ -584,6 +590,19 @@ void main() {
       expect(pinnedZ.candidates.any((c) => c.text == '怎么' || c.text == '智能' || c.text == '咱们'), isTrue);
       expect(pinnedZ.possibleSyllables.map((s) => s.syllable).toList(), containsAll(['m', 'n', 'o']));
 
+      // Regression: 96 + pin 'y' must keep preedit as pinned "y'..." and NEVER rewrite to "you'o"!
+      bridge.handleInput({'kind': 'clear'});
+      for (final d in [9, 6]) {
+        snap = bridge.handleInput({'kind': 't9_digit', 'digit': d});
+      }
+      final yIdx = snap.possibleSyllables.indexWhere((s) => s.syllable == 'y');
+      expect(yIdx, greaterThanOrEqualTo(0));
+      final pinnedY = bridge.handleInput({'kind': 'select_possible_syllable', 'index': yIdx});
+      expect(pinnedY.candidates, isNotEmpty);
+      expect(pinnedY.preedit, startsWith("y'"));
+      expect(pinnedY.preedit, isNot(equals("you'o")));
+      expect(pinnedY.candidates.first.text, isNot(equals('有哦')));
+
       // Live T9 decoding: 64426 -> 你好 (ni'hao), 9436 -> 真 (zhen)
       bridge.handleInput({'kind': 'clear'});
       for (final d in [6, 4, 4, 2, 6]) {
@@ -598,6 +617,37 @@ void main() {
       }
       expect(snap.candidates.first.text, '真');
       expect(snap.preedit, 'zhen');
+
+      // Live T9 3-key restraint: 766 / 966 must NEVER output 1-digit sentence junk ("破嗯"/"我嗯").
+      bridge.handleInput({'kind': 'clear'});
+      for (final d in [7, 6, 6]) {
+        snap = bridge.handleInput({'kind': 't9_digit', 'digit': d});
+      }
+      expect(snap.candidates.any((c) => c.text == '破嗯' || c.text == '破哦'), isFalse);
+
+      bridge.handleInput({'kind': 'clear'});
+      for (final d in [9, 6, 6]) {
+        snap = bridge.handleInput({'kind': 't9_digit', 'digit': d});
+      }
+      expect(snap.candidates.any((c) => c.text == '我嗯' || c.text == '我哦'), isFalse);
+
+      // Live Qwerty honest preedit & exact single-syllable typo protection.
+      bridge.setMode({'type': 'pinyin_qwerty'});
+      for (final (word, expectedTop, expectedPreedit) in const [
+        ('bo', '播', 'bo'),
+        ('pi', '皮', 'pi'),
+        ('ga', '尬', 'ga'),
+        ('zongguo', '中国', "zong'guo"),
+        ('jtian', '今天', "j'tian"),
+        ('pom', '破灭', "po'm"),
+      ]) {
+        bridge.handleInput({'kind': 'clear'});
+        for (final ch in word.split('')) {
+          snap = bridge.handleInput({'kind': 'char', 'ch': ch});
+        }
+        expect(snap.candidates.first.text, expectedTop, reason: 'Qwerty $word top candidate');
+        expect(snap.preedit, expectedPreedit, reason: 'Qwerty $word honest preedit');
+      }
 
       // Live English raw-head invariant: hel -> hel
       bridge.setMode({'type': 'english'});

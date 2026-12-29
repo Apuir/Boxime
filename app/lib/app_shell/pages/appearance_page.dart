@@ -1,18 +1,22 @@
 import 'package:flutter/material.dart';
 
 import '../../ffi/boxime_ffi.dart';
+import '../../models/custom_theme.dart';
 import '../../models/layout.dart';
 import '../../models/settings.dart';
 import '../../settings/settings_store.dart';
+import 'theme_editor_page.dart';
 
 class AppearanceSettingsPage extends StatelessWidget {
   final BoximeSettingsStore store;
   final BoximeBridge bridge;
+  final int dynamicSeedArgb;
 
   const AppearanceSettingsPage({
     super.key,
     required this.store,
     required this.bridge,
+    this.dynamicSeedArgb = dynamicSeed,
   });
 
   @override
@@ -23,40 +27,171 @@ class AppearanceSettingsPage extends StatelessWidget {
       builder: (context, _) {
         final s = store.settings;
         final isDark = s.resolveDark(platformDark);
-        final previewPalette = bridge.palette(s.themeStyle, isDark);
+        final fb = s.feedback;
+        final previewPalette = BuiltinThemePresets.resolve(
+          themeId: s.selectedThemeId,
+          dark: isDark,
+          seedArgb: dynamicSeedArgb,
+          customThemes: s.customThemes,
+          nativePalette: (st, d, {int seed = dynamicSeed}) => bridge.palette(st, d, seed: seed),
+        );
+
+        void openNewTheme() {
+          final id = 'custom_${DateTime.now().millisecondsSinceEpoch}';
+          final spec = CustomThemeSpec.fromPalette(
+            id: id,
+            name: '自定义主题 ${s.customThemes.length + 1}',
+            palette: previewPalette,
+          );
+          Navigator.of(context).push(
+            MaterialPageRoute<void>(
+              builder: (_) => ThemeEditorPage(store: store, initial: spec, isNew: true),
+            ),
+          );
+        }
+
+        void selectBuiltin(String id, ThemeStyle style) {
+          store.update((cur) => cur.copyWith(themeStyle: style, selectedThemeId: id));
+        }
+
         return Scaffold(
-          appBar: AppBar(title: const Text('外观与主题')),
+          appBar: AppBar(
+            title: const Text('外观与主题'),
+            actions: [
+              TextButton.icon(
+                key: const Key('create_custom_theme_btn'),
+                onPressed: openNewTheme,
+                icon: const Icon(Icons.add_rounded, size: 18),
+                label: const Text('新建主题'),
+              ),
+            ],
+          ),
           body: ListView(
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
             children: [
-              _PalettePreviewCard(palette: previewPalette, style: s.themeStyle, dark: isDark),
+              _PalettePreviewCard(
+                palette: previewPalette,
+                label: BuiltinThemePresets.labelFor(s.selectedThemeId, s.customThemes),
+                dark: isDark,
+              ),
               const SizedBox(height: 16),
-              _SectionTitle('键盘主题风格'),
+              _SectionTitle('内置主题'),
               Card(
                 clipBehavior: Clip.antiAlias,
                 child: Column(
                   children: [
-                    for (final (style, title, subtitle) in const [
-                      (ThemeStyle.craft, '纸箱质感', '暖色微圆角键帽与轻浮阴影，默认商业质感'),
-                      (ThemeStyle.classicCrisp, '经典利落', '高对比方正键帽，极简无阴影'),
-                      (ThemeStyle.dynamic, '动态取色', '跟随主题强调色自动生成高对比色阶'),
+                    for (final (id, style, title, subtitle) in const [
+                      (BuiltinThemePresets.dynamicId, ThemeStyle.dynamic, '动态取色', '跟随系统 Material You 壁纸色自动生成高对比色阶'),
+                      (BuiltinThemePresets.craftId, ThemeStyle.craft, '纸箱质感', '暖色微圆角键帽与轻浮阴影'),
+                      (BuiltinThemePresets.classicId, ThemeStyle.classicCrisp, '经典利落', '高对比方正键帽，极简无阴影'),
+                      (BuiltinThemePresets.amoledId, ThemeStyle.craft, '暗夜黑', '深邃 OLED 黑底高对比暗色方案'),
+                      (BuiltinThemePresets.lightId, ThemeStyle.craft, '素白', '通透纯白键帽与清晰按下色阶'),
                     ])
                       ListTile(
                         title: Text(title),
                         subtitle: Text(subtitle),
                         trailing: Icon(
-                          s.themeStyle == style
+                          s.selectedThemeId == id
                               ? Icons.radio_button_checked_rounded
                               : Icons.radio_button_off_rounded,
-                          color: s.themeStyle == style
+                          color: s.selectedThemeId == id
                               ? Theme.of(context).colorScheme.primary
                               : null,
                         ),
-                        onTap: () => store.update((cur) => cur.copyWith(themeStyle: style)),
+                        onTap: () => selectBuiltin(id, style),
                       ),
                   ],
                 ),
               ),
+              const SizedBox(height: 16),
+              Row(
+                children: [
+                  Expanded(child: _SectionTitle('我的自定义主题（不限数量 · ${s.customThemes.length}）')),
+                  TextButton.icon(
+                    onPressed: openNewTheme,
+                    icon: const Icon(Icons.palette_outlined, size: 17),
+                    label: const Text('GUI 编辑器新建'),
+                  ),
+                ],
+              ),
+              if (s.customThemes.isEmpty)
+                Card(
+                  child: ListTile(
+                    leading: const Icon(Icons.auto_awesome_outlined),
+                    title: const Text('还没有自定义主题'),
+                    subtitle: const Text('点此打开应用内 GUI 主题编辑器，自由搭配背景、键帽、强调色与圆角'),
+                    onTap: openNewTheme,
+                  ),
+                )
+              else
+                Card(
+                  clipBehavior: Clip.antiAlias,
+                  child: Column(
+                    children: [
+                      for (final custom in s.customThemes)
+                        ListTile(
+                          leading: Container(
+                            width: 28,
+                            height: 28,
+                            decoration: BoxDecoration(
+                              color: Color(custom.keyboardBg),
+                              borderRadius: BorderRadius.circular(8),
+                              border: Border.all(color: Color(custom.accent), width: 2),
+                            ),
+                          ),
+                          title: Text(custom.name),
+                          subtitle: Text('圆角 ${custom.cornerRadiusDp.round()}dp · 字号 ${(custom.fontScale * 100).round()}%'),
+                          trailing: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              if (s.selectedThemeId == custom.id)
+                                Icon(Icons.check_circle_rounded, color: Theme.of(context).colorScheme.primary, size: 20),
+                              IconButton(
+                                tooltip: '编辑',
+                                onPressed: () => Navigator.of(context).push(
+                                  MaterialPageRoute<void>(
+                                    builder: (_) => ThemeEditorPage(
+                                      store: store,
+                                      initial: custom,
+                                      isNew: false,
+                                    ),
+                                  ),
+                                ),
+                                icon: const Icon(Icons.edit_outlined, size: 19),
+                              ),
+                              IconButton(
+                                tooltip: '复制',
+                                onPressed: () {
+                                  final copy = custom.copyWith(
+                                    id: 'custom_${DateTime.now().millisecondsSinceEpoch}',
+                                    name: '${custom.name} 副本',
+                                  );
+                                  store.update((cur) => cur.copyWith(customThemes: [...cur.customThemes, copy]));
+                                },
+                                icon: const Icon(Icons.copy_rounded, size: 18),
+                              ),
+                              IconButton(
+                                tooltip: '删除',
+                                onPressed: () {
+                                  store.update((cur) {
+                                    final next = cur.customThemes.where((t) => t.id != custom.id).toList();
+                                    return cur.copyWith(
+                                      customThemes: next,
+                                      selectedThemeId: cur.selectedThemeId == custom.id
+                                          ? BuiltinThemePresets.craftId
+                                          : cur.selectedThemeId,
+                                    );
+                                  });
+                                },
+                                icon: const Icon(Icons.delete_outline_rounded, size: 19),
+                              ),
+                            ],
+                          ),
+                          onTap: () => store.update((cur) => cur.copyWith(selectedThemeId: custom.id)),
+                        ),
+                    ],
+                  ),
+                ),
               const SizedBox(height: 16),
               _SectionTitle('深浅色模式'),
               Card(
@@ -84,6 +219,55 @@ class AppearanceSettingsPage extends StatelessWidget {
                   ],
                 ),
               ),
+              const SizedBox(height: 16),
+              _SectionTitle('键帽描边与间距'),
+              Card(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+                  child: Column(
+                    children: [
+                      SwitchListTile.adaptive(
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text('绘制键帽边框描边'),
+                        value: fb.keyBorderStroke,
+                        onChanged: (v) => store.update(
+                          (cur) => cur.copyWith(feedback: cur.feedback.copyWith(keyBorderStroke: v)),
+                        ),
+                      ),
+                      Row(
+                        children: [
+                          const Text('水平键距'),
+                          const Spacer(),
+                          Text('${fb.keyGapHorizontalDp.toStringAsFixed(1)} dp'),
+                        ],
+                      ),
+                      Slider(
+                        value: fb.keyGapHorizontalDp,
+                        min: 0,
+                        max: 8,
+                        onChanged: (v) => store.update(
+                          (cur) => cur.copyWith(feedback: cur.feedback.copyWith(keyGapHorizontalDp: v)),
+                        ),
+                      ),
+                      Row(
+                        children: [
+                          const Text('垂直键距'),
+                          const Spacer(),
+                          Text('${fb.keyGapVerticalDp.toStringAsFixed(1)} dp'),
+                        ],
+                      ),
+                      Slider(
+                        value: fb.keyGapVerticalDp,
+                        min: 0,
+                        max: 8,
+                        onChanged: (v) => store.update(
+                          (cur) => cur.copyWith(feedback: cur.feedback.copyWith(keyGapVerticalDp: v)),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
             ],
           ),
         );
@@ -94,23 +278,18 @@ class AppearanceSettingsPage extends StatelessWidget {
 
 class _PalettePreviewCard extends StatelessWidget {
   final ThemePalette palette;
-  final ThemeStyle style;
+  final String label;
   final bool dark;
 
   const _PalettePreviewCard({
     required this.palette,
-    required this.style,
+    required this.label,
     required this.dark,
   });
 
   @override
   Widget build(BuildContext context) {
     final p = palette;
-    final styleLabel = switch (style) {
-      ThemeStyle.craft => '纸箱质感',
-      ThemeStyle.classicCrisp => '经典利落',
-      ThemeStyle.dynamic => '动态取色',
-    };
     return Container(
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
@@ -124,7 +303,7 @@ class _PalettePreviewCard extends StatelessWidget {
           Row(
             children: [
               Text(
-                '$styleLabel · ${dark ? "深色" : "浅色"}',
+                '$label · ${dark ? "深色" : "浅色"}',
                 style: TextStyle(color: p.keyText, fontWeight: FontWeight.w700, fontSize: 13),
               ),
               const Spacer(),

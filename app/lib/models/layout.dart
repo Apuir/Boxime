@@ -106,6 +106,19 @@ class SymbolCategory {
 class ThemePalette {
   final Color keyboardBg,keyBg,functionKeyBg,keyPressed,keyText,hintText,accent,accentText,keyShadow;
   final double cornerRadiusDp,elevationDp;
+  const ThemePalette.direct({
+    required this.keyboardBg,
+    required this.keyBg,
+    required this.functionKeyBg,
+    required this.keyPressed,
+    required this.keyText,
+    required this.hintText,
+    required this.accent,
+    required this.accentText,
+    required this.keyShadow,
+    required this.cornerRadiusDp,
+    required this.elevationDp,
+  });
   ThemePalette.fromJson(Json j):keyboardBg=Color(j['keyboard_bg'] as int),keyBg=Color(j['key_bg'] as int),
     functionKeyBg=Color(j['function_key_bg'] as int),keyPressed=Color(j['key_pressed'] as int),
     keyText=Color(j['key_text'] as int),hintText=Color(j['hint_text'] as int),

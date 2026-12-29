@@ -87,6 +87,23 @@ class KeyboardResizeOverlay extends StatelessWidget {
                   child: ColoredBox(color: Colors.black.withValues(alpha: 0.14)),
                 ),
               ),
+              // Live preview of the opaque docked bottom chin & side backdrop that fills
+              // everything below the visible keyboard top down to the bottom of the screen.
+              Positioned(
+                left: 0,
+                right: 0,
+                top: visibleTop,
+                bottom: 0,
+                child: IgnorePointer(
+                  child: DecoratedBox(
+                    key: const Key('resize_docked_chin_preview'),
+                    decoration: BoxDecoration(
+                      color: p.keyboardBg,
+                      borderRadius: const BorderRadius.vertical(top: Radius.circular(18)),
+                    ),
+                  ),
+                ),
+              ),
               // Live scaled keyboard preview rendered at the exact target coordinates.
               Positioned(
                 left: left,
@@ -94,7 +111,7 @@ class KeyboardResizeOverlay extends StatelessWidget {
                 width: cardW,
                 height: fullH,
                 child: IgnorePointer(
-                  child: Opacity(opacity: 0.84, child: preview),
+                  child: Opacity(opacity: 0.88, child: preview),
                 ),
               ),
               // Resize frame wraps ONLY the visible keyboard surface (candidate bar to footer).
@@ -319,8 +336,8 @@ class _DockedControlsCard extends StatelessWidget {
     final orientLabel = controller.isLandscape ? '横屏' : '竖屏';
 
     return Container(
-      constraints: const BoxConstraints(maxWidth: 316),
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      constraints: const BoxConstraints(maxWidth: 360),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
       decoration: BoxDecoration(
         color: p.keyBg.withValues(alpha: 0.96),
         borderRadius: BorderRadius.circular(16),
@@ -368,25 +385,39 @@ class _DockedControlsCard extends StatelessWidget {
           Row(
             mainAxisSize: MainAxisSize.min,
             children: [
+              OutlinedButton(
+                key: const Key('resize_cancel_btn'),
+                style: OutlinedButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                  foregroundColor: p.keyText,
+                  side: BorderSide(color: p.keyShadow),
+                ),
+                onPressed: controller.cancelResizeMode,
+                child: const Text('取消'),
+              ),
+              const SizedBox(width: 6),
               OutlinedButton.icon(
                 style: OutlinedButton.styleFrom(
                   visualDensity: VisualDensity.compact,
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
                   foregroundColor: p.keyText,
                   side: BorderSide(color: p.keyShadow),
                 ),
                 onPressed: controller.resetActiveGeometry,
-                icon: const Icon(Icons.restart_alt_rounded, size: 16),
+                icon: const Icon(Icons.restart_alt_rounded, size: 15),
                 label: const Text('恢复默认'),
               ),
-              const SizedBox(width: 10),
+              const SizedBox(width: 6),
               FilledButton.icon(
                 style: FilledButton.styleFrom(
                   visualDensity: VisualDensity.compact,
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
                   backgroundColor: p.accent,
                   foregroundColor: p.accentText,
                 ),
                 onPressed: controller.exitResizeMode,
-                icon: const Icon(Icons.check_rounded, size: 16),
+                icon: const Icon(Icons.check_rounded, size: 15),
                 label: const Text('完成'),
               ),
             ],
@@ -419,7 +450,6 @@ class _FloatingResizeStage extends StatelessWidget {
     final p = controller.palette;
     final g = controller.activeGeometry;
     final isLandscape = controller.isLandscape;
-    const preeditH = PreeditStrip.height;
     final rect = g.resolveFloatingRect(
       containerWidth: stageW,
       containerHeight: stageH,
@@ -432,12 +462,8 @@ class _FloatingResizeStage extends StatelessWidget {
       1.0,
       stageH - topInset - bottomInset - OrientationGeometry.floatingEdgeMarginDp * 2,
     );
-    final visibleRect = Rect.fromLTWH(
-      rect.left,
-      rect.top + preeditH,
-      rect.width,
-      math.max(80.0, rect.height - preeditH),
-    );
+    // Floating cards render edge-to-edge without an idle top preedit strip.
+    final visibleRect = rect;
 
     return SizedBox(
       width: stageW,
@@ -603,6 +629,17 @@ class _FloatingResizeStage extends StatelessWidget {
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
                                   OutlinedButton(
+                                    key: const Key('floating_resize_cancel_btn'),
+                                    style: OutlinedButton.styleFrom(
+                                      visualDensity: VisualDensity.compact,
+                                      foregroundColor: p.keyText,
+                                      side: BorderSide(color: p.keyShadow),
+                                    ),
+                                    onPressed: controller.cancelResizeMode,
+                                    child: const Text('取消'),
+                                  ),
+                                  const SizedBox(width: 6),
+                                  OutlinedButton(
                                     style: OutlinedButton.styleFrom(
                                       visualDensity: VisualDensity.compact,
                                       foregroundColor: p.keyText,
@@ -611,7 +648,7 @@ class _FloatingResizeStage extends StatelessWidget {
                                     onPressed: controller.redockFloating,
                                     child: const Text('恢复停靠'),
                                   ),
-                                  const SizedBox(width: 8),
+                                  const SizedBox(width: 6),
                                   OutlinedButton(
                                     style: OutlinedButton.styleFrom(
                                       visualDensity: VisualDensity.compact,
@@ -619,9 +656,9 @@ class _FloatingResizeStage extends StatelessWidget {
                                       side: BorderSide(color: p.keyShadow),
                                     ),
                                     onPressed: controller.resetActiveGeometry,
-                                    child: const Text('恢复默认'),
+                                    child: const Text('默认'),
                                   ),
-                                  const SizedBox(width: 8),
+                                  const SizedBox(width: 6),
                                   FilledButton(
                                     style: FilledButton.styleFrom(
                                       visualDensity: VisualDensity.compact,

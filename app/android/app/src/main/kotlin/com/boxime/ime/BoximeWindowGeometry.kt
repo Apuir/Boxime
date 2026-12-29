@@ -43,7 +43,7 @@ data class NativeOrientationGeometry(
             floatingWidthDp = safeFloatW,
             floatingHeightDp = max(
                 FLOATING_MIN_HEIGHT_DP,
-                finiteOr(floatingHeightDp, if (isLandscape) 232f else 300f)
+                finiteOr(floatingHeightDp, if (isLandscape) 208f else 300f)
             ),
             floatingXFraction = finiteOr(floatingXFraction, 0.5f).coerceIn(0f, 1f),
             floatingYFraction = finiteOr(floatingYFraction, 0.85f).coerceIn(0f, 1f),
@@ -95,7 +95,7 @@ data class NativeOrientationGeometry(
             floatingEnabled = true,
             floatingAutoLandscape = true,
             floatingWidthDp = 0f,
-            floatingHeightDp = 232f,
+            floatingHeightDp = 208f,
             floatingXFraction = 0.5f,
             floatingYFraction = 0.88f,
         )
@@ -261,21 +261,27 @@ object BoximeWindowGeometry {
                 maxTopPx = maxTopPx,
             )
         } else {
-            val heightPx = (g.heightDp * safeDensity).roundToInt().coerceIn(minBoardHPx, maxBoardHPx)
-            val maxOffsetPx = max(0, screenH - topSafePx - heightPx)
-            val bottomOffsetPx = (g.bottomOffsetDp * safeDensity).roundToInt().coerceIn(0, maxOffsetPx)
-            val topPx = max(topSafePx, screenH - heightPx - bottomOffsetPx)
+            val boardHeightPx =
+                (g.heightDp * safeDensity).roundToInt().coerceIn(minBoardHPx, maxBoardHPx)
+            val maxOffsetPx = max(0, screenH - topSafePx - boardHeightPx)
+            val bottomOffsetPx =
+                (g.bottomOffsetDp * safeDensity).roundToInt().coerceIn(0, maxOffsetPx)
+            val topPx = max(topSafePx, screenH - boardHeightPx - bottomOffsetPx)
+            // Docked keyboard surface always spans flush to the physical bottom of the screen
+            // so lifting the keyboard fills the lower chin with opaque keyboard background
+            // instead of exposing underlying app content through a transparent gap.
+            val totalHeightPx = max(boardHeightPx, screenH - topPx)
             return ResolvedNativeWindowBox(
                 floating = false,
                 leftPx = 0,
                 topPx = topPx,
                 widthPx = screenW,
-                heightPx = heightPx,
+                heightPx = totalHeightPx,
                 bottomOffsetPx = bottomOffsetPx,
                 minLeftPx = 0,
                 maxLeftPx = 0,
                 minTopPx = topSafePx,
-                maxTopPx = max(topSafePx, screenH - heightPx),
+                maxTopPx = max(topSafePx, screenH - boardHeightPx),
             )
         }
     }

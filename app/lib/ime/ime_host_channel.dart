@@ -6,9 +6,11 @@ import '../models/settings.dart';
 
 abstract interface class EditorHost {
   void commitText(String text);
+  void commitSmsCode(String code);
   void setComposingText(String text);
   void deleteSurroundingText();
   void performEditorAction();
+  void performTextEditCommand(String command, {bool extendSelection = false});
   void moveCursor(int steps);
   void performHaptic();
   void requestSwitchIme();
@@ -41,6 +43,9 @@ class ImeHostChannel implements EditorHost {
   void commitText(String text) => _fire('commitText', text);
 
   @override
+  void commitSmsCode(String code) => _fire('commitSmsCode', code);
+
+  @override
   void setComposingText(String text) => _fire('setComposingText', text);
 
   @override
@@ -48,6 +53,10 @@ class ImeHostChannel implements EditorHost {
 
   @override
   void performEditorAction() => _fire('performEditorAction');
+
+  @override
+  void performTextEditCommand(String command, {bool extendSelection = false}) =>
+      _fire('editorCommand', {'command': command, 'extendSelection': extendSelection});
 
   @override
   void moveCursor(int steps) => _fire('performEditorAction', {'cursorSteps': steps});

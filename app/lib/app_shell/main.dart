@@ -8,7 +8,9 @@ import '../keyboard/boxime_keyboard_view.dart';
 import '../keyboard/keyboard_controller.dart';
 import '../models/settings.dart';
 import '../settings/clipboard_store.dart';
+import '../settings/phrase_store.dart';
 import '../settings/settings_store.dart';
+import '../settings/sms_code_store.dart';
 import 'simulator.dart';
 
 void main() => runApp(const BoximeApp());
@@ -27,6 +29,8 @@ class _ImeSurface extends StatefulWidget {
 class _ImeState extends State<_ImeSurface> with WidgetsBindingObserver {
   late final BoximeSettingsStore settingsStore;
   late final BoximeClipboardStore clipboardStore;
+  late final BoximePhraseStore phraseStore;
+  late final BoximeSmsCodeStore smsCodeStore;
   late final KeyboardController controller;
 
   @override
@@ -35,19 +39,33 @@ class _ImeState extends State<_ImeSurface> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     settingsStore = BoximeSettingsStore();
     clipboardStore = BoximeClipboardStore();
+    phraseStore = BoximePhraseStore();
+    smsCodeStore = BoximeSmsCodeStore();
     controller = KeyboardController(
       BoximeBridge.open(dataDir: widget.dataDir),
       ImeHostChannel(),
       dark: WidgetsBinding.instance.platformDispatcher.platformBrightness == Brightness.dark,
       settingsStore: settingsStore,
       clipboardStore: clipboardStore,
+      phraseStore: phraseStore,
+      smsCodeStore: smsCodeStore,
     );
     unawaited(settingsStore.initialize());
     unawaited(clipboardStore.initialize());
+    unawaited(phraseStore.initialize());
+    unawaited(smsCodeStore.initialize());
     ImeHostChannel.channel.setMethodCallHandler((call) async {
       switch (call.method) {
         case 'resetSession':
-          controller.resetSession();
+          final args = call.arguments;
+          final leftCtx = args is Map ? args['leftContext']?.toString() : null;
+          controller.resetSession(leftContext: leftCtx);
+        case 'setLeftContext':
+          if (call.arguments is String) {
+            controller.setLeftContext(call.arguments as String);
+          }
+        case 'externalCursorMoved':
+          controller.onExternalCursorMoved();
         case 'hostMetrics':
           if (call.arguments is Map) {
             controller.updateHostMetrics(
@@ -82,6 +100,8 @@ class _ImeState extends State<_ImeSurface> with WidgetsBindingObserver {
     controller.dispose();
     settingsStore.dispose();
     clipboardStore.dispose();
+    phraseStore.dispose();
+    smsCodeStore.dispose();
     super.dispose();
   }
 

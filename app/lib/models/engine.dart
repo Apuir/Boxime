@@ -6,19 +6,20 @@ List<T> decodeList<T>(Object? items, T Function(Json) parse) =>
 class Candidate {
   final num id;
   final String text, kind, source;
-  final String? comment;
+  final String? comment, pinyin;
   final int consumedLen, syllableCount;
   final double score, userPreference;
   final bool isAbbreviation, isPinnedEmoji;
 
   const Candidate({
-    required this.id, required this.text, this.comment, this.kind='raw',
+    required this.id, required this.text, this.comment, this.pinyin, this.kind='raw',
     this.source='lattice_decoder', this.consumedLen=0, this.syllableCount=0,
     this.score=0, this.userPreference=0, this.isAbbreviation=false, this.isPinnedEmoji=false,
   });
 
   factory Candidate.fromJson(Json j) => Candidate(
     id:j['id'] as num, text:j['text'] as String, comment:j['comment'] as String?,
+    pinyin:j['pinyin'] as String?,
     kind:j['kind'] as String, source:j['source'] as String,
     consumedLen:j['consumed_len'] as int, syllableCount:j['syllable_count'] as int,
     score:(j['score'] as num).toDouble(), userPreference:(j['user_preference'] as num).toDouble(),

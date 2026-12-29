@@ -1,4 +1,4 @@
-use crate::{DecodeResult, candidate_with_pinyin, log_freq};
+use crate::{DecodeResult, candidate_with_readings, log_freq};
 use boxime_core::{
     Candidate, CandidateKind as Kind, CandidateSource as Source, EngineConfig, PinnedSyllable,
     PossibleSyllable,
@@ -81,11 +81,23 @@ impl Node {
         }
     }
 
-    fn letters(&mut self, s: &str, end: usize, cfg: &EngineConfig, typo: bool) {
-        if let Some(id) = syllable_id(s) {
+    fn letters(
+        &mut self,
+        s: &str,
+        end: usize,
+        cfg: &EngineConfig,
+        typo: bool,
+        allow_bare_nasal: bool,
+    ) {
+        if let Some(id) = syllable_id(s)
+            && (allow_bare_nasal || !matches!(s, "m" | "n"))
+        {
             self.add(id, end, 0.0);
         }
         for (variant, cost) in fuzzy_variants(s, &cfg.fuzzy) {
+            if !allow_bare_nasal && matches!(variant, "m" | "n") {
+                continue;
+            }
             self.add(syllable_id(variant).unwrap(), end, cost);
         }
         if !typo {
@@ -104,7 +116,11 @@ impl Node {
         let key = &mut bytes[..s.len()];
         key.copy_from_slice(s.as_bytes());
         let mut try_key = |key: &[u8]| {
-            if let Some(id) = syllable_id(std::str::from_utf8(key).unwrap()) {
+            let text = std::str::from_utf8(key).unwrap();
+            if !allow_bare_nasal && matches!(text, "m" | "n") {
+                return;
+            }
+            if let Some(id) = syllable_id(text) {
                 self.add(id, end, TYPO_COST);
             }
         };
@@ -185,6 +201,14 @@ impl Lattice {
                 nodes[a].initial = Some((ch, end));
             }
         }
+        // Do not run adjacent-key typo substitutions when the entire input is already
+        // a valid exact Mandarin syllable (e.g. "bo", "pi", "ga", "nu", "yo", "ping"),
+        // otherwise high-frequency neighbor syllables hijack the user's exact input.
+        let trimmed_whole = s.trim_matches('\'');
+        let allow_typo = cfg.enable_typo_correction
+            && trimmed_whole.len() >= 2
+            && syllable_id(trimmed_whole).is_none();
+
         // A delimiter is consumed by the preceding edge. Neither initial nor
         // correction edges may cross a delimiter or even enter a locked span.
         let mut boundary = s.len();
@@ -195,6 +219,8 @@ impl Lattice {
             }
             let node = &mut nodes[i];
             let segment = &s[i..boundary.min(i + MAX_SYLLABLE_LEN)];
+            let standalone_single = (i == start || bytes[i - 1] == b'\'')
+                && (i + 1 == s.len() || bytes[i + 1] == b'\'');
             if t9 && (b'2'..=b'9').contains(&bytes[i]) {
                 node.t9_digit = Some((bytes[i], skip(i + 1)));
             }
@@ -204,6 +230,12 @@ impl Lattice {
             if t9 {
                 for (len, ids) in t9_prefixes(segment) {
                     for &id in ids {
+                        if len == 1
+                            && !standalone_single
+                            && matches!(SYLLABLES[id as usize], "m" | "n")
+                        {
+                            continue;
+                        }
                         node.add(id, skip(i + len), 0.0);
                     }
                 }
@@ -213,7 +245,8 @@ impl Lattice {
                         &segment[..len],
                         skip(i + len),
                         cfg,
-                        cfg.enable_typo_correction && s.len() >= 2,
+                        allow_typo,
+                        len > 1 || standalone_single,
                     );
                 }
             }
@@ -243,6 +276,17 @@ impl Lattice {
             if reachable[i] {
                 for edge in &node.edges {
                     if edge.cost == 0.0 {
+                        // On multi-digit T9, an unpinned 1-digit vowel ('a'/'e'/'o') appended
+                        // to another syllable (e.g. "766" = "po"+"o", "966" = "wo"+"o") is not
+                        // a real full-pinyin word and must not suppress 3-key abbreviations
+                        // such as "什么呢" ("766") or "怎么呢" ("966").
+                        if self.t9
+                            && self.end() - self.start > 1
+                            && !node.pinned
+                            && edge.end - i == 1
+                        {
+                            continue;
+                        }
                         reachable[edge.end] = true;
                     }
                 }
@@ -335,20 +379,28 @@ impl Lattice {
 #[derive(Clone, Copy, Default)]
 struct SyllableSeq {
     ids: [SyllableId; MAX_WORD],
+    ends: [u16; MAX_WORD],
+    initial_mask: u8,
     len: u8,
 }
 
 impl SyllableSeq {
-    fn single(id: SyllableId) -> Self {
+    fn single(id: SyllableId, end: usize) -> Self {
         let mut seq = Self::default();
         seq.ids[0] = id;
+        seq.ends[0] = end.min(u16::MAX as usize) as u16;
         seq.len = 1;
         seq
     }
 
-    fn push(mut self, id: SyllableId) -> Self {
+    fn push(mut self, id: SyllableId, end: usize, is_initial: bool) -> Self {
         if (self.len as usize) < MAX_WORD {
-            self.ids[self.len as usize] = id;
+            let idx = self.len as usize;
+            self.ids[idx] = id;
+            self.ends[idx] = end.min(u16::MAX as usize) as u16;
+            if is_initial {
+                self.initial_mask |= 1 << idx;
+            }
             self.len += 1;
         }
         self
@@ -371,6 +423,67 @@ fn format_syllables(ids: &[SyllableId]) -> Option<String> {
         out.push_str(SYLLABLES[id as usize]);
     }
     Some(out)
+}
+
+/// Formats `(honest_preedit, dictionary_comment)` for a decoded word span.
+///
+/// - On 26-key Qwerty, `honest_preedit` always echoes the user's actual typed letters
+///   segmented along exact span boundaries (e.g. `zong'guo`, `j'tian`, `po'm`, `ni'hso`),
+///   never mutating or inventing letters. `dictionary_comment` carries the lexicon's full
+///   pinyin when it differs (for optional candidate annotations).
+/// - On T9, 1-digit wildcard initials render strictly as a single initial letter (e.g. `j'tian`),
+///   never expanding into full syllables, and explicit user pins are preserved verbatim.
+#[allow(clippy::too_many_arguments)]
+fn format_word_readings(
+    lex: &Lexicon,
+    graph: &Lattice,
+    pins: &[PinnedSyllable],
+    text: &str,
+    raw: &str,
+    start: usize,
+    end: usize,
+    seq: &SyllableSeq,
+) -> (Option<String>, Option<String>) {
+    if seq.len == 0 {
+        let abbrev = format_raw_abbrev(lex, graph, text, raw, start, end);
+        return ((!abbrev.is_empty()).then_some(abbrev), None);
+    }
+    let dict_py = format_syllables(seq.as_slice());
+    let raw_bytes = raw.as_bytes();
+    let mut honest = SmallVec::<[String; MAX_WORD]>::new();
+    for k in 0..(seq.len as usize) {
+        let seg_start = if k == 0 {
+            start
+        } else {
+            seq.ends[k - 1] as usize
+        };
+        let seg_end = (seq.ends[k] as usize).min(raw.len());
+        let mut a = seg_start.min(seg_end);
+        while a < seg_end && raw_bytes[a] == b'\'' {
+            a += 1;
+        }
+        let mut b = seg_end;
+        while b > a && raw_bytes[b - 1] == b'\'' {
+            b -= 1;
+        }
+        if let Some(pin) = pins.iter().find(|p| p.raw_start == a) {
+            honest.push(pin.syllable.to_ascii_lowercase());
+        } else if !graph.t9 {
+            if a < b {
+                honest.push(raw[a..b].to_ascii_lowercase());
+            }
+        } else if (seq.initial_mask & (1 << k)) != 0 {
+            let syl = SYLLABLES[seq.ids[k] as usize];
+            if let Some(first) = syl.chars().next() {
+                honest.push(first.to_string());
+            }
+        } else {
+            honest.push(SYLLABLES[seq.ids[k] as usize].to_owned());
+        }
+    }
+    let honest_py = (!honest.is_empty()).then(|| honest.join("'"));
+    let comment = if dict_py != honest_py { dict_py } else { None };
+    (honest_py, comment)
 }
 
 #[derive(Clone, Copy)]
@@ -416,6 +529,13 @@ impl Lattice {
                     has_pinned_letter = true;
                 }
                 slots.push((b, is_letter));
+                // Do not emit unpinned 1-digit T9 single-char abbrev words inside multi-word
+                // sentence chaining (prevents artificial "破你"/"我你" beating 3-key phrases
+                // like "什么呢"/"怎么呢"; 1-digit T9 inputs are served by `singles()`).
+                if slots.len() == 1 && self.t9 && !self.nodes[start].pinned {
+                    pos = end;
+                    continue;
+                }
                 if !self.t9 || !has_pinned_letter {
                     let key: SmallVec<[u8; MAX_WORD]> = slots.iter().map(|&(b, _)| b).collect();
                     let entries = if self.t9 {
@@ -502,7 +622,7 @@ impl Lattice {
                         return;
                     };
                     let cost = state.cost + edge.cost;
-                    let syllables = state.syllables.push(edge.id);
+                    let syllables = state.syllables.push(edge.id, edge.end, initial);
                     let entries = cursor.entries(BEAM);
                     if !entries.is_empty() && (!initial || count != 1) {
                         words.push(Word {
@@ -525,6 +645,12 @@ impl Lattice {
                     }
                 };
                 for &edge in &node.edges {
+                    // Never pair a wildcard initial (e.g. 'y' on "yo" or pinned 'y' on "96")
+                    // with a 1-char marginal syllable ('o'/'a'/'e'/'m'/'n') into an artificial
+                    // mixed form like "you'o" that crowds out real readings and abbreviations.
+                    if state.typing == Typing::Initial && edge.end - state.pos <= 1 {
+                        continue;
+                    }
                     extend(edge, false);
                 }
                 // Mixed shorthand such as "nhao" uses one wildcard syllable.
@@ -532,25 +658,32 @@ impl Lattice {
                 if state.typing == Typing::Full
                     && let (Some(cost), Some((letter, end))) = (initial_cost, node.initial)
                 {
-                    let (lo, hi) = if self.t9 && node.pinned_initial.is_none() {
-                        let d = (letter - b'2') as usize;
-                        (b"adgjmptw"[d], b"cfilosvz"[d])
-                    } else {
-                        (letter, letter)
-                    };
-                    let first = SYLLABLES.partition_point(|s| s.as_bytes()[0] < lo);
-                    for (id, s) in SYLLABLES.iter().enumerate().skip(first) {
-                        if s.as_bytes()[0] > hi {
-                            break;
+                    // Skip expanding a T9 single-letter wildcard when the remaining tail
+                    // cannot form any multi-digit full syllable.
+                    let has_multi_digit_tail = !self.t9
+                        || (end < self.end()
+                            && self.nodes[end].edges.iter().any(|e| e.end - end >= 2));
+                    if has_multi_digit_tail {
+                        let (lo, hi) = if self.t9 && node.pinned_initial.is_none() {
+                            let d = (letter - b'2') as usize;
+                            (b"adgjmptw"[d], b"cfilosvz"[d])
+                        } else {
+                            (letter, letter)
+                        };
+                        let first = SYLLABLES.partition_point(|s| s.as_bytes()[0] < lo);
+                        for (id, s) in SYLLABLES.iter().enumerate().skip(first) {
+                            if s.as_bytes()[0] > hi {
+                                break;
+                            }
+                            extend(
+                                Edge {
+                                    id: id as u16,
+                                    end,
+                                    cost,
+                                },
+                                true,
+                            );
                         }
-                        extend(
-                            Edge {
-                                id: id as u16,
-                                end,
-                                cost,
-                            },
-                            true,
-                        );
                     }
                 }
             }
@@ -603,6 +736,7 @@ fn search<'a>(
     graph: &Lattice,
     lex: &'a Lexicon,
     raw: &str,
+    pins: &[PinnedSyllable],
     initial_cost: Option<f32>,
 ) -> (Beams<'a>, Vec<Candidate>) {
     let mut beams: Beams = vec![Vec::new(); graph.nodes.len()];
@@ -624,18 +758,24 @@ fn search<'a>(
         let (past, future) = beams.split_at_mut(start + 1);
         for word in graph.words(lex, start, initial_cost) {
             let target = &mut future[word.end - start - 1];
-            let word_pinyin = format_syllables(word.syllables.as_slice());
             for entry in word.entries {
                 let score = log_freq(entry.weight) + word.cost;
                 let text = lex.text(entry);
                 if start == graph.start && word.end < graph.end() && text.chars().nth(1).is_some() {
-                    let prefix_py = word_pinyin.clone().or_else(|| {
-                        let fb = format_raw_abbrev(lex, graph, text, raw, start, word.end);
-                        (!fb.is_empty()).then_some(fb)
-                    });
-                    prefixes.push(candidate_with_pinyin(
+                    let (prefix_py, prefix_comment) = format_word_readings(
+                        lex,
+                        graph,
+                        pins,
+                        text,
+                        raw,
+                        start,
+                        word.end,
+                        &word.syllables,
+                    );
+                    prefixes.push(candidate_with_readings(
                         text.into(),
                         prefix_py,
+                        prefix_comment,
                         word.end,
                         word.count,
                         score,
@@ -645,6 +785,18 @@ fn search<'a>(
                     ));
                 }
                 for (index, prev) in past[start].iter().enumerate() {
+                    // Never chain an unpinned 1-digit T9 vowel ('o'/'a'/'e') onto a preceding
+                    // word as an artificial multi-word sentence (prevents "破哦"/"我哦"/"破啊").
+                    // Genuine lexical phrases ending in a/o/e (e.g. "天鹅", "余额") are matched
+                    // directly as single trie words with prev.count == 0.
+                    if graph.t9
+                        && prev.count > 0
+                        && word.end - start == 1
+                        && word.typing == Typing::Full
+                        && !graph.nodes[start].pinned
+                    {
+                        continue;
+                    }
                     let total =
                         prev.score + score - if prev.count == 0 { 0.0 } else { SEGMENT_COST };
                     // Predecessors are finalized and sorted; no later one can
@@ -775,22 +927,35 @@ fn format_raw_abbrev(
     out
 }
 
-fn complete(beams: &Beams, end: usize, raw: &str, lex: &Lexicon, graph: &Lattice) -> Vec<Candidate> {
+fn complete(
+    beams: &Beams,
+    end: usize,
+    raw: &str,
+    pins: &[PinnedSyllable],
+    lex: &Lexicon,
+    graph: &Lattice,
+) -> Vec<Candidate> {
     let mut output = Vec::new();
     for path in &beams[end] {
         let mut parts = SmallVec::<[&str; 8]>::new();
         let mut py_parts = SmallVec::<[String; 8]>::new();
+        let mut dict_parts = SmallVec::<[String; 8]>::new();
         let mut step = path;
         loop {
             parts.push(step.last);
-            if let Some(py) = format_syllables(step.syllables.as_slice()) {
-                py_parts.push(py);
-            } else {
-                let fallback =
-                    format_raw_abbrev(lex, graph, step.last, raw, step.raw_start, step.raw_end);
-                if !fallback.is_empty() {
-                    py_parts.push(fallback);
-                }
+            let (honest, dict) = format_word_readings(
+                lex,
+                graph,
+                pins,
+                step.last,
+                raw,
+                step.raw_start,
+                step.raw_end,
+                &step.syllables,
+            );
+            if let Some(h) = honest {
+                dict_parts.push(dict.unwrap_or_else(|| h.clone()));
+                py_parts.push(h);
             }
             let Some((pos, i)) = step.previous else { break };
             step = &beams[pos][i];
@@ -809,10 +974,14 @@ fn complete(beams: &Beams, end: usize, raw: &str, lex: &Lexicon, graph: &Lattice
         };
         let text = parts.into_iter().rev().collect();
         py_parts.reverse();
+        dict_parts.reverse();
         let pinyin = (!py_parts.is_empty()).then(|| py_parts.join("'"));
-        output.push(candidate_with_pinyin(
+        let comment = (!dict_parts.is_empty() && dict_parts != py_parts)
+            .then(|| dict_parts.join("'"));
+        output.push(candidate_with_readings(
             text,
             pinyin,
+            comment,
             end,
             path.count,
             path.score,
@@ -828,6 +997,7 @@ fn singles(
     graph: &Lattice,
     lex: &Lexicon,
     raw: &str,
+    pins: &[PinnedSyllable],
     initial_cost: Option<f32>,
     limit: usize,
     results: &mut Vec<Candidate>,
@@ -844,7 +1014,7 @@ fn singles(
                 count: 1,
                 entries,
                 typing: Typing::Full,
-                syllables: SyllableSeq::single(edge.id),
+                syllables: SyllableSeq::single(edge.id, edge.end),
             })
         })
         .collect();
@@ -901,16 +1071,12 @@ fn singles(
         if seen.len() > limit {
             return true;
         }
-        let py = format_syllables(syllables.as_slice()).or_else(|| {
-            if graph.t9 {
-                Some(format_raw_abbrev(lex, graph, text, raw, graph.start, end))
-            } else {
-                None
-            }
-        });
-        results.push(candidate_with_pinyin(
+        let (py, comment) =
+            format_word_readings(lex, graph, pins, text, raw, graph.start, end, &syllables);
+        results.push(candidate_with_readings(
             text.into(),
             py,
+            comment,
             end,
             1,
             log_freq(entries[0].weight) + cost,
@@ -949,12 +1115,12 @@ fn decode(
     } else {
         Some(INITIAL_COST)
     };
-    let (mut beams, mut prefixes) = search(&graph, lex, raw, initials);
+    let (mut beams, mut prefixes) = search(&graph, lex, raw, pinned, initials);
     if t9 && !short && cfg.enable_abbreviation && beams[graph.end()].is_empty() {
         initials = Some(INITIAL_COST);
-        (beams, prefixes) = search(&graph, lex, raw, initials);
+        (beams, prefixes) = search(&graph, lex, raw, pinned, initials);
     }
-    let mut candidates = complete(&beams, graph.end(), raw, lex, &graph);
+    let mut candidates = complete(&beams, graph.end(), raw, pinned, lex, &graph);
     prefixes.sort_by(|a, b| {
         b.score
             .total_cmp(&a.score)
@@ -968,7 +1134,7 @@ fn decode(
         .single_char_floor
         .max(1)
         .saturating_mul(batch.saturating_add(1));
-    let has_more_singles = singles(&graph, lex, raw, initials, limit, &mut candidates);
+    let has_more_singles = singles(&graph, lex, raw, pinned, initials, limit, &mut candidates);
     candidates.sort_by(|a, b| {
         let tier = |c: &Candidate| {
             if c.consumed_len == raw.len() {
@@ -998,7 +1164,7 @@ fn decode(
         .nth(pinned.len())
         .filter(|s| !s.is_empty());
     let possible_syllables = graph.sidebar(lex, preferred_first);
-    let preedit = if let Some(head) = candidates.first()
+    let mut preedit = if let Some(head) = candidates.first()
         && let Some(py) = head.pinyin.as_deref()
         && !py.is_empty()
     {
@@ -1024,6 +1190,17 @@ fn decode(
     } else {
         raw.to_owned()
     };
+    // Preserve every explicit user pin verbatim in preedit so choosing 'y' never gets
+    // rewritten into a full syllable like "you".
+    if !pinned.is_empty() {
+        let mut segs: Vec<String> = preedit.split('\'').map(String::from).collect();
+        for (idx, pin) in pinned.iter().enumerate() {
+            if idx < segs.len() {
+                segs[idx] = pin.syllable.to_ascii_lowercase();
+            }
+        }
+        preedit = segs.join("'");
+    }
     DecodeResult {
         candidates,
         has_more_singles,

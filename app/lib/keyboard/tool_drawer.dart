@@ -20,6 +20,8 @@ class ToolDrawerView extends StatelessWidget {
     BoximeToolId.number,
     BoximeToolId.theme,
     BoximeToolId.clipboard,
+    BoximeToolId.phrases,
+    BoximeToolId.textEdit,
     BoximeToolId.voice,
     BoximeToolId.handwriting,
     BoximeToolId.settings,
@@ -196,6 +198,8 @@ class ToolbarCustomizeView extends StatelessWidget {
   static const _customizablePool = <BoximeToolId>[
     BoximeToolId.layoutSwitch,
     BoximeToolId.clipboard,
+    BoximeToolId.phrases,
+    BoximeToolId.textEdit,
     BoximeToolId.resize,
     BoximeToolId.floating,
     BoximeToolId.oneHanded,

@@ -211,6 +211,7 @@ pub enum KeyInput {
     Enter,
     Clear,
     SelectCandidate { index: usize },
+    DemoteCandidate { index: usize },
     SelectPossibleSyllable { index: usize },
     LoadMoreSingles,
     CommitText { text: String },

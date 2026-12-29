@@ -11,6 +11,7 @@ import 'clipboard_panel.dart';
 import 'keyboard_controller.dart';
 import 'nav_shortcut_bar.dart';
 import 'resize_overlay.dart';
+import 'text_edit_panel.dart';
 import 'tool_drawer.dart';
 
 class BoximeKeyboardView extends StatefulWidget {
@@ -24,8 +25,7 @@ class BoximeKeyboardView extends StatefulWidget {
   final VoidCallback? onLocalFloatingDragEnd;
 
   static const height = PreeditStrip.height + CandidateBar.height + 4 * 58 + NavShortcutBar.height;
-  static const floatingTopGripHeight = 16.0;
-  static const floatingFooterHeight = 36.0;
+  static const floatingFooterHeight = 32.0;
 
   const BoximeKeyboardView(
     this.controller, {
@@ -58,6 +58,7 @@ class _Press {
   int spaceSteps = 0;
   bool bubbleShown = false;
   bool swipe = false;
+  bool longPressAlt = false;
   bool handledOnDown = false;
   bool handledOnLongPress = false;
   bool spaceScrubbing = false;
@@ -74,12 +75,13 @@ class _Press {
 }
 
 class _KeyboardState extends State<BoximeKeyboardView> {
-  static const _longPressDelay = Duration(milliseconds: 220);
   static const _backspaceRepeatDelay = Duration(milliseconds: 360);
   static const _backspaceSlowInterval = Duration(milliseconds: 72);
   static const _backspaceFastInterval = Duration(milliseconds: 40);
   static const _spaceScrubActivateDp = 16.0;
-  static const _spaceScrubStepDp = 14.0;
+
+  Duration get _longPressDelay => Duration(milliseconds: c.settings.gesture.longPressDelayMs);
+  double get _spaceScrubStepDp => c.settings.gesture.cursorStepDp;
 
   KeyboardController get c => widget.controller;
   ThemePalette get p => c.palette;
@@ -135,6 +137,25 @@ class _KeyboardState extends State<BoximeKeyboardView> {
     });
   }
 
+  void _showTapPreview(_Press press) {
+    if (_press.value != press || press.bubbleShown) return;
+    final label = c.shift && press.key.visual.type == 'normal' && press.key.label.length == 1
+        ? press.key.label.toUpperCase()
+        : press.key.label;
+    final g = c.bridge.bubble(
+      press.bounds,
+      press.hostWidth,
+      1,
+      cornerRadius: p.cornerRadiusDp,
+    );
+    _bubble.value = BubblePainter(
+      g,
+      [KeyBubbleItem(label, press.key.action ?? KeyAction.input('clear'))],
+      0,
+      p,
+    );
+  }
+
   void _down(KeySpec key, Rect bounds, double width, PointerDownEvent event) {
     if (_press.value != null) return;
     final choices = key.bubble.isNotEmpty
@@ -157,8 +178,23 @@ class _KeyboardState extends State<BoximeKeyboardView> {
       });
       return;
     }
-    if (choices.isNotEmpty) {
-      press.longPressTimer = Timer(_longPressDelay, () => _openBubble(press));
+    // Instant keycap magnification preview on single-character 26-key letters when enabled.
+    if (c.settings.feedback.showKeyPopup &&
+        key.visual.type == 'normal' &&
+        key.label.length == 1 &&
+        c.kind == KeyboardKind.qwerty) {
+      _showTapPreview(press);
+    }
+    if (c.settings.gesture.allowLongPressBubble) {
+      if (choices.isNotEmpty && c.settings.feedback.showKeyPopup) {
+        press.longPressTimer = Timer(_longPressDelay, () => _openBubble(press));
+      } else if (key.swipeUp != null) {
+        press.longPressTimer = Timer(_longPressDelay, () {
+          if (_press.value != press || press.swipe) return;
+          press.longPressAlt = true;
+          c.editor.performHaptic();
+        });
+      }
     }
   }
 
@@ -206,8 +242,16 @@ class _KeyboardState extends State<BoximeKeyboardView> {
       }
       return;
     }
-    final isSwipe = press.key.swipeUp != null &&
-        c.bridge.isSwipeUp(delta.dx, -delta.dy, press.bounds.height);
+    final gestureCfg = c.settings.gesture;
+    final isSwipe = gestureCfg.allowSwipeUp &&
+        press.key.swipeUp != null &&
+        c.bridge.isSwipeUp(
+          delta.dx,
+          -delta.dy,
+          press.bounds.height,
+          ratio: gestureCfg.swipeUpRatio,
+          directionTan: gestureCfg.swipeUpDirectionTan,
+        );
     if (isSwipe) {
       press.swipe = true;
       press.longPressTimer?.cancel();
@@ -226,7 +270,7 @@ class _KeyboardState extends State<BoximeKeyboardView> {
     }
     if (press.bubbleShown) {
       c.dispatch(press.visualChoices[press.selected].action);
-    } else if (press.swipe && press.key.swipeUp != null) {
+    } else if ((press.swipe || press.longPressAlt) && press.key.swipeUp != null) {
       c.dispatch(press.key.swipeUp!);
     } else if (press.key.action != null) {
       c.dispatch(press.key.action!);
@@ -244,7 +288,11 @@ class _KeyboardState extends State<BoximeKeyboardView> {
                 ? KeyboardResizeOverlay(
                     controller: c,
                     floatingMode: c.isFloating,
-                    preview: _buildKeyboardSurface(context, forceDockedFooter: !c.isFloating),
+                    preview: _buildKeyboardSurface(
+                      context,
+                      forceDockedFooter: !c.isFloating,
+                      includeBottomLift: false,
+                    ),
                   )
                 : _buildNormalShell(context),
           ),
@@ -253,12 +301,21 @@ class _KeyboardState extends State<BoximeKeyboardView> {
 
   Widget _buildNormalShell(BuildContext context) {
     if (c.isFloating) {
-      return _buildKeyboardSurface(context, forceDockedFooter: false);
+      return _buildKeyboardSurface(
+        context,
+        forceDockedFooter: false,
+        includeBottomLift: false,
+      );
     }
     final g = c.activeGeometry;
     if (g.widthFraction >= 0.995) {
-      return _buildKeyboardSurface(context, forceDockedFooter: true);
+      return _buildKeyboardSurface(
+        context,
+        forceDockedFooter: true,
+        includeBottomLift: true,
+      );
     }
+    final radius = widget.cardRadius ?? const BorderRadius.vertical(top: Radius.circular(18));
     return LayoutBuilder(
       builder: (_, box) {
         final fullW = box.maxWidth;
@@ -268,28 +325,56 @@ class _KeyboardState extends State<BoximeKeyboardView> {
         final spareW = math.max(0.0, fullW - boardW);
         final keyboard = SizedBox(
           width: boardW,
-          child: _buildKeyboardSurface(context, forceDockedFooter: true),
+          child: _buildKeyboardSurface(
+            context,
+            forceDockedFooter: true,
+            includeBottomLift: true,
+          ),
         );
+        final Widget content;
         if (g.horizontalAlign == KeyboardHorizontalAlign.center) {
-          return Center(child: keyboard);
+          content = Center(child: keyboard);
+        } else {
+          final rail = spareW >= 36
+              ? SizedBox(
+                  width: spareW,
+                  child: _OneHandedRail(controller: c),
+                )
+              : SizedBox(width: spareW);
+          content = Row(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: g.horizontalAlign == KeyboardHorizontalAlign.left
+                ? [keyboard, rail]
+                : [rail, keyboard],
+          );
         }
-        final rail = spareW >= 36
-            ? SizedBox(
-                width: spareW,
-                child: _OneHandedRail(controller: c),
-              )
-            : SizedBox(width: spareW);
-        return Row(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: g.horizontalAlign == KeyboardHorizontalAlign.left
-              ? [keyboard, rail]
-              : [rail, keyboard],
+        // Keep the entire docked band below PreeditStrip opaque so narrowed or
+        // one-handed keyboards never leak underlying app pixels on either side.
+        return Stack(
+          fit: StackFit.expand,
+          children: [
+            Positioned(
+              left: 0,
+              right: 0,
+              top: PreeditStrip.height,
+              bottom: 0,
+              child: DecoratedBox(
+                key: const Key('docked_opaque_backdrop'),
+                decoration: BoxDecoration(color: p.keyboardBg, borderRadius: radius),
+              ),
+            ),
+            content,
+          ],
         );
       },
     );
   }
 
-  Widget _buildKeyboardSurface(BuildContext context, {required bool forceDockedFooter}) {
+  Widget _buildKeyboardSurface(
+    BuildContext context, {
+    required bool forceDockedFooter,
+    required bool includeBottomLift,
+  }) {
     final floatingCard = c.isFloating && !forceDockedFooter;
     final radius = floatingCard
         ? BorderRadius.circular(18)
@@ -297,16 +382,33 @@ class _KeyboardState extends State<BoximeKeyboardView> {
 
     return LayoutBuilder(builder: (_, box) {
       final totalHeight = box.hasBoundedHeight ? box.maxHeight : BoximeKeyboardView.height;
-      const preeditH = PreeditStrip.height;
-      final topGripH = floatingCard ? BoximeKeyboardView.floatingTopGripHeight : 0.0;
-      final footerH = floatingCard
-          ? BoximeKeyboardView.floatingFooterHeight
-          : (c.activeGeometry.bottomOffsetDp > 0
-              ? NavShortcutBar.height
-              : math.max(NavShortcutBar.height, MediaQuery.viewPaddingOf(context).bottom));
+      // Floating cards render edge-to-edge without reserving 28dp empty air above them,
+      // maximizing vertical drag travel on short landscape screens.
+      final preeditH = floatingCard ? 0.0 : PreeditStrip.height;
+      final navCfg = c.settings.navBar;
+      final sysBottom = math.max(
+        MediaQuery.viewPaddingOf(context).bottom,
+        c.hostMetrics.bottomInsetDp,
+      );
+      final tappableBottom = c.hostMetrics.tappableBottomInsetDp;
+      final showNavBar = !floatingCard && navCfg.enabled && tappableBottom <= 0;
+      final baseNavH = showNavBar
+          ? (navCfg.heightDp > 0
+                  ? math.max(navCfg.heightDp, sysBottom)
+                  : math.max(navCfg.minHeightDp, sysBottom)) +
+              navCfg.bottomOffsetDp
+          : math.max(sysBottom, tappableBottom);
+      // In docked mode, bottomOffsetDp expands the opaque bottom chin instead of leaving
+      // a transparent window gap, preserving exact key row height as the keyboard lifts.
+      final liftH = (!floatingCard && includeBottomLift)
+          ? c.activeGeometry.bottomOffsetDp
+              .clamp(0.0, math.max(0.0, totalHeight - preeditH - CandidateBar.height - baseNavH - 48.0))
+              .toDouble()
+          : 0.0;
+      final footerH = floatingCard ? BoximeKeyboardView.floatingFooterHeight : (baseNavH + liftH);
+      final candidateH = floatingCard ? 44.0 : CandidateBar.height;
       final boardTop = preeditH;
-      final candidateTop = boardTop + topGripH;
-      final keysTop = candidateTop + CandidateBar.height;
+      final keysTop = boardTop + candidateH;
       final bodyHeight = totalHeight - footerH - keysTop;
       final rowHeight = bodyHeight / c.spec.rows.length;
       if (rowHeight <= 0) return const SizedBox.shrink();
@@ -314,28 +416,37 @@ class _KeyboardState extends State<BoximeKeyboardView> {
       final showToolDrawer = c.overlay == KeyboardOverlay.toolDrawer;
       final showToolbarCustomize = c.overlay == KeyboardOverlay.toolbarCustomize;
       final showClipboard = c.overlay == KeyboardOverlay.clipboardPanel;
-      final showKeyGrid = !c.expanded && !showToolDrawer && !showToolbarCustomize && !showClipboard;
+      final showPhrases = c.overlay == KeyboardOverlay.phrasePanel;
+      final showTextEdit = c.overlay == KeyboardOverlay.textEditPanel;
+      final showKeyGrid = !c.expanded &&
+          !showToolDrawer &&
+          !showToolbarCustomize &&
+          !showClipboard &&
+          !showPhrases &&
+          !showTextEdit;
 
       return SizedBox(
         height: totalHeight,
         child: Stack(
           clipBehavior: Clip.none,
           children: [
-            // Floating left-aligned pinyin preedit sits directly ABOVE the candidate bar.
-            Positioned(
-              left: 0,
-              right: 0,
-              top: 0,
-              height: preeditH,
-              child: PreeditStrip(c),
-            ),
-            // Main keyboard surface (candidate bar + keys + footer).
+            // Docked preedit strip sits above candidate bar; floating preedit overlays cleanly only while typing.
+            if (!floatingCard)
+              Positioned(
+                left: 0,
+                right: 0,
+                top: 0,
+                height: preeditH,
+                child: PreeditStrip(c),
+              ),
+            // Main keyboard surface (candidate bar + keys + opaque lifted chin + nav bar).
             Positioned(
               left: 0,
               right: 0,
               top: boardTop,
               bottom: 0,
               child: DecoratedBox(
+                key: floatingCard ? null : const Key('docked_keyboard_surface'),
                 decoration: BoxDecoration(
                   color: p.keyboardBg,
                   borderRadius: radius,
@@ -354,25 +465,21 @@ class _KeyboardState extends State<BoximeKeyboardView> {
                 ),
               ),
             ),
-            if (floatingCard)
-              Positioned(
-                left: 0,
-                right: 0,
-                top: boardTop,
-                height: topGripH,
-                child: _FloatingTopGrip(
-                  controller: c,
-                  onLocalDrag: widget.onLocalFloatingDrag,
-                  onLocalDragEnd: widget.onLocalFloatingDragEnd,
-                ),
-              ),
             Positioned(
               left: 0,
               right: 0,
-              top: candidateTop,
-              height: c.expanded ? totalHeight - candidateTop - footerH : CandidateBar.height,
-              child: CandidateBar(c, showTelemetry: widget.showTelemetry),
+              top: boardTop,
+              height: c.expanded ? totalHeight - boardTop - footerH : candidateH,
+              child: CandidateBar(c, showTelemetry: widget.showTelemetry, barHeight: candidateH),
             ),
+            if (floatingCard && c.isComposingLayout && c.snapshot.preedit.isNotEmpty)
+              Positioned(
+                left: 0,
+                right: 0,
+                top: -PreeditStrip.height,
+                height: PreeditStrip.height,
+                child: PreeditStrip(c),
+              ),
             if (showToolDrawer)
               Positioned(
                 left: 0,
@@ -397,25 +504,51 @@ class _KeyboardState extends State<BoximeKeyboardView> {
                 height: bodyHeight,
                 child: ClipboardPanelView(c),
               ),
+            if (showPhrases)
+              Positioned(
+                left: 0,
+                right: 0,
+                top: keysTop,
+                height: bodyHeight,
+                child: PhrasePanelView(c),
+              ),
+            if (showTextEdit)
+              Positioned(
+                left: 0,
+                right: 0,
+                top: keysTop,
+                height: bodyHeight,
+                child: TextEditPanelView(c),
+              ),
             if (showKeyGrid) ..._rows(box.maxWidth, keysTop, rowHeight),
-            Positioned(
-              left: 0,
-              right: 0,
-              bottom: 0,
-              height: footerH,
-              child: floatingCard
-                  ? _FloatingFooterBar(
-                      controller: c,
-                      onLocalDrag: widget.onLocalFloatingDrag,
-                      onLocalDragEnd: widget.onLocalFloatingDragEnd,
-                    )
-                  : NavShortcutBar(
-                      palette: p,
-                      onMove: c.moveCursor,
-                      left: _buildNavBarButton(c.settings.navBar.leftAction, isLeft: true),
-                      right: _buildNavBarButton(c.settings.navBar.rightAction, isLeft: false),
-                    ),
-            ),
+            if (floatingCard)
+              Positioned(
+                left: 0,
+                right: 0,
+                bottom: 0,
+                height: footerH,
+                child: _FloatingFooterBar(
+                  controller: c,
+                  onLocalDrag: widget.onLocalFloatingDrag,
+                  onLocalDragEnd: widget.onLocalFloatingDragEnd,
+                ),
+              )
+            else if (showNavBar && baseNavH > 0)
+              Positioned(
+                left: 0,
+                right: 0,
+                bottom: navCfg.bottomOffsetDp,
+                height: math.max(36.0, baseNavH - navCfg.bottomOffsetDp),
+                child: NavShortcutBar(
+                  palette: p,
+                  cursorStepDp: c.settings.gesture.cursorStepDp,
+                  sideMarginDp: navCfg.sideMarginDp,
+                  bottomGapDp: navCfg.bottomGapDp,
+                  onMove: c.moveCursor,
+                  left: _buildNavBarButton(navCfg.leftAction, isLeft: true),
+                  right: _buildNavBarButton(navCfg.rightAction, isLeft: false),
+                ),
+              ),
             Positioned.fill(
               child: IgnorePointer(
                 child: ValueListenableBuilder(
@@ -439,6 +572,16 @@ class _KeyboardState extends State<BoximeKeyboardView> {
           Icons.content_paste_rounded,
           '剪贴板',
           c.overlay == KeyboardOverlay.clipboardPanel,
+        ),
+      NavBarAction.phrases => (
+          Icons.bolt_rounded,
+          '常用语',
+          c.overlay == KeyboardOverlay.phrasePanel,
+        ),
+      NavBarAction.textEdit => (
+          Icons.text_fields_rounded,
+          '文本编辑',
+          c.overlay == KeyboardOverlay.textEditPanel,
         ),
       NavBarAction.symbol => (
           c.kind == KeyboardKind.symbol ? Icons.keyboard_outlined : Icons.emoji_symbols_rounded,
@@ -614,7 +757,16 @@ class _KeyboardState extends State<BoximeKeyboardView> {
     }
     final icon = switch (key.label) {
       '⌫' => Icons.backspace_outlined,
-      '↵' => Icons.keyboard_return_rounded,
+      '↵' => c.settings.inputBehavior.enterFollowsEditorAction
+          ? switch (c.hostMetrics.imeAction) {
+              'search' => Icons.search_rounded,
+              'send' => Icons.send_rounded,
+              'go' => Icons.arrow_forward_rounded,
+              'next' => Icons.keyboard_tab_rounded,
+              'done' => Icons.check_rounded,
+              _ => Icons.keyboard_return_rounded,
+            }
+          : Icons.keyboard_return_rounded,
       _ => null,
     };
     if (icon != null) {
@@ -625,11 +777,12 @@ class _KeyboardState extends State<BoximeKeyboardView> {
     final label = c.shift && key.visual.type == 'normal' && key.label.length == 1
         ? key.label.toUpperCase()
         : key.label;
+    final fontScale = c.activeFontScale;
     return Text(
       label,
       style: TextStyle(
         color: isClearIdle ? p.hintText : ink,
-        fontSize: function || label == '空格' ? 15 : 21,
+        fontSize: (function || label == '空格' ? 15 : 21) * fontScale,
         fontWeight: FontWeight.w500,
         letterSpacing: label.length > 1 ? 0.3 : 0,
       ),
@@ -640,6 +793,7 @@ class _KeyboardState extends State<BoximeKeyboardView> {
     final accent = key.visual.type == 'accent' || (key.label == '⇧' && c.shift);
     final function = key.visual.type == 'function';
     final ink = accent ? p.accentText : p.keyText;
+    final fb = c.settings.feedback;
     return Semantics(
       button: true,
       label: key.label,
@@ -655,7 +809,10 @@ class _KeyboardState extends State<BoximeKeyboardView> {
           builder: (_, pressed, child) {
             final down = pressed?.key == key;
             return Container(
-              margin: const EdgeInsets.symmetric(horizontal: 2.5, vertical: 3),
+              margin: EdgeInsets.symmetric(
+                horizontal: fb.keyGapHorizontalDp,
+                vertical: fb.keyGapVerticalDp,
+              ),
               decoration: BoxDecoration(
                 color: down
                     ? p.keyPressed
@@ -665,6 +822,9 @@ class _KeyboardState extends State<BoximeKeyboardView> {
                             ? p.functionKeyBg
                             : p.keyBg,
                 borderRadius: BorderRadius.circular(p.cornerRadiusDp),
+                border: fb.keyBorderStroke
+                    ? Border.all(color: p.keyShadow.withValues(alpha: 0.65), width: 0.9)
+                    : null,
                 boxShadow: down || p.elevationDp == 0
                     ? null
                     : [BoxShadow(color: p.keyShadow, offset: Offset(0, p.elevationDp))],
@@ -774,52 +934,6 @@ class _RailButton extends StatelessWidget {
   }
 }
 
-class _FloatingTopGrip extends StatelessWidget {
-  final KeyboardController controller;
-  final ValueChanged<Offset>? onLocalDrag;
-  final VoidCallback? onLocalDragEnd;
-
-  const _FloatingTopGrip({
-    required this.controller,
-    this.onLocalDrag,
-    this.onLocalDragEnd,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final p = controller.palette;
-    final grip = Center(
-      child: Container(
-        height: 4,
-        width: 44,
-        decoration: BoxDecoration(
-          color: p.hintText.withValues(alpha: 0.5),
-          borderRadius: BorderRadius.circular(3),
-        ),
-      ),
-    );
-    return Tooltip(
-      message: '按住拖动悬浮键盘',
-      child: onLocalDrag != null
-          ? GestureDetector(
-              key: const Key('floating_top_drag_handle'),
-              behavior: HitTestBehavior.opaque,
-              onPanUpdate: (details) => onLocalDrag!(details.delta),
-              onPanEnd: (_) => onLocalDragEnd?.call(),
-              child: SizedBox.expand(child: grip),
-            )
-          : Listener(
-              key: const Key('floating_top_drag_handle'),
-              behavior: HitTestBehavior.opaque,
-              onPointerDown: (_) => controller.editor.beginFloatingDrag(),
-              onPointerUp: (_) => controller.editor.endFloatingDrag(commit: true),
-              onPointerCancel: (_) => controller.editor.endFloatingDrag(commit: false),
-              child: SizedBox.expand(child: grip),
-            ),
-    );
-  }
-}
-
 class _FloatingFooterBar extends StatelessWidget {
   final KeyboardController controller;
   final ValueChanged<Offset>? onLocalDrag;
@@ -835,13 +949,16 @@ class _FloatingFooterBar extends StatelessWidget {
   Widget build(BuildContext context) {
     final p = controller.palette;
     final handle = Center(
-      child: Container(
-        height: 5,
-        width: 58,
-        decoration: BoxDecoration(
-          color: p.hintText.withValues(alpha: 0.6),
-          borderRadius: BorderRadius.circular(4),
-        ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(Icons.open_with_rounded, size: 15, color: p.hintText.withValues(alpha: 0.78)),
+          const SizedBox(width: 4),
+          Text(
+            '按住拖动',
+            style: TextStyle(fontSize: 11.5, color: p.hintText.withValues(alpha: 0.78)),
+          ),
+        ],
       ),
     );
 
@@ -855,14 +972,14 @@ class _FloatingFooterBar extends StatelessWidget {
               key: const Key('floating_redock_btn'),
               visualDensity: VisualDensity.compact,
               padding: EdgeInsets.zero,
-              constraints: const BoxConstraints.tightFor(width: 36, height: 32),
+              constraints: const BoxConstraints.tightFor(width: 34, height: 30),
               onPressed: controller.redockFloating,
-              icon: Icon(Icons.dock_rounded, size: 19, color: p.hintText),
+              icon: Icon(Icons.dock_rounded, size: 18, color: p.hintText),
             ),
           ),
           Expanded(
             child: Tooltip(
-              message: '按住拖动悬浮键盘',
+              message: '按住任意方向拖动悬浮键盘',
               child: onLocalDrag != null
                   ? GestureDetector(
                       key: const Key('floating_drag_handle'),
@@ -887,9 +1004,9 @@ class _FloatingFooterBar extends StatelessWidget {
               key: const Key('floating_resize_btn'),
               visualDensity: VisualDensity.compact,
               padding: EdgeInsets.zero,
-              constraints: const BoxConstraints.tightFor(width: 36, height: 32),
+              constraints: const BoxConstraints.tightFor(width: 34, height: 30),
               onPressed: controller.enterResizeMode,
-              icon: Icon(Icons.aspect_ratio_rounded, size: 18, color: p.hintText),
+              icon: Icon(Icons.aspect_ratio_rounded, size: 17, color: p.hintText),
             ),
           ),
         ],

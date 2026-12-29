@@ -77,7 +77,7 @@ impl OrientationGeometry {
             floating_enabled: true,
             floating_auto_landscape: true,
             floating_width_dp: 0.0,
-            floating_height_dp: 232.0,
+            floating_height_dp: 208.0,
             floating_x_fraction: 0.5,
             floating_y_fraction: 0.88,
         }

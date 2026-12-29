@@ -13,6 +13,7 @@ use std::{
 
 enum Write {
     Commit(String, String, u64),
+    Demote(String, String, u64),
     Undo(String, u64, u64),
     Reset(Sender<BoximeResult<()>>),
 }
@@ -21,6 +22,7 @@ impl Write {
     fn apply(self, store: &UserLmStore) -> BoximeResult<()> {
         match self {
             Self::Commit(prev, word, now) => store.record_commit(prev.as_str(), &word, now),
+            Self::Demote(prev, word, now) => store.record_demote(prev.as_str(), &word, now),
             Self::Undo(word, now, window) => {
                 store.on_backspace_deleted(&word, now, window).map(drop)
             }
@@ -129,6 +131,22 @@ impl Learning {
             .as_ref()
             .is_some_and(|(word, ..)| !context.ends_with(word))
         {
+            self.last = None;
+        }
+    }
+
+    pub fn demote(&mut self, prev: &str, word: &str, now: u64) {
+        self.prune();
+        let before = self.pending.get(word).map_or_else(
+            || self.store.net_preference(Some(prev), word, now),
+            |&(_, value)| value,
+        );
+        self.feedback(
+            Write::Demote(prev.into(), word.into(), now),
+            word,
+            before - 1.5,
+        );
+        if self.last.as_ref().is_some_and(|(w, ..)| w == word) {
             self.last = None;
         }
     }

@@ -1,8 +1,10 @@
+import 'dart:convert';
 import 'dart:math' as math;
 import 'dart:ui' show Rect;
 
 import 'package:flutter/foundation.dart';
 
+import 'custom_theme.dart';
 import 'engine.dart';
 import 'layout.dart';
 
@@ -47,6 +49,8 @@ enum KeyboardHorizontalAlign {
 enum BoximeToolId {
   layoutSwitch('layout_switch', '切换布局', '布局', true),
   clipboard('clipboard', '剪贴板', '剪贴板', true),
+  phrases('phrases', '常用语', '常用语', true),
+  textEdit('text_edit', '文本编辑', '编辑', true),
   resize('resize', '调整大小', '调大小', true),
   floating('floating', '悬浮键盘', '悬浮', true),
   oneHanded('one_handed', '单手模式', '单手', true),
@@ -153,6 +157,642 @@ class ToolbarSettings {
   int get hashCode => Object.hash(Object.hashAll(pinnedTools), showDismissButton);
 }
 
+enum NavBarAction {
+  switchIme('switch_ime', '切换输入法'),
+  clipboard('clipboard', '剪贴板'),
+  phrases('phrases', '常用语'),
+  textEdit('text_edit', '文本编辑'),
+  symbol('symbol', '符号面板'),
+  number('number', '数字键盘'),
+  toolDrawer('tool_drawer', '更多工具'),
+  resize('resize', '调整大小'),
+  dismiss('dismiss', '收起键盘'),
+  none('none', '留空');
+
+  const NavBarAction(this.wire, this.label);
+  final String wire;
+  final String label;
+
+  static NavBarAction fromWire(Object? raw, {required NavBarAction fallback}) {
+    if (raw is String) {
+      for (final action in values) {
+        if (action.wire == raw) return action;
+      }
+    }
+    return fallback;
+  }
+}
+
+@immutable
+class NavBarSettings {
+  final bool enabled;
+  final NavBarAction leftAction;
+  final NavBarAction rightAction;
+  /// `0` follows system navigation bar height; otherwise explicit dp (0..96).
+  final double heightDp;
+  final double minHeightDp;
+  final double bottomGapDp;
+  final double sideMarginDp;
+  final double bottomOffsetDp;
+
+  const NavBarSettings({
+    this.enabled = true,
+    this.leftAction = NavBarAction.switchIme,
+    this.rightAction = NavBarAction.clipboard,
+    this.heightDp = 0.0,
+    this.minHeightDp = 40.0,
+    this.bottomGapDp = 0.0,
+    this.sideMarginDp = 0.0,
+    this.bottomOffsetDp = 0.0,
+  });
+
+  factory NavBarSettings.fromJson(Json? j) {
+    if (j == null) return const NavBarSettings();
+    double d(String k, double def, double max) {
+      final v = j[k];
+      return v is num && v.isFinite ? v.toDouble().clamp(0.0, max).toDouble() : def;
+    }
+
+    return NavBarSettings(
+      enabled: j['enabled'] as bool? ?? true,
+      leftAction: NavBarAction.fromWire(j['left_action'], fallback: NavBarAction.switchIme),
+      rightAction: NavBarAction.fromWire(j['right_action'], fallback: NavBarAction.clipboard),
+      heightDp: d('height_dp', 0.0, 96.0),
+      minHeightDp: d('min_height_dp', 40.0, 96.0),
+      bottomGapDp: d('bottom_gap_dp', 0.0, 48.0),
+      sideMarginDp: d('side_margin_dp', 0.0, 96.0),
+      bottomOffsetDp: d('bottom_offset_dp', 0.0, 48.0),
+    );
+  }
+
+  Json toJson() => {
+        'enabled': enabled,
+        'left_action': leftAction.wire,
+        'right_action': rightAction.wire,
+        'height_dp': heightDp,
+        'min_height_dp': minHeightDp,
+        'bottom_gap_dp': bottomGapDp,
+        'side_margin_dp': sideMarginDp,
+        'bottom_offset_dp': bottomOffsetDp,
+      };
+
+  NavBarSettings copyWith({
+    bool? enabled,
+    NavBarAction? leftAction,
+    NavBarAction? rightAction,
+    double? heightDp,
+    double? minHeightDp,
+    double? bottomGapDp,
+    double? sideMarginDp,
+    double? bottomOffsetDp,
+  }) {
+    return NavBarSettings(
+      enabled: enabled ?? this.enabled,
+      leftAction: leftAction ?? this.leftAction,
+      rightAction: rightAction ?? this.rightAction,
+      heightDp: (heightDp ?? this.heightDp).clamp(0.0, 96.0).toDouble(),
+      minHeightDp: (minHeightDp ?? this.minHeightDp).clamp(0.0, 96.0).toDouble(),
+      bottomGapDp: (bottomGapDp ?? this.bottomGapDp).clamp(0.0, 48.0).toDouble(),
+      sideMarginDp: (sideMarginDp ?? this.sideMarginDp).clamp(0.0, 96.0).toDouble(),
+      bottomOffsetDp: (bottomOffsetDp ?? this.bottomOffsetDp).clamp(0.0, 48.0).toDouble(),
+    );
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is NavBarSettings &&
+          enabled == other.enabled &&
+          leftAction == other.leftAction &&
+          rightAction == other.rightAction &&
+          heightDp == other.heightDp &&
+          minHeightDp == other.minHeightDp &&
+          bottomGapDp == other.bottomGapDp &&
+          sideMarginDp == other.sideMarginDp &&
+          bottomOffsetDp == other.bottomOffsetDp;
+
+  @override
+  int get hashCode => Object.hash(
+        enabled,
+        leftAction,
+        rightAction,
+        heightDp,
+        minHeightDp,
+        bottomGapDp,
+        sideMarginDp,
+        bottomOffsetDp,
+      );
+}
+
+enum VibrationMode {
+  system('system', '系统触感'),
+  custom('custom', '自定义强度'),
+  off('off', '关闭');
+
+  const VibrationMode(this.wire, this.label);
+  final String wire;
+  final String label;
+
+  static VibrationMode fromWire(Object? v) {
+    if (v is String) {
+      for (final mode in values) {
+        if (mode.wire == v) return mode;
+      }
+    }
+    return VibrationMode.system;
+  }
+}
+
+enum SymbolGestureMode {
+  both('both', '长按与上滑均可'),
+  longPressOnly('long_press', '仅长按弹出气泡'),
+  swipeUpOnly('swipe_up', '仅上滑快速输入');
+
+  const SymbolGestureMode(this.wire, this.label);
+  final String wire;
+  final String label;
+
+  static SymbolGestureMode fromWire(Object? v) {
+    if (v is String) {
+      for (final mode in values) {
+        if (mode.wire == v) return mode;
+      }
+    }
+    return SymbolGestureMode.both;
+  }
+}
+
+@immutable
+class FeedbackSettings {
+  final VibrationMode vibrationMode;
+  final int vibrationLevel;
+  final bool vibrationIgnoreSystem;
+  final bool soundEnabled;
+  final double soundVolume;
+  final bool showKeyPopup;
+  final bool keyBorderStroke;
+  final bool rippleEffect;
+  final double keyGapHorizontalDp;
+  final double keyGapVerticalDp;
+
+  const FeedbackSettings({
+    this.vibrationMode = VibrationMode.system,
+    this.vibrationLevel = 6,
+    this.vibrationIgnoreSystem = true,
+    this.soundEnabled = false,
+    this.soundVolume = 0.5,
+    this.showKeyPopup = true,
+    this.keyBorderStroke = false,
+    this.rippleEffect = false,
+    this.keyGapHorizontalDp = 2.5,
+    this.keyGapVerticalDp = 3.0,
+  });
+
+  factory FeedbackSettings.fromJson(Json? j) {
+    if (j == null) return const FeedbackSettings();
+    double d(String k, double def, double min, double max) {
+      final v = j[k];
+      return v is num && v.isFinite ? v.toDouble().clamp(min, max).toDouble() : def;
+    }
+
+    return FeedbackSettings(
+      vibrationMode: VibrationMode.fromWire(j['vibration_mode']),
+      vibrationLevel: ((j['vibration_level'] as num?)?.toInt() ?? 6).clamp(0, 10),
+      vibrationIgnoreSystem: j['vibration_ignore_system'] as bool? ?? true,
+      soundEnabled: j['sound_enabled'] as bool? ?? false,
+      soundVolume: d('sound_volume', 0.5, 0.05, 1.0),
+      showKeyPopup: j['show_key_popup'] as bool? ?? true,
+      keyBorderStroke: j['key_border_stroke'] as bool? ?? false,
+      rippleEffect: j['ripple_effect'] as bool? ?? false,
+      keyGapHorizontalDp: d('key_gap_horizontal_dp', 2.5, 0.0, 8.0),
+      keyGapVerticalDp: d('key_gap_vertical_dp', 3.0, 0.0, 8.0),
+    );
+  }
+
+  Json toJson() => {
+        'vibration_mode': vibrationMode.wire,
+        'vibration_level': vibrationLevel,
+        'vibration_ignore_system': vibrationIgnoreSystem,
+        'sound_enabled': soundEnabled,
+        'sound_volume': soundVolume,
+        'show_key_popup': showKeyPopup,
+        'key_border_stroke': keyBorderStroke,
+        'ripple_effect': rippleEffect,
+        'key_gap_horizontal_dp': keyGapHorizontalDp,
+        'key_gap_vertical_dp': keyGapVerticalDp,
+      };
+
+  FeedbackSettings copyWith({
+    VibrationMode? vibrationMode,
+    int? vibrationLevel,
+    bool? vibrationIgnoreSystem,
+    bool? soundEnabled,
+    double? soundVolume,
+    bool? showKeyPopup,
+    bool? keyBorderStroke,
+    bool? rippleEffect,
+    double? keyGapHorizontalDp,
+    double? keyGapVerticalDp,
+  }) {
+    return FeedbackSettings(
+      vibrationMode: vibrationMode ?? this.vibrationMode,
+      vibrationLevel: (vibrationLevel ?? this.vibrationLevel).clamp(0, 10),
+      vibrationIgnoreSystem: vibrationIgnoreSystem ?? this.vibrationIgnoreSystem,
+      soundEnabled: soundEnabled ?? this.soundEnabled,
+      soundVolume: (soundVolume ?? this.soundVolume).clamp(0.05, 1.0).toDouble(),
+      showKeyPopup: showKeyPopup ?? this.showKeyPopup,
+      keyBorderStroke: keyBorderStroke ?? this.keyBorderStroke,
+      rippleEffect: rippleEffect ?? this.rippleEffect,
+      keyGapHorizontalDp: (keyGapHorizontalDp ?? this.keyGapHorizontalDp).clamp(0.0, 8.0).toDouble(),
+      keyGapVerticalDp: (keyGapVerticalDp ?? this.keyGapVerticalDp).clamp(0.0, 8.0).toDouble(),
+    );
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FeedbackSettings &&
+          vibrationMode == other.vibrationMode &&
+          vibrationLevel == other.vibrationLevel &&
+          vibrationIgnoreSystem == other.vibrationIgnoreSystem &&
+          soundEnabled == other.soundEnabled &&
+          soundVolume == other.soundVolume &&
+          showKeyPopup == other.showKeyPopup &&
+          keyBorderStroke == other.keyBorderStroke &&
+          rippleEffect == other.rippleEffect &&
+          keyGapHorizontalDp == other.keyGapHorizontalDp &&
+          keyGapVerticalDp == other.keyGapVerticalDp;
+
+  @override
+  int get hashCode => Object.hash(
+        vibrationMode,
+        vibrationLevel,
+        vibrationIgnoreSystem,
+        soundEnabled,
+        soundVolume,
+        showKeyPopup,
+        keyBorderStroke,
+        rippleEffect,
+        keyGapHorizontalDp,
+        keyGapVerticalDp,
+      );
+}
+
+@immutable
+class GestureSettings {
+  final SymbolGestureMode symbolGestureMode;
+  final int longPressDelayMs;
+  final double swipeUpRatio;
+  final double swipeUpDirectionTan;
+  final double cursorStepDp;
+
+  const GestureSettings({
+    this.symbolGestureMode = SymbolGestureMode.both,
+    this.longPressDelayMs = 220,
+    this.swipeUpRatio = 1.0,
+    this.swipeUpDirectionTan = 1.5,
+    this.cursorStepDp = 12.0,
+  });
+
+  bool get allowLongPressBubble => symbolGestureMode != SymbolGestureMode.swipeUpOnly;
+  bool get allowSwipeUp => symbolGestureMode != SymbolGestureMode.longPressOnly;
+
+  factory GestureSettings.fromJson(Json? j) {
+    if (j == null) return const GestureSettings();
+    double d(String k, double def, double min, double max) {
+      final v = j[k];
+      return v is num && v.isFinite ? v.toDouble().clamp(min, max).toDouble() : def;
+    }
+
+    return GestureSettings(
+      symbolGestureMode: SymbolGestureMode.fromWire(j['symbol_gesture_mode']),
+      longPressDelayMs: ((j['long_press_delay_ms'] as num?)?.toInt() ?? 220).clamp(140, 520),
+      swipeUpRatio: d('swipe_up_ratio', 1.0, 0.4, 1.5),
+      swipeUpDirectionTan: d('swipe_up_direction_tan', 1.5, 0.5, 4.0),
+      cursorStepDp: d('cursor_step_dp', 12.0, 6.0, 24.0),
+    );
+  }
+
+  Json toJson() => {
+        'symbol_gesture_mode': symbolGestureMode.wire,
+        'long_press_delay_ms': longPressDelayMs,
+        'swipe_up_ratio': swipeUpRatio,
+        'swipe_up_direction_tan': swipeUpDirectionTan,
+        'cursor_step_dp': cursorStepDp,
+      };
+
+  GestureSettings copyWith({
+    SymbolGestureMode? symbolGestureMode,
+    int? longPressDelayMs,
+    double? swipeUpRatio,
+    double? swipeUpDirectionTan,
+    double? cursorStepDp,
+  }) {
+    return GestureSettings(
+      symbolGestureMode: symbolGestureMode ?? this.symbolGestureMode,
+      longPressDelayMs: (longPressDelayMs ?? this.longPressDelayMs).clamp(140, 520),
+      swipeUpRatio: (swipeUpRatio ?? this.swipeUpRatio).clamp(0.4, 1.5).toDouble(),
+      swipeUpDirectionTan: (swipeUpDirectionTan ?? this.swipeUpDirectionTan).clamp(0.5, 4.0).toDouble(),
+      cursorStepDp: (cursorStepDp ?? this.cursorStepDp).clamp(6.0, 24.0).toDouble(),
+    );
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is GestureSettings &&
+          symbolGestureMode == other.symbolGestureMode &&
+          longPressDelayMs == other.longPressDelayMs &&
+          swipeUpRatio == other.swipeUpRatio &&
+          swipeUpDirectionTan == other.swipeUpDirectionTan &&
+          cursorStepDp == other.cursorStepDp;
+
+  @override
+  int get hashCode => Object.hash(
+        symbolGestureMode,
+        longPressDelayMs,
+        swipeUpRatio,
+        swipeUpDirectionTan,
+        cursorStepDp,
+      );
+}
+
+enum ComposingPreviewMode {
+  rawPinyin('raw_pinyin', '输入框显示拼音预览'),
+  firstCandidate('first_candidate', '输入框实时上屏首候选'),
+  none('none', '仅在悬浮拼音条显示');
+
+  const ComposingPreviewMode(this.wire, this.label);
+  final String wire;
+  final String label;
+
+  static ComposingPreviewMode fromWire(Object? v) {
+    if (v is String) {
+      for (final mode in values) {
+        if (mode.wire == v) return mode;
+      }
+    }
+    return ComposingPreviewMode.rawPinyin;
+  }
+}
+
+@immutable
+class InputBehaviorSettings {
+  final ComposingPreviewMode previewMode;
+  final bool commitOnSwitch;
+  final bool enterFollowsEditorAction;
+  final double candidateFontSizeSp;
+  final bool showCandidateIndex;
+  final bool showCandidateComment;
+  final bool showCandidateBorder;
+  final bool enableAbbreviation;
+  final bool enableTypoCorrection;
+  final bool halfWidthPunctuation;
+  final bool fuzzyZhZ;
+  final bool fuzzyChC;
+  final bool fuzzyShS;
+  final bool fuzzyAnAng;
+  final bool fuzzyEnEng;
+  final bool fuzzyInIng;
+  final bool fuzzyNL;
+
+  const InputBehaviorSettings({
+    this.previewMode = ComposingPreviewMode.rawPinyin,
+    this.commitOnSwitch = true,
+    this.enterFollowsEditorAction = true,
+    this.candidateFontSizeSp = 19.0,
+    this.showCandidateIndex = false,
+    this.showCandidateComment = false,
+    this.showCandidateBorder = false,
+    this.enableAbbreviation = true,
+    this.enableTypoCorrection = true,
+    this.halfWidthPunctuation = false,
+    this.fuzzyZhZ = true,
+    this.fuzzyChC = true,
+    this.fuzzyShS = true,
+    this.fuzzyAnAng = true,
+    this.fuzzyEnEng = true,
+    this.fuzzyInIng = true,
+    this.fuzzyNL = true,
+  });
+
+  Json toEngineConfigPatch() => {
+        'enable_abbreviation': enableAbbreviation,
+        'enable_typo_correction': enableTypoCorrection,
+        'fuzzy': {
+          'zh_z': fuzzyZhZ,
+          'ch_c': fuzzyChC,
+          'sh_s': fuzzyShS,
+          'an_ang': fuzzyAnAng,
+          'en_eng': fuzzyEnEng,
+          'in_ing': fuzzyInIng,
+          'n_l': fuzzyNL,
+        },
+      };
+
+  factory InputBehaviorSettings.fromJson(Json? j) {
+    if (j == null) return const InputBehaviorSettings();
+    final fontSize = j['candidate_font_size_sp'];
+    return InputBehaviorSettings(
+      previewMode: ComposingPreviewMode.fromWire(j['preview_mode']),
+      commitOnSwitch: j['commit_on_switch'] as bool? ?? true,
+      enterFollowsEditorAction: j['enter_follows_editor_action'] as bool? ?? true,
+      candidateFontSizeSp:
+          fontSize is num && fontSize.isFinite ? fontSize.toDouble().clamp(15.0, 24.0).toDouble() : 19.0,
+      showCandidateIndex: j['show_candidate_index'] as bool? ?? false,
+      showCandidateComment: j['show_candidate_comment'] as bool? ?? false,
+      showCandidateBorder: j['show_candidate_border'] as bool? ?? false,
+      enableAbbreviation: j['enable_abbreviation'] as bool? ?? true,
+      enableTypoCorrection: j['enable_typo_correction'] as bool? ?? true,
+      halfWidthPunctuation: j['half_width_punctuation'] as bool? ?? false,
+      fuzzyZhZ: j['fuzzy_zh_z'] as bool? ?? true,
+      fuzzyChC: j['fuzzy_ch_c'] as bool? ?? true,
+      fuzzyShS: j['fuzzy_sh_s'] as bool? ?? true,
+      fuzzyAnAng: j['fuzzy_an_ang'] as bool? ?? true,
+      fuzzyEnEng: j['fuzzy_en_eng'] as bool? ?? true,
+      fuzzyInIng: j['fuzzy_in_ing'] as bool? ?? true,
+      fuzzyNL: j['fuzzy_n_l'] as bool? ?? true,
+    );
+  }
+
+  Json toJson() => {
+        'preview_mode': previewMode.wire,
+        'commit_on_switch': commitOnSwitch,
+        'enter_follows_editor_action': enterFollowsEditorAction,
+        'candidate_font_size_sp': candidateFontSizeSp,
+        'show_candidate_index': showCandidateIndex,
+        'show_candidate_comment': showCandidateComment,
+        'show_candidate_border': showCandidateBorder,
+        'enable_abbreviation': enableAbbreviation,
+        'enable_typo_correction': enableTypoCorrection,
+        'half_width_punctuation': halfWidthPunctuation,
+        'fuzzy_zh_z': fuzzyZhZ,
+        'fuzzy_ch_c': fuzzyChC,
+        'fuzzy_sh_s': fuzzyShS,
+        'fuzzy_an_ang': fuzzyAnAng,
+        'fuzzy_en_eng': fuzzyEnEng,
+        'fuzzy_in_ing': fuzzyInIng,
+        'fuzzy_n_l': fuzzyNL,
+      };
+
+  InputBehaviorSettings copyWith({
+    ComposingPreviewMode? previewMode,
+    bool? commitOnSwitch,
+    bool? enterFollowsEditorAction,
+    double? candidateFontSizeSp,
+    bool? showCandidateIndex,
+    bool? showCandidateComment,
+    bool? showCandidateBorder,
+    bool? enableAbbreviation,
+    bool? enableTypoCorrection,
+    bool? halfWidthPunctuation,
+    bool? fuzzyZhZ,
+    bool? fuzzyChC,
+    bool? fuzzyShS,
+    bool? fuzzyAnAng,
+    bool? fuzzyEnEng,
+    bool? fuzzyInIng,
+    bool? fuzzyNL,
+  }) {
+    return InputBehaviorSettings(
+      previewMode: previewMode ?? this.previewMode,
+      commitOnSwitch: commitOnSwitch ?? this.commitOnSwitch,
+      enterFollowsEditorAction: enterFollowsEditorAction ?? this.enterFollowsEditorAction,
+      candidateFontSizeSp:
+          (candidateFontSizeSp ?? this.candidateFontSizeSp).clamp(15.0, 24.0).toDouble(),
+      showCandidateIndex: showCandidateIndex ?? this.showCandidateIndex,
+      showCandidateComment: showCandidateComment ?? this.showCandidateComment,
+      showCandidateBorder: showCandidateBorder ?? this.showCandidateBorder,
+      enableAbbreviation: enableAbbreviation ?? this.enableAbbreviation,
+      enableTypoCorrection: enableTypoCorrection ?? this.enableTypoCorrection,
+      halfWidthPunctuation: halfWidthPunctuation ?? this.halfWidthPunctuation,
+      fuzzyZhZ: fuzzyZhZ ?? this.fuzzyZhZ,
+      fuzzyChC: fuzzyChC ?? this.fuzzyChC,
+      fuzzyShS: fuzzyShS ?? this.fuzzyShS,
+      fuzzyAnAng: fuzzyAnAng ?? this.fuzzyAnAng,
+      fuzzyEnEng: fuzzyEnEng ?? this.fuzzyEnEng,
+      fuzzyInIng: fuzzyInIng ?? this.fuzzyInIng,
+      fuzzyNL: fuzzyNL ?? this.fuzzyNL,
+    );
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is InputBehaviorSettings &&
+          previewMode == other.previewMode &&
+          commitOnSwitch == other.commitOnSwitch &&
+          enterFollowsEditorAction == other.enterFollowsEditorAction &&
+          candidateFontSizeSp == other.candidateFontSizeSp &&
+          showCandidateIndex == other.showCandidateIndex &&
+          showCandidateComment == other.showCandidateComment &&
+          showCandidateBorder == other.showCandidateBorder &&
+          enableAbbreviation == other.enableAbbreviation &&
+          enableTypoCorrection == other.enableTypoCorrection &&
+          halfWidthPunctuation == other.halfWidthPunctuation &&
+          fuzzyZhZ == other.fuzzyZhZ &&
+          fuzzyChC == other.fuzzyChC &&
+          fuzzyShS == other.fuzzyShS &&
+          fuzzyAnAng == other.fuzzyAnAng &&
+          fuzzyEnEng == other.fuzzyEnEng &&
+          fuzzyInIng == other.fuzzyInIng &&
+          fuzzyNL == other.fuzzyNL;
+
+  @override
+  int get hashCode => Object.hash(
+        previewMode,
+        commitOnSwitch,
+        enterFollowsEditorAction,
+        candidateFontSizeSp,
+        showCandidateIndex,
+        showCandidateComment,
+        showCandidateBorder,
+        enableAbbreviation,
+        enableTypoCorrection,
+        halfWidthPunctuation,
+        fuzzyZhZ,
+        fuzzyChC,
+        fuzzyShS,
+        fuzzyAnAng,
+        fuzzyEnEng,
+        fuzzyInIng,
+        fuzzyNL,
+      );
+}
+
+@immutable
+class ClipboardSettings {
+  final bool enabled;
+  final int maxItems;
+  final int retentionDays;
+
+  const ClipboardSettings({
+    this.enabled = true,
+    this.maxItems = 50,
+    this.retentionDays = 7,
+  });
+
+  factory ClipboardSettings.fromJson(Json? j) {
+    if (j == null) return const ClipboardSettings();
+    return ClipboardSettings(
+      enabled: j['enabled'] as bool? ?? true,
+      maxItems: ((j['max_items'] as num?)?.toInt() ?? 50).clamp(10, 200),
+      retentionDays: ((j['retention_days'] as num?)?.toInt() ?? 7).clamp(1, 90),
+    );
+  }
+
+  Json toJson() => {
+        'enabled': enabled,
+        'max_items': maxItems,
+        'retention_days': retentionDays,
+      };
+
+  ClipboardSettings copyWith({
+    bool? enabled,
+    int? maxItems,
+    int? retentionDays,
+  }) {
+    return ClipboardSettings(
+      enabled: enabled ?? this.enabled,
+      maxItems: (maxItems ?? this.maxItems).clamp(10, 200),
+      retentionDays: (retentionDays ?? this.retentionDays).clamp(1, 90),
+    );
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ClipboardSettings &&
+          enabled == other.enabled &&
+          maxItems == other.maxItems &&
+          retentionDays == other.retentionDays;
+
+  @override
+  int get hashCode => Object.hash(enabled, maxItems, retentionDays);
+}
+
+@immutable
+class SmsCodeSettings {
+  final bool enabled;
+
+  const SmsCodeSettings({this.enabled = false});
+
+  factory SmsCodeSettings.fromJson(Json? j) {
+    return SmsCodeSettings(enabled: j?['enabled'] as bool? ?? false);
+  }
+
+  Json toJson() => {'enabled': enabled};
+
+  SmsCodeSettings copyWith({bool? enabled}) => SmsCodeSettings(enabled: enabled ?? this.enabled);
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) || other is SmsCodeSettings && enabled == other.enabled;
+
+  @override
+  int get hashCode => enabled.hashCode;
+}
+
 @immutable
 class OrientationGeometry {
   static const double minHeightDp = 160.0;
@@ -164,7 +804,7 @@ class OrientationGeometry {
   static const double oneHandedDefaultWidthFraction = 0.84;
 
   static const double floatingMinWidthDp = 220.0;
-  static const double floatingMinHeightDp = 180.0;
+  static const double floatingMinHeightDp = 172.0;
   static const double floatingEdgeMarginDp = 6.0;
   static const double topSafeClearanceDp = 24.0;
 
@@ -174,8 +814,6 @@ class OrientationGeometry {
   final KeyboardHorizontalAlign horizontalAlign;
   final bool floatingEnabled;
   final bool floatingAutoLandscape;
-
-  /// `0.0` uses adaptive width derived from screen width.
   final double floatingWidthDp;
   final double floatingHeightDp;
   final double floatingXFraction;
@@ -202,7 +840,7 @@ class OrientationGeometry {
         floatingEnabled = false,
         floatingAutoLandscape = true,
         floatingWidthDp = 0.0,
-        floatingHeightDp = 300.0,
+        floatingHeightDp = 280.0,
         floatingXFraction = 0.5,
         floatingYFraction = 0.84;
 
@@ -214,7 +852,7 @@ class OrientationGeometry {
         floatingEnabled = true,
         floatingAutoLandscape = true,
         floatingWidthDp = 0.0,
-        floatingHeightDp = 232.0,
+        floatingHeightDp = 208.0,
         floatingXFraction = 0.5,
         floatingYFraction = 0.88;
 
@@ -263,7 +901,7 @@ class OrientationGeometry {
       floatingWidthDp: rawFloatW <= 0.0 ? 0.0 : math.max(floatingMinWidthDp, rawFloatW),
       floatingHeightDp: math.max(
         floatingMinHeightDp,
-        finite(floatingHeightDp, isLandscape ? 232.0 : 300.0),
+        finite(floatingHeightDp, isLandscape ? 208.0 : 280.0),
       ),
       floatingXFraction: finite(floatingXFraction, 0.5).clamp(0.0, 1.0).toDouble(),
       floatingYFraction: finite(floatingYFraction, 0.85).clamp(0.0, 1.0).toDouble(),
@@ -334,7 +972,6 @@ class OrientationGeometry {
     ).sanitized(isLandscape: isLandscape);
   }
 
-  /// Resolves the floating card rect inside a container of size `(width, height)`.
   Rect resolveFloatingRect({
     required double containerWidth,
     required double containerHeight,
@@ -358,7 +995,6 @@ class OrientationGeometry {
     );
   }
 
-  /// Clamps a dragged floating rect inside safe bounds and returns new normalized fractions.
   ({Rect rect, double xFraction, double yFraction}) clampDraggedFloating({
     required Rect current,
     required double dx,
@@ -469,6 +1105,9 @@ class HostDisplayMetrics {
   final double smallestWidthDp;
   final double topInsetDp;
   final double bottomInsetDp;
+  final double tappableBottomInsetDp;
+  final int dynamicSeedArgb;
+  final String imeAction;
 
   const HostDisplayMetrics({
     this.screenWidthDp = 412.0,
@@ -477,6 +1116,9 @@ class HostDisplayMetrics {
     this.smallestWidthDp = 412.0,
     this.topInsetDp = 0.0,
     this.bottomInsetDp = 0.0,
+    this.tappableBottomInsetDp = 0.0,
+    this.dynamicSeedArgb = 0xFF567BCE,
+    this.imeAction = 'newline',
   });
 
   factory HostDisplayMetrics.fromMap(Map<Object?, Object?> map) {
@@ -492,6 +1134,9 @@ class HostDisplayMetrics {
       smallestWidthDp: d('smallestWidthDp', 412.0),
       topInsetDp: d('topInsetDp', 0.0),
       bottomInsetDp: d('bottomInsetDp', 0.0),
+      tappableBottomInsetDp: d('tappableBottomInsetDp', 0.0),
+      dynamicSeedArgb: (map['dynamicSeedArgb'] as num?)?.toInt() ?? 0xFF567BCE,
+      imeAction: map['imeAction']?.toString() ?? 'newline',
     );
   }
 
@@ -504,7 +1149,10 @@ class HostDisplayMetrics {
           isLandscape == other.isLandscape &&
           smallestWidthDp == other.smallestWidthDp &&
           topInsetDp == other.topInsetDp &&
-          bottomInsetDp == other.bottomInsetDp;
+          bottomInsetDp == other.bottomInsetDp &&
+          tappableBottomInsetDp == other.tappableBottomInsetDp &&
+          dynamicSeedArgb == other.dynamicSeedArgb &&
+          imeAction == other.imeAction;
 
   @override
   int get hashCode => Object.hash(
@@ -514,126 +1162,10 @@ class HostDisplayMetrics {
         smallestWidthDp,
         topInsetDp,
         bottomInsetDp,
+        tappableBottomInsetDp,
+        dynamicSeedArgb,
+        imeAction,
       );
-}
-
-@immutable
-class NavBarSettings {
-  final NavBarAction leftAction;
-  final NavBarAction rightAction;
-
-  const NavBarSettings({
-    this.leftAction = NavBarAction.switchIme,
-    this.rightAction = NavBarAction.clipboard,
-  });
-
-  factory NavBarSettings.fromJson(Json? j) {
-    if (j == null) return const NavBarSettings();
-    return NavBarSettings(
-      leftAction: NavBarAction.fromWire(j['left_action'], fallback: NavBarAction.switchIme),
-      rightAction: NavBarAction.fromWire(j['right_action'], fallback: NavBarAction.clipboard),
-    );
-  }
-
-  Json toJson() => {
-        'left_action': leftAction.wire,
-        'right_action': rightAction.wire,
-      };
-
-  NavBarSettings copyWith({
-    NavBarAction? leftAction,
-    NavBarAction? rightAction,
-  }) {
-    return NavBarSettings(
-      leftAction: leftAction ?? this.leftAction,
-      rightAction: rightAction ?? this.rightAction,
-    );
-  }
-
-  @override
-  bool operator ==(Object other) =>
-      identical(this, other) ||
-      other is NavBarSettings &&
-          leftAction == other.leftAction &&
-          rightAction == other.rightAction;
-
-  @override
-  int get hashCode => Object.hash(leftAction, rightAction);
-}
-
-enum NavBarAction {
-  switchIme('switch_ime', '切换输入法'),
-  clipboard('clipboard', '剪贴板'),
-  symbol('symbol', '符号面板'),
-  number('number', '数字键盘'),
-  toolDrawer('tool_drawer', '更多工具'),
-  resize('resize', '调整大小'),
-  dismiss('dismiss', '收起键盘'),
-  none('none', '留空');
-
-  const NavBarAction(this.wire, this.label);
-  final String wire;
-  final String label;
-
-  static NavBarAction fromWire(Object? raw, {required NavBarAction fallback}) {
-    if (raw is String) {
-      for (final action in values) {
-        if (action.wire == raw) return action;
-      }
-    }
-    return fallback;
-  }
-}
-
-@immutable
-class ClipboardSettings {
-  final bool enabled;
-  final int maxItems;
-  final int retentionDays;
-
-  const ClipboardSettings({
-    this.enabled = true,
-    this.maxItems = 50,
-    this.retentionDays = 7,
-  });
-
-  factory ClipboardSettings.fromJson(Json? j) {
-    if (j == null) return const ClipboardSettings();
-    return ClipboardSettings(
-      enabled: j['enabled'] as bool? ?? true,
-      maxItems: ((j['max_items'] as num?)?.toInt() ?? 50).clamp(10, 200),
-      retentionDays: ((j['retention_days'] as num?)?.toInt() ?? 7).clamp(1, 90),
-    );
-  }
-
-  Json toJson() => {
-        'enabled': enabled,
-        'max_items': maxItems,
-        'retention_days': retentionDays,
-      };
-
-  ClipboardSettings copyWith({
-    bool? enabled,
-    int? maxItems,
-    int? retentionDays,
-  }) {
-    return ClipboardSettings(
-      enabled: enabled ?? this.enabled,
-      maxItems: (maxItems ?? this.maxItems).clamp(10, 200),
-      retentionDays: (retentionDays ?? this.retentionDays).clamp(1, 90),
-    );
-  }
-
-  @override
-  bool operator ==(Object other) =>
-      identical(this, other) ||
-      other is ClipboardSettings &&
-          enabled == other.enabled &&
-          maxItems == other.maxItems &&
-          retentionDays == other.retentionDays;
-
-  @override
-  int get hashCode => Object.hash(enabled, maxItems, retentionDays);
 }
 
 @immutable
@@ -642,23 +1174,35 @@ class BoximeSettings {
 
   final int schemaVersion;
   final ThemeStyle themeStyle;
+  final String selectedThemeId;
   final BoximeThemeMode darkMode;
+  final List<CustomThemeSpec> customThemes;
   final KeyboardKind chineseSlot;
   final LayoutPreferences layoutPreferences;
   final ToolbarSettings toolbar;
   final NavBarSettings navBar;
+  final FeedbackSettings feedback;
+  final GestureSettings gesture;
+  final InputBehaviorSettings inputBehavior;
   final ClipboardSettings clipboard;
+  final SmsCodeSettings smsCode;
   final KeyboardGeometrySettings geometry;
 
   const BoximeSettings({
     this.schemaVersion = currentSchemaVersion,
     this.themeStyle = ThemeStyle.craft,
+    this.selectedThemeId = BuiltinThemePresets.craftId,
     this.darkMode = BoximeThemeMode.system,
+    this.customThemes = const [],
     this.chineseSlot = KeyboardKind.t9,
     this.layoutPreferences = const LayoutPreferences(),
     this.toolbar = const ToolbarSettings(),
     this.navBar = const NavBarSettings(),
+    this.feedback = const FeedbackSettings(),
+    this.gesture = const GestureSettings(),
+    this.inputBehavior = const InputBehaviorSettings(),
     this.clipboard = const ClipboardSettings(),
+    this.smsCode = const SmsCodeSettings(),
     this.geometry = const KeyboardGeometrySettings(),
   });
 
@@ -687,16 +1231,34 @@ class BoximeSettings {
     final appearance = j['appearance'] as Json?;
     final input = j['input'] as Json?;
     final layoutJson = input?['layout_preferences'] as Json?;
+    final style = _parseThemeStyle(appearance?['theme_style']);
+    final rawThemes = appearance?['custom_themes'];
+    final customThemes = <CustomThemeSpec>[];
+    if (rawThemes is List) {
+      for (final entry in rawThemes) {
+        if (entry is Json) customThemes.add(CustomThemeSpec.fromJson(entry));
+      }
+    }
+    final rawSelectedId = appearance?['selected_theme_id'] as String?;
+    final selectedId = (rawSelectedId != null && rawSelectedId.isNotEmpty)
+        ? rawSelectedId
+        : style.wire;
     return BoximeSettings(
       schemaVersion: (j['schema_version'] as num?)?.toInt() ?? currentSchemaVersion,
-      themeStyle: _parseThemeStyle(appearance?['theme_style']),
+      themeStyle: style,
+      selectedThemeId: selectedId,
       darkMode: BoximeThemeMode.fromWire(appearance?['dark_mode']),
+      customThemes: List.unmodifiable(customThemes),
       chineseSlot: _parseChineseSlot(input?['chinese_layout']),
       layoutPreferences:
           layoutJson == null ? const LayoutPreferences() : LayoutPreferences.fromJson(layoutJson),
       toolbar: ToolbarSettings.fromJson(j['toolbar'] as Json?),
       navBar: NavBarSettings.fromJson(j['nav_bar'] as Json?),
+      feedback: FeedbackSettings.fromJson(j['feedback'] as Json?),
+      gesture: GestureSettings.fromJson(j['gesture'] as Json?),
+      inputBehavior: InputBehaviorSettings.fromJson(j['input_behavior'] as Json?),
       clipboard: ClipboardSettings.fromJson(j['clipboard'] as Json?),
+      smsCode: SmsCodeSettings.fromJson(j['sms_code'] as Json?),
       geometry: KeyboardGeometrySettings.fromJson(j['geometry'] as Json?),
     );
   }
@@ -705,7 +1267,9 @@ class BoximeSettings {
         'schema_version': schemaVersion,
         'appearance': {
           'theme_style': themeStyle.wire,
+          'selected_theme_id': selectedThemeId,
           'dark_mode': darkMode.wire,
+          'custom_themes': [for (final t in customThemes) t.toJson()],
         },
         'input': {
           'chinese_layout': chineseSlot == KeyboardKind.qwerty ? 'qwerty' : 't9',
@@ -713,18 +1277,28 @@ class BoximeSettings {
         },
         'toolbar': toolbar.toJson(),
         'nav_bar': navBar.toJson(),
+        'feedback': feedback.toJson(),
+        'gesture': gesture.toJson(),
+        'input_behavior': inputBehavior.toJson(),
         'clipboard': clipboard.toJson(),
+        'sms_code': smsCode.toJson(),
         'geometry': geometry.toJson(),
       };
 
   BoximeSettings copyWith({
     ThemeStyle? themeStyle,
+    String? selectedThemeId,
     BoximeThemeMode? darkMode,
+    List<CustomThemeSpec>? customThemes,
     KeyboardKind? chineseSlot,
     LayoutPreferences? layoutPreferences,
     ToolbarSettings? toolbar,
     NavBarSettings? navBar,
+    FeedbackSettings? feedback,
+    GestureSettings? gesture,
+    InputBehaviorSettings? inputBehavior,
     ClipboardSettings? clipboard,
+    SmsCodeSettings? smsCode,
     KeyboardGeometrySettings? geometry,
   }) {
     final safeSlot = chineseSlot == KeyboardKind.qwerty
@@ -732,15 +1306,24 @@ class BoximeSettings {
         : chineseSlot == KeyboardKind.t9
             ? KeyboardKind.t9
             : this.chineseSlot;
+    final nextStyle = themeStyle ?? this.themeStyle;
+    final nextSelectedId = selectedThemeId ??
+        (themeStyle != null ? themeStyle.wire : this.selectedThemeId);
     return BoximeSettings(
       schemaVersion: schemaVersion,
-      themeStyle: themeStyle ?? this.themeStyle,
+      themeStyle: nextStyle,
+      selectedThemeId: nextSelectedId,
       darkMode: darkMode ?? this.darkMode,
+      customThemes: customThemes == null ? this.customThemes : List.unmodifiable(customThemes),
       chineseSlot: safeSlot,
       layoutPreferences: layoutPreferences ?? this.layoutPreferences,
       toolbar: toolbar ?? this.toolbar,
       navBar: navBar ?? this.navBar,
+      feedback: feedback ?? this.feedback,
+      gesture: gesture ?? this.gesture,
+      inputBehavior: inputBehavior ?? this.inputBehavior,
       clipboard: clipboard ?? this.clipboard,
+      smsCode: smsCode ?? this.smsCode,
       geometry: geometry ?? this.geometry,
     );
   }
@@ -751,26 +1334,38 @@ class BoximeSettings {
       other is BoximeSettings &&
           schemaVersion == other.schemaVersion &&
           themeStyle == other.themeStyle &&
+          selectedThemeId == other.selectedThemeId &&
           darkMode == other.darkMode &&
+          listEquals(customThemes, other.customThemes) &&
           chineseSlot == other.chineseSlot &&
           _layoutPrefsEqual(layoutPreferences, other.layoutPreferences) &&
           toolbar == other.toolbar &&
           navBar == other.navBar &&
+          feedback == other.feedback &&
+          gesture == other.gesture &&
+          inputBehavior == other.inputBehavior &&
           clipboard == other.clipboard &&
+          smsCode == other.smsCode &&
           geometry == other.geometry;
 
   @override
   int get hashCode => Object.hash(
         schemaVersion,
         themeStyle,
+        selectedThemeId,
         darkMode,
+        Object.hashAll(customThemes),
         chineseSlot,
         layoutPreferences.schemaSwitchOnRight,
         layoutPreferences.showDot,
         layoutPreferences.showComma,
         toolbar,
         navBar,
+        feedback,
+        gesture,
+        inputBehavior,
         clipboard,
+        smsCode,
         geometry,
       );
 
@@ -782,5 +1377,46 @@ class BoximeSettings {
         mapEquals(a.t9LetterGroups, b.t9LetterGroups) &&
         listEquals(a.t9SidebarSymbols, b.t9SidebarSymbols) &&
         listEquals(a.numberSidebarSymbols, b.numberSidebarSymbols);
+  }
+}
+
+/// Validated export / import codec for settings backup sharing.
+class SettingsBackupCodec {
+  static const formatTag = 'boxime-settings';
+  static const maxSupportedVersion = 1;
+
+  static String exportJson(BoximeSettings settings) {
+    final envelope = {
+      'format': formatTag,
+      'version': BoximeSettings.currentSchemaVersion,
+      'exported_at_ms': DateTime.now().millisecondsSinceEpoch,
+      'settings': settings.toJson(),
+    };
+    return const JsonEncoder.withIndent('  ').convert(envelope);
+  }
+
+  static ({BoximeSettings? settings, String? error}) parseAndValidate(String raw) {
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map<String, dynamic>) {
+        return (settings: null, error: '无效的备份格式：顶层必须是 JSON 对象');
+      }
+      if (decoded['format'] != formatTag) {
+        return (settings: null, error: '不是有效的纸箱输入法设置备份文件');
+      }
+      final version = (decoded['version'] as num?)?.toInt();
+      if (version == null || version < 1 || version > maxSupportedVersion) {
+        return (settings: null, error: '不支持的备份版本号：$version');
+      }
+      final body = decoded['settings'];
+      if (body is! Map<String, dynamic>) {
+        return (settings: null, error: '备份文件中缺少 settings 数据块');
+      }
+      return (settings: BoximeSettings.fromJson(body), error: null);
+    } on FormatException catch (e) {
+      return (settings: null, error: 'JSON 语法错误：${e.message}');
+    } catch (e) {
+      return (settings: null, error: '解析失败：$e');
+    }
   }
 }

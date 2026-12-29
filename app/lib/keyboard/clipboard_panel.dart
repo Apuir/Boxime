@@ -1,10 +1,11 @@
 import 'package:flutter/material.dart';
 
 import '../settings/clipboard_store.dart';
+import '../settings/phrase_store.dart';
 import 'keyboard_controller.dart';
 
 /// In-keyboard clipboard history panel with one-tap commit, pin/favorite,
-/// single-entry deletion, and clear-unpinned controls.
+/// single-entry deletion, and quick switching to user phrases.
 class ClipboardPanelView extends StatelessWidget {
   final KeyboardController controller;
 
@@ -31,7 +32,7 @@ class ClipboardPanelView extends StatelessWidget {
               ),
               const SizedBox(height: 4),
               Text(
-                '可在「设置 → 剪贴板历史」中重新开启',
+                '可在「设置 → 剪贴板与常用语」中重新开启',
                 style: TextStyle(fontSize: 12, color: p.hintText),
               ),
             ],
@@ -78,6 +79,82 @@ class ClipboardPanelView extends StatelessWidget {
   }
 }
 
+class PhrasePanelView extends StatelessWidget {
+  final KeyboardController controller;
+
+  const PhrasePanelView(this.controller, {super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final p = controller.palette;
+    final items = controller.phraseItems;
+    if (items.isEmpty) {
+      return Center(
+        child: Text(
+          '暂无常用语，可在设置中添加',
+          style: TextStyle(fontSize: 13.5, color: p.hintText),
+        ),
+      );
+    }
+    return ListView.separated(
+      padding: const EdgeInsets.fromLTRB(10, 6, 10, 10),
+      physics: const ClampingScrollPhysics(),
+      itemCount: items.length,
+      separatorBuilder: (_, _) => const SizedBox(height: 6),
+      itemBuilder: (_, index) => _PhraseCard(entry: items[index], controller: controller),
+    );
+  }
+}
+
+class _PhraseCard extends StatelessWidget {
+  final PhraseEntry entry;
+  final KeyboardController controller;
+
+  const _PhraseCard({required this.entry, required this.controller});
+
+  @override
+  Widget build(BuildContext context) {
+    final p = controller.palette;
+    return Material(
+      color: p.keyBg,
+      borderRadius: BorderRadius.circular(p.cornerRadiusDp),
+      child: InkWell(
+        onTap: () => controller.pastePhraseEntry(entry),
+        borderRadius: BorderRadius.circular(p.cornerRadiusDp),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          child: Row(
+            children: [
+              if (entry.label.isNotEmpty) ...[
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: p.functionKeyBg,
+                    borderRadius: BorderRadius.circular(6),
+                  ),
+                  child: Text(
+                    entry.label,
+                    style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: p.accent),
+                  ),
+                ),
+                const SizedBox(width: 8),
+              ],
+              Expanded(
+                child: Text(
+                  entry.text,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 14.5, color: p.keyText),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _ClipboardCard extends StatelessWidget {
   final ClipboardEntry entry;
   final KeyboardController controller;
@@ -93,48 +170,58 @@ class _ClipboardCard extends StatelessWidget {
     return Material(
       color: p.keyBg,
       borderRadius: BorderRadius.circular(p.cornerRadiusDp),
-      child: InkWell(
-        onTap: () => controller.pasteClipboardEntry(entry),
-        borderRadius: BorderRadius.circular(p.cornerRadiusDp),
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(12, 8, 6, 8),
-          child: Row(
-            children: [
-              if (entry.pinned) ...[
-                Icon(Icons.push_pin_rounded, size: 15, color: p.accent),
-                const SizedBox(width: 6),
-              ],
-              Expanded(
-                child: Text(
-                  entry.text.replaceAll('\n', ' ⏎ '),
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: 14.5, color: p.keyText, height: 1.3),
+      clipBehavior: Clip.antiAlias,
+      child: Row(
+        children: [
+          // Keep text paste tap zone strictly separate from pin/delete buttons
+          // so thumb taps near the delete icon never accidentally paste and close.
+          Expanded(
+            child: InkWell(
+              onTap: () => controller.pasteClipboardEntry(entry),
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(12, 10, 8, 10),
+                child: Row(
+                  children: [
+                    if (entry.pinned) ...[
+                      Icon(Icons.push_pin_rounded, size: 15, color: p.accent),
+                      const SizedBox(width: 6),
+                    ],
+                    Expanded(
+                      child: Text(
+                        entry.text.replaceAll('\n', ' ⏎ '),
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 14.5, color: p.keyText, height: 1.3),
+                      ),
+                    ),
+                  ],
                 ),
               ),
-              IconButton(
-                tooltip: entry.pinned ? '取消置顶' : '置顶收藏',
-                visualDensity: VisualDensity.compact,
-                padding: EdgeInsets.zero,
-                constraints: const BoxConstraints.tightFor(width: 32, height: 32),
-                onPressed: () => controller.toggleClipboardPin(entry.id),
-                icon: Icon(
-                  entry.pinned ? Icons.push_pin_rounded : Icons.push_pin_outlined,
-                  size: 17,
-                  color: entry.pinned ? p.accent : p.hintText,
-                ),
-              ),
-              IconButton(
-                tooltip: '删除此条',
-                visualDensity: VisualDensity.compact,
-                padding: EdgeInsets.zero,
-                constraints: const BoxConstraints.tightFor(width: 32, height: 32),
-                onPressed: () => controller.deleteClipboardEntry(entry.id),
-                icon: Icon(Icons.delete_outline_rounded, size: 18, color: p.hintText),
-              ),
-            ],
+            ),
           ),
-        ),
+          IconButton(
+            tooltip: entry.pinned ? '取消置顶' : '置顶收藏',
+            visualDensity: VisualDensity.compact,
+            padding: EdgeInsets.zero,
+            constraints: const BoxConstraints.tightFor(width: 38, height: 38),
+            onPressed: () => controller.toggleClipboardPin(entry.id),
+            icon: Icon(
+              entry.pinned ? Icons.push_pin_rounded : Icons.push_pin_outlined,
+              size: 18,
+              color: entry.pinned ? p.accent : p.hintText,
+            ),
+          ),
+          IconButton(
+            key: ValueKey('clipboard_delete_${entry.id}'),
+            tooltip: '删除此条',
+            visualDensity: VisualDensity.compact,
+            padding: EdgeInsets.zero,
+            constraints: const BoxConstraints.tightFor(width: 38, height: 38),
+            onPressed: () => controller.deleteClipboardEntry(entry.id),
+            icon: Icon(Icons.delete_outline_rounded, size: 19, color: p.hintText),
+          ),
+          const SizedBox(width: 2),
+        ],
       ),
     );
   }

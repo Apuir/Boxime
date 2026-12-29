@@ -90,6 +90,7 @@ abstract interface class BoximeBridge {
   EngineSnapshot handleInput(Json input);
   EngineSnapshot? pollAi();
   bool resetLearning();
+  bool updateConfig(Json configPatch);
   KeyboardSpec layout(KeyboardKind kind,LayoutPreferences prefs,{bool halfWidth=false});
   ThemePalette palette(ThemeStyle style,bool dark,{int seed=dynamicSeed});
   KeyBubbleGeometry bubble(Rect key,double width,int count,{double cornerRadius=0});
@@ -111,6 +112,7 @@ class NativeBoximeBridge implements BoximeBridge {
   late final _handleInput=_lib.lookupFunction<_Input,_Input>('boxime_engine_handle_input');
   late final _poll=_lib.lookupFunction<_StringPtr Function(_Handle),_StringPtr Function(_Handle)>('boxime_engine_poll_ai');
   late final _reset=_lib.lookupFunction<Bool Function(_Handle),bool Function(_Handle)>('boxime_engine_reset_learning');
+  late final _updateConfig=_lib.lookupFunction<Bool Function(_Handle,_StringPtr),bool Function(_Handle,_StringPtr)>('boxime_engine_update_config');
   late final _layout=_lib.lookupFunction<_Layout,_Layout>('boxime_layout_build');
   late final _theme=_lib.lookupFunction<_StringPtr Function(_StringPtr,Bool,Uint32),_StringPtr Function(_StringPtr,bool,int)>('boxime_theme_palette');
   late final _bubble=_lib.lookupFunction<_StringPtr Function(Int32,Float,Float,Float,Float,Float,Uint32,Float,Float,Float),
@@ -123,7 +125,7 @@ class NativeBoximeBridge implements BoximeBridge {
   NativeBoximeBridge(this._lib,{Json? config,String? lexiconPath,String? lmPath,
       String? userDbPath,String? rimeSharedDir,String? rimeUserDir}) {
     // Resolve every symbol before taking ownership of a handle.
-    [_destroy,_setMode,_handleInput,_poll,_reset,_layout,_theme,_bubble,_swipe,_free];
+    [_destroy,_setMode,_handleInput,_poll,_reset,_updateConfig,_layout,_theme,_bubble,_swipe,_free];
     _handle = using((arena){
       _StringPtr path(String? value)=>value?.toNativeUtf8(allocator:arena)??nullptr;
       return _create(path(config==null?null:jsonEncode(config)), path(lexiconPath),path(lmPath),
@@ -157,6 +159,8 @@ class NativeBoximeBridge implements BoximeBridge {
   }
   @override
   bool resetLearning()=>_reset(_handle);
+  @override
+  bool updateConfig(Json configPatch)=>using((a)=>_updateConfig(_handle,_json(a,configPatch)));
   @override
   KeyboardSpec layout(KeyboardKind kind,LayoutPreferences prefs,{bool halfWidth=false})=>using((a)=>
     KeyboardSpec.fromJson(_read(_layout(_json(a,kind.name),_json(a,prefs),

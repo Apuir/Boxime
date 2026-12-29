@@ -11,6 +11,8 @@ class ToolbarNavSettingsPage extends StatelessWidget {
   static const _toolPool = <BoximeToolId>[
     BoximeToolId.layoutSwitch,
     BoximeToolId.clipboard,
+    BoximeToolId.phrases,
+    BoximeToolId.textEdit,
     BoximeToolId.resize,
     BoximeToolId.floating,
     BoximeToolId.oneHanded,
@@ -25,6 +27,8 @@ class ToolbarNavSettingsPage extends StatelessWidget {
   static IconData _toolIcon(BoximeToolId tool) => switch (tool) {
         BoximeToolId.layoutSwitch => Icons.keyboard_outlined,
         BoximeToolId.clipboard => Icons.content_paste_rounded,
+        BoximeToolId.phrases => Icons.bolt_rounded,
+        BoximeToolId.textEdit => Icons.text_fields_rounded,
         BoximeToolId.resize => Icons.aspect_ratio_rounded,
         BoximeToolId.floating => Icons.picture_in_picture_alt_rounded,
         BoximeToolId.oneHanded => Icons.align_horizontal_right_rounded,
@@ -51,6 +55,10 @@ class ToolbarNavSettingsPage extends StatelessWidget {
             if (!pinned.contains(t)) t,
         ];
 
+        void updateNav(NavBarSettings Function(NavBarSettings) fn) {
+          store.update((cur) => cur.copyWith(navBar: fn(cur.navBar)));
+        }
+
         void updatePinned(List<BoximeToolId> next) {
           store.update((cur) => cur.copyWith(toolbar: cur.toolbar.copyWith(pinnedTools: next)));
         }
@@ -60,59 +68,108 @@ class ToolbarNavSettingsPage extends StatelessWidget {
           body: ListView(
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
             children: [
-              _SectionTitle('底部全面屏快捷栏（中间空白支持左右滑动光标）'),
+              _SectionTitle('底部全面屏快捷栏（中间空白支持左右滑行光标）'),
               Card(
                 child: Column(
                   children: [
-                    ListTile(
-                      leading: const Icon(Icons.west_rounded),
-                      title: const Text('左侧快捷按钮'),
-                      subtitle: const Text('默认切换手机上的系统输入法'),
-                      trailing: DropdownButton<NavBarAction>(
-                        key: const Key('nav_left_action_dropdown'),
-                        value: nav.leftAction,
-                        underline: const SizedBox.shrink(),
-                        items: [
-                          for (final action in NavBarAction.values)
-                            DropdownMenuItem(value: action, child: Text(action.label)),
-                        ],
-                        onChanged: (v) {
-                          if (v == null) return;
-                          store.update(
-                            (cur) => cur.copyWith(navBar: cur.navBar.copyWith(leftAction: v)),
-                          );
-                        },
-                      ),
+                    SwitchListTile.adaptive(
+                      title: const Text('启用全面屏底部快捷栏'),
+                      subtitle: const Text('停靠键盘下方区域放置左右快捷按钮与光标滑动区'),
+                      value: nav.enabled,
+                      onChanged: (v) => updateNav((c) => c.copyWith(enabled: v)),
                     ),
-                    const Divider(height: 1),
-                    ListTile(
-                      leading: const Icon(Icons.east_rounded),
-                      title: const Text('右侧快捷按钮'),
-                      subtitle: const Text('默认一键打开便捷剪贴板'),
-                      trailing: DropdownButton<NavBarAction>(
-                        key: const Key('nav_right_action_dropdown'),
-                        value: nav.rightAction,
-                        underline: const SizedBox.shrink(),
-                        items: [
-                          for (final action in NavBarAction.values)
-                            DropdownMenuItem(value: action, child: Text(action.label)),
-                        ],
-                        onChanged: (v) {
-                          if (v == null) return;
-                          store.update(
-                            (cur) => cur.copyWith(navBar: cur.navBar.copyWith(rightAction: v)),
-                          );
-                        },
+                    if (nav.enabled) ...[
+                      const Divider(height: 1),
+                      ListTile(
+                        leading: const Icon(Icons.west_rounded),
+                        title: const Text('左侧快捷按钮'),
+                        subtitle: const Text('默认切换手机上的系统输入法'),
+                        trailing: DropdownButton<NavBarAction>(
+                          key: const Key('nav_left_action_dropdown'),
+                          value: nav.leftAction,
+                          underline: const SizedBox.shrink(),
+                          items: [
+                            for (final action in NavBarAction.values)
+                              DropdownMenuItem(value: action, child: Text(action.label)),
+                          ],
+                          onChanged: (v) {
+                            if (v != null) updateNav((c) => c.copyWith(leftAction: v));
+                          },
+                        ),
                       ),
-                    ),
+                      const Divider(height: 1),
+                      ListTile(
+                        leading: const Icon(Icons.east_rounded),
+                        title: const Text('右侧快捷按钮'),
+                        subtitle: const Text('默认一键打开剪贴板'),
+                        trailing: DropdownButton<NavBarAction>(
+                          key: const Key('nav_right_action_dropdown'),
+                          value: nav.rightAction,
+                          underline: const SizedBox.shrink(),
+                          items: [
+                            for (final action in NavBarAction.values)
+                              DropdownMenuItem(value: action, child: Text(action.label)),
+                          ],
+                          onChanged: (v) {
+                            if (v != null) updateNav((c) => c.copyWith(rightAction: v));
+                          },
+                        ),
+                      ),
+                      const Divider(height: 1),
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 10, 16, 6),
+                        child: Column(
+                          children: [
+                            _NavSlider(
+                              '快捷栏高度（0 = 自动）',
+                              nav.heightDp == 0 ? '自动' : '${nav.heightDp.round()} dp',
+                              nav.heightDp,
+                              0,
+                              96,
+                              (v) => updateNav((c) => c.copyWith(heightDp: v)),
+                            ),
+                            _NavSlider(
+                              '最低高度兜底',
+                              '${nav.minHeightDp.round()} dp',
+                              nav.minHeightDp,
+                              0,
+                              96,
+                              (v) => updateNav((c) => c.copyWith(minHeightDp: v)),
+                            ),
+                            _NavSlider(
+                              '图标底部留白',
+                              '${nav.bottomGapDp.round()} dp',
+                              nav.bottomGapDp,
+                              0,
+                              48,
+                              (v) => updateNav((c) => c.copyWith(bottomGapDp: v)),
+                            ),
+                            _NavSlider(
+                              '两侧按钮内缩边距（左右同步）',
+                              '${nav.sideMarginDp.round()} dp',
+                              nav.sideMarginDp,
+                              0,
+                              96,
+                              (v) => updateNav((c) => c.copyWith(sideMarginDp: v)),
+                            ),
+                            _NavSlider(
+                              '快捷栏上下位置偏移',
+                              '${nav.bottomOffsetDp.round()} dp',
+                              nav.bottomOffsetDp,
+                              0,
+                              48,
+                              (v) => updateNav((c) => c.copyWith(bottomOffsetDp: v)),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
                     Align(
                       alignment: Alignment.centerRight,
                       child: Padding(
                         padding: const EdgeInsets.only(right: 8, bottom: 4),
                         child: TextButton.icon(
-                          onPressed: () => store.update(
-                            (cur) => cur.copyWith(navBar: const NavBarSettings()),
-                          ),
+                          onPressed: () => updateNav((_) => const NavBarSettings()),
                           icon: const Icon(Icons.restart_alt_rounded, size: 18),
                           label: const Text('恢复默认底栏'),
                         ),
@@ -232,6 +289,33 @@ class ToolbarNavSettingsPage extends StatelessWidget {
           ),
         );
       },
+    );
+  }
+}
+
+class _NavSlider extends StatelessWidget {
+  final String label;
+  final String valueText;
+  final double value;
+  final double min;
+  final double max;
+  final ValueChanged<double> onChanged;
+
+  const _NavSlider(this.label, this.valueText, this.value, this.min, this.max, this.onChanged);
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      children: [
+        Row(
+          children: [
+            Text(label, style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w500)),
+            const Spacer(),
+            Text(valueText, style: TextStyle(color: Theme.of(context).colorScheme.primary)),
+          ],
+        ),
+        Slider(value: value.clamp(min, max), min: min, max: max, onChanged: onChanged),
+      ],
     );
   }
 }

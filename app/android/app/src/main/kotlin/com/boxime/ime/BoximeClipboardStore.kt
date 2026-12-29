@@ -93,8 +93,22 @@ object BoximeClipboardStore {
     @Volatile
     private var retentionDays = 7
 
+    // Tracks the latest system primary clip already imported or explicitly deleted by the user,
+    // so reopening the clipboard panel never resurrects deleted entries or bumps old timestamps.
+    @Volatile
+    private var lastSystemClipText: String? = null
+
+    @Volatile
+    private var lastSystemClipTs: Long = 0L
+
+    @Volatile
+    private var lastDeletedSystemText: String? = null
+
+    @Volatile
+    private var lastDeleteWallMs: Long = 0L
+
     private val systemClipListener = ClipboardManager.OnPrimaryClipChangedListener {
-        captureCurrentPrimaryClip()
+        captureCurrentPrimaryClip(fromListener = true)
     }
 
     private val settingsSyncListener = object : BoximeSettingsStore.Listener {
@@ -151,24 +165,63 @@ object BoximeClipboardStore {
         }
     }
 
-    private fun captureCurrentPrimaryClip() {
-        if (!enabled) return
-        val cm = clipboardManager ?: return
+    private fun readPrimaryClip(): Pair<String, Long>? {
+        val cm = clipboardManager ?: return null
         val clip = try {
             cm.primaryClip
         } catch (_: SecurityException) {
-            return
+            return null
         } catch (e: Exception) {
             Log.w(TAG, "Failed to read primary clip", e)
-            return
-        } ?: return
+            return null
+        } ?: return null
 
-        if (isSensitiveClip(clip.description)) {
+        if (isSensitiveClip(clip.description)) return null
+        if (clip.itemCount <= 0) return null
+        val rawText = clip.getItemAt(0)?.text?.toString() ?: return null
+        val text = if (rawText.length > MAX_ITEM_CHARS) rawText.substring(0, MAX_ITEM_CHARS) else rawText
+        if (text.isBlank()) return null
+        val ts = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            clip.description?.timestamp ?: 0L
+        } else {
+            0L
+        }
+        return text to ts
+    }
+
+    private fun tryClearSystemPrimaryClip(expectedText: String) {
+        lastDeletedSystemText = expectedText
+        lastDeleteWallMs = System.currentTimeMillis()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            try {
+                clipboardManager?.clearPrimaryClip()
+            } catch (_: Exception) {
+                // Best-effort; persisted lastSystemClipText still guarantees non-resurrection.
+            }
+        }
+    }
+
+    @Synchronized
+    private fun captureCurrentPrimaryClip(fromListener: Boolean) {
+        if (!enabled) return
+        val (text, clipTs) = readPrimaryClip() ?: return
+        if (fromListener &&
+            text == lastDeletedSystemText &&
+            System.currentTimeMillis() - lastDeleteWallMs < 1500L
+        ) {
             return
         }
-        if (clip.itemCount <= 0) return
-        val rawText = clip.getItemAt(0)?.text?.toString() ?: return
-        addEntry(rawText, origin = "system")
+        if (text == lastSystemClipText) {
+            if (!fromListener && (clipTs == 0L || clipTs == lastSystemClipTs)) {
+                return
+            }
+            if (fromListener && clipTs > 0L && clipTs == lastSystemClipTs) {
+                return
+            }
+        }
+        lastSystemClipText = text
+        lastSystemClipTs = clipTs
+        addEntryLocked(text, origin = "system")
     }
 
     private fun isSensitiveClip(desc: ClipDescription?): Boolean {
@@ -189,6 +242,10 @@ object BoximeClipboardStore {
 
     @Synchronized
     fun addEntry(rawText: String, origin: String) {
+        addEntryLocked(rawText, origin)
+    }
+
+    private fun addEntryLocked(rawText: String, origin: String) {
         if (!enabled && origin == "system") return
         val text = if (rawText.length > MAX_ITEM_CHARS) rawText.substring(0, MAX_ITEM_CHARS) else rawText
         if (text.isBlank()) return
@@ -226,6 +283,15 @@ object BoximeClipboardStore {
 
     @Synchronized
     fun delete(id: String, origin: String): List<Map<String, Any>> {
+        val target = items.firstOrNull { it.id == id }
+        val currentSystem = readPrimaryClip()
+        if (currentSystem != null) {
+            lastSystemClipText = currentSystem.first
+            lastSystemClipTs = currentSystem.second
+            if (target != null && currentSystem.first == target.text) {
+                tryClearSystemPrimaryClip(target.text)
+            }
+        }
         val removed = items.removeAll { it.id == id }
         val maps = snapshotMapsLocked()
         if (removed) {
@@ -237,6 +303,19 @@ object BoximeClipboardStore {
 
     @Synchronized
     fun clear(includePinned: Boolean, origin: String): List<Map<String, Any>> {
+        val currentSystem = readPrimaryClip()
+        val willRemoveTexts = if (includePinned) {
+            items.map { it.text }.toSet()
+        } else {
+            items.filter { !it.pinned }.map { it.text }.toSet()
+        }
+        if (currentSystem != null) {
+            lastSystemClipText = currentSystem.first
+            lastSystemClipTs = currentSystem.second
+            if (currentSystem.first in willRemoveTexts) {
+                tryClearSystemPrimaryClip(currentSystem.first)
+            }
+        }
         val removed = if (includePinned) {
             val had = items.isNotEmpty()
             items.clear()
@@ -281,8 +360,9 @@ object BoximeClipboardStore {
         channel.setMethodCallHandler { call: MethodCall, result: MethodChannel.Result ->
             when (call.method) {
                 "listItems" -> {
-                    // Opportunistically capture latest primary clip when IME/app opens clipboard.
-                    captureCurrentPrimaryClip()
+                    // Opportunistically capture a genuinely new primary clip (never resurrecting
+                    // clips that were already imported or explicitly deleted by the user).
+                    captureCurrentPrimaryClip(fromListener = false)
                     result.success(currentItems())
                 }
                 "togglePin" -> {
@@ -370,10 +450,23 @@ object BoximeClipboardStore {
         val file = storeFile ?: return
         if (!file.isFile) return
         try {
-            val root = JSONArray(file.readText(Charsets.UTF_8))
+            val raw = file.readText(Charsets.UTF_8).trim()
+            if (raw.isEmpty()) return
             items.clear()
-            for (i in 0 until root.length()) {
-                val obj = root.optJSONObject(i) ?: continue
+            val arr: JSONArray = if (raw.startsWith("{")) {
+                val root = JSONObject(raw)
+                lastSystemClipText = if (root.isNull("last_system_text")) {
+                    null
+                } else {
+                    root.optString("last_system_text", "").takeIf { it.isNotEmpty() }
+                }
+                lastSystemClipTs = root.optLong("last_system_ts", 0L)
+                root.optJSONArray("items") ?: JSONArray()
+            } else {
+                JSONArray(raw)
+            }
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
                 val record = ClipboardRecord.fromJson(obj) ?: continue
                 items.add(record)
             }
@@ -386,18 +479,30 @@ object BoximeClipboardStore {
 
     private fun persistAsync(snapshot: List<ClipboardRecord>) {
         val target = storeFile ?: return
+        val handledText = lastSystemClipText
+        val handledTs = lastSystemClipTs
         ioExecutor.execute {
             val tmp = File(target.parentFile, "$FILE_NAME.tmp")
             try {
                 val arr = JSONArray()
                 for (entry in snapshot) arr.put(entry.toJson())
+                val root = JSONObject().apply {
+                    if (handledText != null) {
+                        put("last_system_text", handledText)
+                    } else {
+                        put("last_system_text", JSONObject.NULL)
+                    }
+                    put("last_system_ts", handledTs)
+                    put("items", arr)
+                }
+                val payload = root.toString()
                 target.parentFile?.mkdirs()
-                tmp.writeText(arr.toString(), Charsets.UTF_8)
+                tmp.writeText(payload, Charsets.UTF_8)
                 if (target.exists() && !target.delete()) {
                     Log.w(TAG, "Could not remove old clipboard file")
                 }
                 if (!tmp.renameTo(target)) {
-                    target.writeText(arr.toString(), Charsets.UTF_8)
+                    target.writeText(payload, Charsets.UTF_8)
                     tmp.delete()
                 }
             } catch (e: Exception) {

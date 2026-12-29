@@ -401,6 +401,27 @@ fn t9_sidebar_initial_pinning_filters_abbrev_and_advances_sidebar() {
 }
 
 #[test]
+fn demote_candidate_immediately_drops_head_and_persists() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("demote.db");
+    let mut e = BoximeEngine::new(cfg(), Some(lexicon()), None, Some(&db)).unwrap();
+    let first = input(&mut e, "hao");
+    assert_eq!(first.candidates[0].text, "号");
+    let second_text = first.candidates[1].text.clone();
+
+    let demoted = e.handle_input(DemoteCandidate { index: 0 });
+    assert_eq!(demoted.candidates[0].text, second_text);
+    assert_eq!(demoted.candidates[1].text, "号");
+    assert!(demoted.candidates[1].user_preference < 0.0);
+
+    // Persists across engine restart.
+    drop(e);
+    let mut reopened = BoximeEngine::new(cfg(), Some(lexicon()), None, Some(&db)).unwrap();
+    let after = input(&mut reopened, "hao");
+    assert_eq!(after.candidates[0].text, second_text);
+}
+
+#[test]
 fn native_session_roundtrip_when_installed() {
     let shared = Path::new("/usr/share/rime-data");
     if !shared.join("build/luna_pinyin.schema.yaml").is_file()

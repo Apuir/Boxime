@@ -283,6 +283,13 @@ impl BoximeEngine {
                 committed = self.select(index);
                 allow_nwp = committed.is_some() && self.raw_input.is_empty();
             }
+            DemoteCandidate { index } => {
+                if let Some(c) = self.last_snapshot.candidates.get(index) {
+                    let word = c.text.clone();
+                    let prev = self.history.last().map_or("", String::as_str);
+                    self.user_lm.demote(prev, &word, now_ms());
+                }
+            }
             SelectPossibleSyllable { index } => {
                 if let Some(s) = self.last_snapshot.possible_syllables.get(index).cloned() {
                     self.pinned
@@ -551,14 +558,13 @@ impl BoximeEngine {
             return self.raw_input.clone();
         }
         let t9 = self.mode == InputMode::PinyinT9;
-        if let Some(head) = candidates.first()
+        let mut out = if let Some(head) = candidates.first()
             && let Some(py) = head.pinyin.as_deref()
             && !py.is_empty()
         {
             if head.consumed_len >= self.raw_input.len() {
-                return py.to_string();
-            }
-            if self.raw_input.is_char_boundary(head.consumed_len) {
+                py.to_string()
+            } else if self.raw_input.is_char_boundary(head.consumed_len) {
                 let tail = self.raw_input[head.consumed_len..].trim_start_matches('\'');
                 let tail_py = if t9 {
                     boxime_decoder::lattice::t9_digits_to_pinyin(tail)
@@ -566,12 +572,14 @@ impl BoximeEngine {
                     tail.to_string()
                 };
                 if !tail_py.is_empty() {
-                    return format!("{py}'{tail_py}");
+                    format!("{py}'{tail_py}")
+                } else {
+                    py.to_string()
                 }
-                return py.to_string();
+            } else {
+                py.to_string()
             }
-        }
-        if !fallback.is_empty() {
+        } else if !fallback.is_empty() {
             if t9 && fallback.bytes().any(|b| (b'2'..=b'9').contains(&b)) {
                 boxime_decoder::lattice::t9_digits_to_pinyin(fallback)
             } else {
@@ -581,6 +589,16 @@ impl BoximeEngine {
             boxime_decoder::lattice::t9_digits_to_pinyin(&self.raw_input)
         } else {
             self.raw_input.clone()
+        };
+        if !self.pinned.is_empty() {
+            let mut segs: Vec<String> = out.split('\'').map(String::from).collect();
+            for (idx, pin) in self.pinned.iter().enumerate() {
+                if idx < segs.len() {
+                    segs[idx] = pin.syllable.to_ascii_lowercase();
+                }
+            }
+            out = segs.join("'");
         }
+        out
     }
 }

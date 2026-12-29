@@ -49,6 +49,15 @@ fn fixture() -> Lexicon {
         ("项目", "xiang mu", 85000),
         ("因为", "yin wei", 88000),
         ("玉米", "yu mi", 70000),
+        ("有哦", "you o", 40000),
+        ("哦", "o", 300000),
+        ("嗯", "n", 500),
+        ("播", "bo", 60000),
+        ("比", "bi", 5000000),
+        ("破", "po", 80000),
+        ("什么呢", "shen me ne", 120000),
+        ("怎么呢", "zen me ne", 110000),
+        ("破灭", "po mie", 65000),
         ("这", "zhe", 120000),
     ] {
         b.add_pinyin(word, code, w as f32).unwrap();
@@ -351,4 +360,54 @@ fn t9_96_sidebar_includes_both_full_syllables_and_all_digit_initials() {
     };
     let filtered_x = decode_t9(&lex, "96", &[pin_x], &cfg, 0);
     assert_eq!(filtered_x[0].text, "项目");
+
+    // Pinning 'y' on "96" MUST keep preedit starting with "y'" and resolve real y-abbrevs
+    // ("玉米"), NEVER expanding 'y' into "you'o" ("有哦").
+    let pin_y = PinnedSyllable {
+        raw_start: 0,
+        raw_end: 1,
+        syllable: "y".into(),
+    };
+    let filtered_y = decode_t9(&lex, "96", &[pin_y], &cfg, 0);
+    assert_eq!(filtered_y[0].text, "玉米");
+    assert_eq!(filtered_y.preedit, "y'm");
+    assert!(!filtered_y.preedit.starts_with("you"));
+}
+
+#[test]
+fn honest_preedit_single_syllable_protection_and_t9_three_key_restraint() {
+    let lex = fixture();
+    let cfg = EngineConfig::default();
+
+    // 1. Exact single syllable "bo" must NEVER be hijacked by adjacent-key typo "bi" ("比").
+    let bo = decode_qwerty(&lex, "bo", &[], &cfg, 0);
+    assert_eq!(bo[0].text, "播");
+    assert_eq!(bo.preedit, "bo");
+
+    // 2. Fuzzy/typo/mixed-shorthand preedit on 26-key MUST faithfully preserve exact typed letters
+    //    (e.g. "zong'guo", "ni'hso", "po'm", "n'hao"), storing expanded dictionary pinyin in `comment`.
+    let zong = decode_qwerty(&lex, "zongguo", &[], &cfg, 0);
+    assert_eq!(zong[0].text, "中国");
+    assert_eq!(zong.preedit, "zong'guo");
+    assert_eq!(zong[0].comment.as_deref(), Some("zhong'guo"));
+
+    let typo = decode_qwerty(&lex, "nihso", &[], &cfg, 0);
+    assert_eq!(typo[0].text, "你好");
+    assert_eq!(typo.preedit, "ni'hso");
+    assert_eq!(typo[0].comment.as_deref(), Some("ni'hao"));
+
+    let mixed = decode_qwerty(&lex, "pom", &[], &cfg, 0);
+    assert_eq!(mixed[0].text, "破灭");
+    assert_eq!(mixed.preedit, "po'm");
+    assert_eq!(mixed[0].comment.as_deref(), Some("po'mie"));
+
+    // 3. T9 3-key "766" / "966" must resolve real 3-initial phrases ("什么呢" / "怎么呢"),
+    //    NEVER producing artificial 1-digit sentence junk like "破嗯"/"破哦"/"我嗯"/"我哦".
+    let t9_766 = decode_t9(&lex, "766", &[], &cfg, 0);
+    assert_eq!(t9_766[0].text, "什么呢");
+    assert!(t9_766.iter().all(|c| c.text != "破嗯" && c.text != "破哦"));
+
+    let t9_966 = decode_t9(&lex, "966", &[], &cfg, 0);
+    assert_eq!(t9_966[0].text, "怎么呢");
+    assert!(t9_966.iter().all(|c| c.text != "我嗯" && c.text != "我哦"));
 }

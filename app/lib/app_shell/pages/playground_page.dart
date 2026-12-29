@@ -9,7 +9,9 @@ import '../../keyboard/keyboard_controller.dart';
 import '../../models/layout.dart';
 import '../../models/settings.dart';
 import '../../settings/clipboard_store.dart';
+import '../../settings/phrase_store.dart';
 import '../../settings/settings_store.dart';
+import '../../settings/sms_code_store.dart';
 import '../simulator_editor.dart';
 
 /// Dedicated input testing page. On Android, focuses a real system TextField so
@@ -18,12 +20,16 @@ import '../simulator_editor.dart';
 class InputPlaygroundPage extends StatefulWidget {
   final BoximeSettingsStore settingsStore;
   final BoximeClipboardStore clipboardStore;
+  final BoximePhraseStore? phraseStore;
+  final BoximeSmsCodeStore? smsCodeStore;
   final BoximeBridge? bridge;
 
   const InputPlaygroundPage({
     super.key,
     required this.settingsStore,
     required this.clipboardStore,
+    this.phraseStore,
+    this.smsCodeStore,
     this.bridge,
   });
 
@@ -51,6 +57,8 @@ class _InputPlaygroundPageState extends State<InputPlaygroundPage> {
       dark: WidgetsBinding.instance.platformDispatcher.platformBrightness == Brightness.dark,
       settingsStore: widget.settingsStore,
       clipboardStore: widget.clipboardStore,
+      phraseStore: widget.phraseStore,
+      smsCodeStore: widget.smsCodeStore,
       initialMetrics: _metricsFor(_previewLandscape),
     );
   }

@@ -70,9 +70,15 @@ class PreeditStrip extends StatelessWidget {
 class CandidateBar extends StatefulWidget {
   final KeyboardController controller;
   final bool showTelemetry;
+  final double barHeight;
   static const height = 52.0;
 
-  const CandidateBar(this.controller, {super.key, this.showTelemetry = false});
+  const CandidateBar(
+    this.controller, {
+    super.key,
+    this.showTelemetry = false,
+    this.barHeight = height,
+  });
 
   @override
   State<CandidateBar> createState() => _CandidateBarState();
@@ -97,28 +103,58 @@ class _CandidateBarState extends State<CandidateBar> {
   Widget _candidate(int index) {
     final candidate = c.snapshot.candidates[index];
     final p = c.palette;
+    final behavior = c.settings.inputBehavior;
+    final annotation = behavior.showCandidateComment
+        ? (candidate.comment?.isNotEmpty == true ? candidate.comment : candidate.pinyin)
+        : null;
+    final displayText = behavior.showCandidateIndex ? '${index + 1}. ${candidate.text}' : candidate.text;
     return InkWell(
       onTap: () => c.dispatch(KeyAction.input('select_candidate', {'index': index})),
+      onLongPress: () => c.openCandidateActions(index),
       child: Container(
         alignment: Alignment.center,
         constraints: const BoxConstraints(minWidth: 44),
         padding: EdgeInsets.symmetric(horizontal: c.expanded ? 5 : 10),
-        decoration: index == 0
-            ? BoxDecoration(
-                color: p.keyBg,
-                borderRadius: BorderRadius.circular(p.cornerRadiusDp),
-              )
-            : null,
+        decoration: BoxDecoration(
+          color: index == 0 ? p.keyBg : null,
+          borderRadius: BorderRadius.circular(p.cornerRadiusDp),
+          border: behavior.showCandidateBorder
+              ? Border.all(color: p.keyShadow.withValues(alpha: 0.45), width: 0.8)
+              : null,
+        ),
         child: FittedBox(
           fit: BoxFit.scaleDown,
-          child: Text(
-            candidate.text,
-            style: TextStyle(
-              fontSize: 19,
-              fontWeight: index == 0 ? FontWeight.w600 : FontWeight.w400,
-              color: p.keyText,
-            ),
-          ),
+          child: annotation != null && annotation.isNotEmpty
+              ? Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      displayText,
+                      style: TextStyle(
+                        fontSize: behavior.candidateFontSizeSp * 0.9,
+                        fontWeight: index == 0 ? FontWeight.w600 : FontWeight.w400,
+                        color: p.keyText,
+                        height: 1.05,
+                      ),
+                    ),
+                    Text(
+                      annotation,
+                      style: TextStyle(
+                        fontSize: 10,
+                        color: p.hintText,
+                        height: 1.0,
+                      ),
+                    ),
+                  ],
+                )
+              : Text(
+                  displayText,
+                  style: TextStyle(
+                    fontSize: behavior.candidateFontSizeSp,
+                    fontWeight: index == 0 ? FontWeight.w600 : FontWeight.w400,
+                    color: p.keyText,
+                  ),
+                ),
         ),
       ),
     );
@@ -126,20 +162,25 @@ class _CandidateBarState extends State<CandidateBar> {
 
   @override
   Widget build(BuildContext context) {
+    final bh = widget.barHeight;
+    final vPad = bh < 48 ? 3.0 : 6.0;
     if (c.overlay == KeyboardOverlay.toolDrawer) {
-      return _ToolDrawerHeader(c);
+      return _ToolDrawerHeader(c, barHeight: bh);
     }
     if (c.overlay == KeyboardOverlay.toolbarCustomize) {
-      return _ToolbarCustomizeHeader(c);
+      return _ToolbarCustomizeHeader(c, barHeight: bh);
     }
-    if (c.overlay == KeyboardOverlay.clipboardPanel) {
-      return _ClipboardHeader(c);
+    if (c.overlay == KeyboardOverlay.clipboardPanel || c.overlay == KeyboardOverlay.phrasePanel) {
+      return _ClipboardPhraseHeader(c, barHeight: bh);
+    }
+    if (c.overlay == KeyboardOverlay.textEditPanel) {
+      return _TextEditHeader(c, barHeight: bh);
     }
     if (c.kind == KeyboardKind.symbol) {
-      return _SymbolToolbar(c, showTelemetry: widget.showTelemetry);
+      return _SymbolToolbar(c, showTelemetry: widget.showTelemetry, barHeight: bh);
     }
     if (c.kind == KeyboardKind.number) {
-      return _NumberToolbar(c, showTelemetry: widget.showTelemetry);
+      return _NumberToolbar(c, showTelemetry: widget.showTelemetry, barHeight: bh);
     }
     final s = c.snapshot;
     final p = c.palette;
@@ -147,9 +188,9 @@ class _CandidateBarState extends State<CandidateBar> {
     const physics = AlwaysScrollableScrollPhysics(parent: ClampingScrollPhysics());
     return Column(children: [
       SizedBox(
-        height: CandidateBar.height,
+        height: bh,
         child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 7),
+          padding: EdgeInsets.symmetric(vertical: vPad, horizontal: 7),
           child: count > 0 ? _composingRow(count, physics) : _idleToolbar(p),
         ),
       ),
@@ -177,6 +218,47 @@ class _CandidateBarState extends State<CandidateBar> {
   Widget _composingRow(int count, ScrollPhysics physics) {
     final s = c.snapshot;
     final p = c.palette;
+    final target = c.actionCandidate;
+    if (target != null) {
+      return Row(
+        key: const Key('candidate_action_bar'),
+        children: [
+          Expanded(
+            child: Text(
+              '「${target.text}」',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(color: p.keyText, fontWeight: FontWeight.w700, fontSize: 14),
+            ),
+          ),
+          _ToolPill(
+            key: const Key('candidate_demote_btn'),
+            palette: p,
+            icon: Icons.arrow_downward_rounded,
+            label: '降权',
+            tooltip: '降低该词排序（忘记误选词）',
+            active: true,
+            onTap: c.demoteActionCandidate,
+          ),
+          const SizedBox(width: 6),
+          _ToolPill(
+            key: const Key('candidate_copy_btn'),
+            palette: p,
+            icon: Icons.copy_rounded,
+            label: '复制',
+            tooltip: '复制候选文本',
+            onTap: c.copyActionCandidate,
+          ),
+          const SizedBox(width: 4),
+          _ToolIcon(
+            palette: p,
+            icon: Icons.close_rounded,
+            tooltip: '取消',
+            onTap: c.closeCandidateActions,
+          ),
+        ],
+      );
+    }
     return Row(children: [
       Expanded(
         child: !c.expanded
@@ -229,6 +311,53 @@ class _CandidateBarState extends State<CandidateBar> {
   }
 
   Widget _idleToolbar(ThemePalette p) {
+    final sms = c.activeSmsCode;
+    if (sms != null) {
+      return Row(
+        children: [
+          Expanded(
+            child: Material(
+              key: const Key('sms_code_chip'),
+              color: p.accent,
+              borderRadius: BorderRadius.circular(12),
+              child: InkWell(
+                onTap: c.commitActiveSmsCode,
+                borderRadius: BorderRadius.circular(12),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                  child: Row(
+                    children: [
+                      Icon(Icons.sms_outlined, size: 17, color: p.accentText),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          '来自「${sms.source}」：${sms.code}  点击填入',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: p.accentText,
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(width: 4),
+          _ToolIcon(
+            key: const Key('sms_code_dismiss_btn'),
+            palette: p,
+            icon: Icons.close_rounded,
+            tooltip: '忽略验证码',
+            onTap: c.dismissActiveSmsCode,
+          ),
+        ],
+      );
+    }
     final pinned = c.settings.toolbar.pinnedTools;
     final notice = c.statusNotice;
     return Row(
@@ -317,17 +446,18 @@ class _CandidateBarState extends State<CandidateBar> {
 
 class _ToolDrawerHeader extends StatelessWidget {
   final KeyboardController controller;
+  final double barHeight;
 
-  const _ToolDrawerHeader(this.controller);
+  const _ToolDrawerHeader(this.controller, {this.barHeight = CandidateBar.height});
 
   @override
   Widget build(BuildContext context) {
     final p = controller.palette;
     final notice = controller.statusNotice;
     return SizedBox(
-      height: CandidateBar.height,
+      height: barHeight,
       child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 8),
+        padding: EdgeInsets.symmetric(vertical: barHeight < 48 ? 3 : 6, horizontal: 8),
         child: Row(
           children: [
             _ToolIcon(
@@ -372,16 +502,17 @@ class _ToolDrawerHeader extends StatelessWidget {
 
 class _ToolbarCustomizeHeader extends StatelessWidget {
   final KeyboardController controller;
+  final double barHeight;
 
-  const _ToolbarCustomizeHeader(this.controller);
+  const _ToolbarCustomizeHeader(this.controller, {this.barHeight = CandidateBar.height});
 
   @override
   Widget build(BuildContext context) {
     final p = controller.palette;
     return SizedBox(
-      height: CandidateBar.height,
+      height: barHeight,
       child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 8),
+        padding: EdgeInsets.symmetric(vertical: barHeight < 48 ? 3 : 6, horizontal: 8),
         child: Row(
           children: [
             _ToolIcon(
@@ -420,20 +551,84 @@ class _ToolbarCustomizeHeader extends StatelessWidget {
   }
 }
 
-class _ClipboardHeader extends StatelessWidget {
+class _ClipboardPhraseHeader extends StatelessWidget {
   final KeyboardController controller;
+  final double barHeight;
 
-  const _ClipboardHeader(this.controller);
+  const _ClipboardPhraseHeader(this.controller, {this.barHeight = CandidateBar.height});
 
   @override
   Widget build(BuildContext context) {
     final p = controller.palette;
+    final onClipboard = controller.overlay == KeyboardOverlay.clipboardPanel;
     final items = controller.clipboardItems;
-    final hasUnpinned = items.any((e) => !e.pinned);
+    final hasUnpinned = onClipboard && items.any((e) => !e.pinned);
+    final canClear = onClipboard && items.isNotEmpty;
     return SizedBox(
-      height: CandidateBar.height,
+      height: barHeight,
       child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 8),
+        padding: EdgeInsets.symmetric(vertical: barHeight < 48 ? 3 : 6, horizontal: 8),
+        child: Row(
+          children: [
+            _ToolIcon(
+              palette: p,
+              icon: Icons.arrow_back_rounded,
+              tooltip: '返回键盘',
+              onTap: () => controller.setOverlay(KeyboardOverlay.none),
+            ),
+            const SizedBox(width: 4),
+            _ToolPill(
+              palette: p,
+              label: items.isEmpty ? '剪贴板' : '剪贴板(${items.length})',
+              tooltip: '查看剪贴板历史',
+              active: onClipboard,
+              onTap: () => controller.setOverlay(KeyboardOverlay.clipboardPanel),
+            ),
+            const SizedBox(width: 6),
+            _ToolPill(
+              palette: p,
+              label: '常用语',
+              tooltip: '查看常用语',
+              active: !onClipboard,
+              onTap: () => controller.setOverlay(KeyboardOverlay.phrasePanel),
+            ),
+            const Spacer(),
+            if (canClear) ...[
+              _ToolPill(
+                key: const Key('clipboard_clear_btn'),
+                palette: p,
+                label: hasUnpinned ? '清空' : '全清',
+                tooltip: hasUnpinned ? '清空未置顶剪贴板记录' : '清空全部剪贴板记录（含置顶）',
+                onTap: () => controller.clearClipboardEntries(includePinned: !hasUnpinned),
+              ),
+              const SizedBox(width: 6),
+            ],
+            _ToolIcon(
+              palette: p,
+              icon: Icons.close_rounded,
+              tooltip: '关闭面板',
+              onTap: () => controller.setOverlay(KeyboardOverlay.none),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _TextEditHeader extends StatelessWidget {
+  final KeyboardController controller;
+  final double barHeight;
+
+  const _TextEditHeader(this.controller, {this.barHeight = CandidateBar.height});
+
+  @override
+  Widget build(BuildContext context) {
+    final p = controller.palette;
+    return SizedBox(
+      height: barHeight,
+      child: Padding(
+        padding: EdgeInsets.symmetric(vertical: barHeight < 48 ? 3 : 6, horizontal: 8),
         child: Row(
           children: [
             _ToolIcon(
@@ -445,25 +640,20 @@ class _ClipboardHeader extends StatelessWidget {
             const SizedBox(width: 4),
             Expanded(
               child: Text(
-                items.isEmpty ? '剪贴板' : '剪贴板 (${items.length})',
+                controller.textEditSelecting ? '文本编辑 · 正在选择文本' : '文本编辑与光标控制',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: TextStyle(color: p.keyText, fontSize: 15, fontWeight: FontWeight.w600),
+                style: TextStyle(
+                  color: controller.textEditSelecting ? p.accent : p.keyText,
+                  fontSize: 14.5,
+                  fontWeight: FontWeight.w600,
+                ),
               ),
             ),
-            if (hasUnpinned) ...[
-              _ToolPill(
-                palette: p,
-                label: '清空',
-                tooltip: '清空未置顶剪贴板记录',
-                onTap: () => controller.clearClipboardEntries(includePinned: false),
-              ),
-              const SizedBox(width: 6),
-            ],
             _ToolIcon(
               palette: p,
               icon: Icons.close_rounded,
-              tooltip: '关闭剪贴板',
+              tooltip: '关闭编辑面板',
               onTap: () => controller.setOverlay(KeyboardOverlay.none),
             ),
           ],
@@ -476,8 +666,13 @@ class _ClipboardHeader extends StatelessWidget {
 class _SymbolToolbar extends StatefulWidget {
   final KeyboardController controller;
   final bool showTelemetry;
+  final double barHeight;
 
-  const _SymbolToolbar(this.controller, {this.showTelemetry = false});
+  const _SymbolToolbar(
+    this.controller, {
+    this.showTelemetry = false,
+    this.barHeight = CandidateBar.height,
+  });
 
   @override
   State<_SymbolToolbar> createState() => _SymbolToolbarState();
@@ -515,10 +710,11 @@ class _SymbolToolbarState extends State<_SymbolToolbar> {
   Widget build(BuildContext context) {
     final c = widget.controller;
     final p = c.palette;
+    final bh = widget.barHeight;
     return SizedBox(
-      height: CandidateBar.height,
+      height: bh,
       child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 10),
+        padding: EdgeInsets.symmetric(vertical: bh < 48 ? 3 : 6, horizontal: 10),
         child: Row(children: [
           Text(
             c.currentSymbolCategoryName,
@@ -578,16 +774,21 @@ class _SymbolToolbarState extends State<_SymbolToolbar> {
 class _NumberToolbar extends StatelessWidget {
   final KeyboardController controller;
   final bool showTelemetry;
+  final double barHeight;
 
-  const _NumberToolbar(this.controller, {this.showTelemetry = false});
+  const _NumberToolbar(
+    this.controller, {
+    this.showTelemetry = false,
+    this.barHeight = CandidateBar.height,
+  });
 
   @override
   Widget build(BuildContext context) {
     final p = controller.palette;
     return SizedBox(
-      height: CandidateBar.height,
+      height: barHeight,
       child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 10),
+        padding: EdgeInsets.symmetric(vertical: barHeight < 48 ? 3 : 6, horizontal: 10),
         child: Row(children: [
           Text(
             '数字键盘',
@@ -624,6 +825,7 @@ class _ToolPill extends StatelessWidget {
   final VoidCallback onTap;
 
   const _ToolPill({
+    super.key,
     required this.palette,
     required this.label,
     required this.tooltip,
