@@ -3,7 +3,9 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../models/layout.dart';
+import '../models/settings.dart';
 import 'keyboard_controller.dart';
+import 'tool_metadata.dart';
 
 /// Compact left-aligned composing strip floating directly above the candidate bar.
 /// Reserves fixed vertical height (transparent when idle or on Symbol/Number
@@ -124,6 +126,12 @@ class _CandidateBarState extends State<CandidateBar> {
 
   @override
   Widget build(BuildContext context) {
+    if (c.overlay == KeyboardOverlay.toolDrawer) {
+      return _ToolDrawerHeader(c);
+    }
+    if (c.overlay == KeyboardOverlay.toolbarCustomize) {
+      return _ToolbarCustomizeHeader(c);
+    }
     if (c.kind == KeyboardKind.symbol) {
       return _SymbolToolbar(c, showTelemetry: widget.showTelemetry);
     }
@@ -218,43 +226,194 @@ class _CandidateBarState extends State<CandidateBar> {
   }
 
   Widget _idleToolbar(ThemePalette p) {
-    final isT9 = c.kind == KeyboardKind.t9;
-    return Row(children: [
-      _ToolPill(
-        palette: p,
-        icon: isT9 ? Icons.keyboard_outlined : Icons.dialpad_rounded,
-        label: isT9 ? '26键' : '九键',
-        tooltip: isT9 ? '切换到26键' : '切换到九键',
-        onTap: () => c.switchLayout(isT9 ? KeyboardKind.qwerty : KeyboardKind.t9),
-      ),
-      const SizedBox(width: 6),
-      _ToolIcon(
-        palette: p,
-        icon: Icons.emoji_symbols_rounded,
-        tooltip: '符号',
-        onTap: () => c.switchLayout(KeyboardKind.symbol),
-      ),
-      const SizedBox(width: 2),
-      _ToolIcon(
-        palette: p,
-        icon: Icons.pin_outlined,
-        tooltip: '数字键盘',
-        onTap: () => c.switchLayout(KeyboardKind.number),
-      ),
-      const Spacer(),
-      if (widget.showTelemetry)
-        Padding(
-          padding: const EdgeInsets.only(right: 6),
-          child: Text('F0 ${c.fastUs} µs', style: TextStyle(fontSize: 11, color: p.hintText)),
+    final pinned = c.settings.toolbar.pinnedTools;
+    final notice = c.statusNotice;
+    return Row(
+      children: [
+        _ToolIcon(
+          key: const Key('toolbar_expand_btn'),
+          palette: p,
+          icon: Icons.grid_view_rounded,
+          tooltip: '展开更多工具',
+          active: false,
+          onTap: c.toggleToolDrawer,
         ),
-      _ToolPill(
-        palette: p,
-        label: c.english ? 'EN' : '中文',
-        tooltip: '切换中英文',
-        active: c.english,
-        onTap: () => c.dispatch(const KeyAction('schema_switch')),
+        const SizedBox(width: 4),
+        Expanded(
+          child: notice != null
+              ? GestureDetector(
+                  onTap: c.clearNotice,
+                  child: Container(
+                    alignment: Alignment.center,
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                    decoration: BoxDecoration(
+                      color: p.functionKeyBg,
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Text(
+                      notice,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: p.keyText),
+                    ),
+                  ),
+                )
+              : LayoutBuilder(
+                  builder: (_, constraints) {
+                    const minSlotWidth = 42.0;
+                    final fitsWithoutScroll = pinned.length * minSlotWidth <= constraints.maxWidth;
+                    if (fitsWithoutScroll) {
+                      return Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                        children: [
+                          for (final tool in pinned) _buildPinnedItem(p, tool),
+                        ],
+                      );
+                    }
+                    return ListView.separated(
+                      scrollDirection: Axis.horizontal,
+                      physics: const ClampingScrollPhysics(),
+                      itemCount: pinned.length,
+                      separatorBuilder: (_, _) => const SizedBox(width: 4),
+                      itemBuilder: (_, i) => _buildPinnedItem(p, pinned[i]),
+                    );
+                  },
+                ),
+        ),
+        if (widget.showTelemetry)
+          Padding(
+            padding: const EdgeInsets.only(left: 4, right: 2),
+            child: Text('F0 ${c.fastUs} µs', style: TextStyle(fontSize: 11, color: p.hintText)),
+          ),
+        if (c.settings.toolbar.showDismissButton) ...[
+          const SizedBox(width: 2),
+          _ToolIcon(
+            key: const Key('toolbar_dismiss_btn'),
+            palette: p,
+            icon: Icons.keyboard_hide_outlined,
+            tooltip: '收起键盘',
+            onTap: () => c.executeTool(BoximeToolId.dismiss),
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildPinnedItem(ThemePalette p, BoximeToolId tool) {
+    final spec = describeTool(tool, c);
+    return _ToolIcon(
+      key: ValueKey('toolbar_item_${tool.wire}'),
+      palette: p,
+      icon: spec.icon,
+      tooltip: spec.tooltip,
+      active: spec.active,
+      onTap: () => c.executeTool(tool),
+    );
+  }
+}
+
+class _ToolDrawerHeader extends StatelessWidget {
+  final KeyboardController controller;
+
+  const _ToolDrawerHeader(this.controller);
+
+  @override
+  Widget build(BuildContext context) {
+    final p = controller.palette;
+    final notice = controller.statusNotice;
+    return SizedBox(
+      height: CandidateBar.height,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 8),
+        child: Row(
+          children: [
+            _ToolIcon(
+              palette: p,
+              icon: Icons.arrow_back_rounded,
+              tooltip: '返回键盘',
+              onTap: () => controller.setOverlay(KeyboardOverlay.none),
+            ),
+            const SizedBox(width: 4),
+            Expanded(
+              child: Text(
+                notice ?? '更多工具',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: p.keyText,
+                  fontSize: notice != null ? 13 : 15,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+            _ToolPill(
+              palette: p,
+              icon: Icons.edit_outlined,
+              label: '自定义',
+              tooltip: '自定义工具栏排序',
+              onTap: controller.openToolbarCustomize,
+            ),
+            const SizedBox(width: 6),
+            _ToolIcon(
+              palette: p,
+              icon: Icons.close_rounded,
+              tooltip: '关闭工具面板',
+              onTap: () => controller.setOverlay(KeyboardOverlay.none),
+            ),
+          ],
+        ),
       ),
-    ]);
+    );
+  }
+}
+
+class _ToolbarCustomizeHeader extends StatelessWidget {
+  final KeyboardController controller;
+
+  const _ToolbarCustomizeHeader(this.controller);
+
+  @override
+  Widget build(BuildContext context) {
+    final p = controller.palette;
+    return SizedBox(
+      height: CandidateBar.height,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 8),
+        child: Row(
+          children: [
+            _ToolIcon(
+              palette: p,
+              icon: Icons.arrow_back_rounded,
+              tooltip: '返回工具箱',
+              onTap: () => controller.setOverlay(KeyboardOverlay.toolDrawer),
+            ),
+            const SizedBox(width: 4),
+            Expanded(
+              child: Text(
+                '自定义工具栏',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(color: p.keyText, fontSize: 15, fontWeight: FontWeight.w600),
+              ),
+            ),
+            _ToolPill(
+              palette: p,
+              label: '重置',
+              tooltip: '恢复默认工具栏',
+              onTap: controller.resetToolbar,
+            ),
+            const SizedBox(width: 6),
+            _ToolPill(
+              palette: p,
+              label: '完成',
+              tooltip: '完成自定义',
+              active: true,
+              onTap: () => controller.setOverlay(KeyboardOverlay.none),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 }
 
@@ -351,8 +510,8 @@ class _SymbolToolbarState extends State<_SymbolToolbar> {
           _ToolIcon(
             palette: p,
             icon: Icons.close_rounded,
-            tooltip: '返回键盘',
-            onTap: c.resumeToBase,
+            tooltip: '返回上一层键盘',
+            onTap: c.popLayout,
           ),
         ]),
       ),
@@ -391,8 +550,8 @@ class _NumberToolbar extends StatelessWidget {
             palette: p,
             icon: Icons.keyboard_return_rounded,
             label: '返回',
-            tooltip: '返回键盘',
-            onTap: controller.resumeToBase,
+            tooltip: '返回上一层键盘',
+            onTap: controller.popLayout,
           ),
         ]),
       ),
@@ -452,21 +611,26 @@ class _ToolIcon extends StatelessWidget {
   final ThemePalette palette;
   final IconData icon;
   final String tooltip;
+  final bool active;
   final VoidCallback onTap;
 
   const _ToolIcon({
+    super.key,
     required this.palette,
     required this.icon,
     required this.tooltip,
     required this.onTap,
+    this.active = false,
   });
 
   @override
   Widget build(BuildContext context) {
+    final bg = active ? palette.accent : Colors.transparent;
+    final fg = active ? palette.accentText : palette.hintText;
     return Tooltip(
       message: tooltip,
       child: Material(
-        color: Colors.transparent,
+        color: bg,
         borderRadius: BorderRadius.circular(10),
         child: InkWell(
           onTap: onTap,
@@ -474,7 +638,7 @@ class _ToolIcon extends StatelessWidget {
           child: SizedBox(
             height: 36,
             width: 36,
-            child: Icon(icon, size: 20, color: palette.hintText),
+            child: Icon(icon, size: 20, color: fg),
           ),
         ),
       ),

@@ -6,12 +6,14 @@ pub mod gesture;
 pub mod keyboards;
 mod symbols;
 pub mod theme;
+pub mod viewport;
 
 pub use bottom_row::*;
 pub use boxime_core::{KeyInput, KeyboardKind, PunctuationMode};
 pub use gesture::*;
 pub use keyboards::*;
 pub use theme::*;
+pub use viewport::*;
 
 #[cfg(test)]
 mod tests;

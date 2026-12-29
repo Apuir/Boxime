@@ -6,6 +6,7 @@
 /app/.flutter-plugins*
 /app/.packages
 /app/android/.gradle/
+/app/android/.kotlin/
 /app/android/build/
 /app/android/local.properties
 /app/android/keystore.properties

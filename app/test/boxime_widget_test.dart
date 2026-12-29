@@ -7,6 +7,7 @@ import 'package:boxime_app/keyboard/boxime_keyboard_view.dart';
 import 'package:boxime_app/keyboard/candidate_bar.dart';
 import 'package:boxime_app/keyboard/keyboard_controller.dart';
 import 'package:boxime_app/models/layout.dart';
+import 'package:boxime_app/models/settings.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -17,6 +18,10 @@ class _TestEditorHost implements EditorHost {
   int haptics = 0;
   int deletes = 0;
   int editorActions = 0;
+  int dismissCount = 0;
+  int openSettingsCount = 0;
+  int windowSyncCount = 0;
+  bool lastResizeEditing = false;
 
   @override
   void commitText(String text) => commits.add(text);
@@ -35,6 +40,28 @@ class _TestEditorHost implements EditorHost {
 
   @override
   void requestSwitchIme() {}
+
+  @override
+  void dismissKeyboard() => dismissCount += 1;
+
+  @override
+  void openSettingsApp() => openSettingsCount += 1;
+
+  @override
+  void syncWindowGeometry({
+    required OrientationGeometry geometry,
+    required bool resizeEditing,
+    required bool sessionDockOverride,
+  }) {
+    windowSyncCount += 1;
+    lastResizeEditing = resizeEditing;
+  }
+
+  @override
+  void beginFloatingDrag() {}
+
+  @override
+  void endFloatingDrag({bool commit = true}) {}
 
   @override
   void setComposingText(String text) => composing = text;

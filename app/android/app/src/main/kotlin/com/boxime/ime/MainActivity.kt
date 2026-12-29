@@ -8,8 +8,16 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
+    private var settingsBinding: AutoCloseable? = null
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        BoximeSettingsStore.init(filesDir)
+        settingsBinding?.close()
+        settingsBinding = BoximeSettingsStore.attachChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            origin = "app"
+        )
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.boxime.ime/setup")
             .setMethodCallHandler { call, result ->
                 when (call.method) {
@@ -24,5 +32,11 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+    }
+
+    override fun onDestroy() {
+        settingsBinding?.close()
+        settingsBinding = null
+        super.onDestroy()
     }
 }

@@ -1,25 +1,37 @@
 import 'dart:async';
 import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 
 import '../models/layout.dart';
+import '../models/settings.dart';
 import 'bubble_painter.dart';
 import 'candidate_bar.dart';
 import 'keyboard_controller.dart';
 import 'nav_shortcut_bar.dart';
+import 'resize_overlay.dart';
+import 'tool_drawer.dart';
 
 class BoximeKeyboardView extends StatefulWidget {
   final KeyboardController controller;
   final bool showTelemetry;
   final BorderRadius? cardRadius;
 
+  /// Optional local drag callbacks used by embedded previews/simulators where
+  /// the floating card is positioned inside a Flutter Stack rather than a native window.
+  final ValueChanged<Offset>? onLocalFloatingDrag;
+  final VoidCallback? onLocalFloatingDragEnd;
+
   static const height = PreeditStrip.height + CandidateBar.height + 4 * 58 + NavShortcutBar.height;
+  static const floatingFooterHeight = 36.0;
 
   const BoximeKeyboardView(
     this.controller, {
     super.key,
     this.showTelemetry = false,
     this.cardRadius,
+    this.onLocalFloatingDrag,
+    this.onLocalFloatingDragEnd,
   });
 
   @override
@@ -226,90 +238,186 @@ class _KeyboardState extends State<BoximeKeyboardView> {
           color: Colors.transparent,
           child: DefaultTextStyle(
             style: TextStyle(color: p.keyText, fontSize: 17),
-            child: LayoutBuilder(builder: (_, box) {
-              final totalHeight = box.hasBoundedHeight ? box.maxHeight : BoximeKeyboardView.height;
-              const preeditH = PreeditStrip.height;
-              final nav = math.max(NavShortcutBar.height, MediaQuery.viewPaddingOf(context).bottom);
-              final boardTop = preeditH;
-              final keysTop = boardTop + CandidateBar.height;
-              final rowHeight = (totalHeight - nav - keysTop) / c.spec.rows.length;
-              if (rowHeight <= 0) return const SizedBox.shrink();
-              return SizedBox(
-                height: totalHeight,
-                child: Stack(
-                  clipBehavior: Clip.none,
-                  children: [
-                    // Floating left-aligned pinyin preedit sits directly ABOVE the candidate bar.
-                    Positioned(
-                      left: 0,
-                      right: 0,
-                      top: 0,
-                      height: preeditH,
-                      child: PreeditStrip(c),
-                    ),
-                    // Main keyboard surface (candidate bar + keys + nav bar).
-                    Positioned(
-                      left: 0,
-                      right: 0,
-                      top: boardTop,
-                      bottom: 0,
-                      child: DecoratedBox(
-                        decoration: BoxDecoration(
-                          color: p.keyboardBg,
-                          borderRadius: widget.cardRadius ??
-                              const BorderRadius.vertical(top: Radius.circular(18)),
-                        ),
-                      ),
-                    ),
-                    Positioned(
-                      left: 0,
-                      right: 0,
-                      top: boardTop,
-                      height: c.expanded ? totalHeight - boardTop - nav : CandidateBar.height,
-                      child: CandidateBar(c, showTelemetry: widget.showTelemetry),
-                    ),
-                    if (!c.expanded) ..._rows(box.maxWidth, keysTop, rowHeight),
-                    Positioned(
-                      left: 0,
-                      right: 0,
-                      bottom: 0,
-                      height: nav,
-                      child: NavShortcutBar(
-                        palette: p,
-                        onMove: c.moveCursor,
-                        left: IconButton(
-                          tooltip: '切换输入法',
-                          onPressed: c.editor.requestSwitchIme,
-                          icon: const Icon(Icons.language_rounded),
-                        ),
-                        right: IconButton(
-                          tooltip: c.kind == KeyboardKind.symbol ? '返回键盘' : '符号面板',
-                          onPressed: () => c.kind == KeyboardKind.symbol
-                              ? c.resumeToBase()
-                              : c.switchLayout(KeyboardKind.symbol),
-                          icon: Icon(
-                            c.kind == KeyboardKind.symbol
-                                ? Icons.keyboard_outlined
-                                : Icons.emoji_symbols_rounded,
-                          ),
-                        ),
-                      ),
-                    ),
-                    Positioned.fill(
-                      child: IgnorePointer(
-                        child: ValueListenableBuilder(
-                          valueListenable: _bubble,
-                          builder: (_, painter, _) => CustomPaint(painter: painter),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              );
-            }),
+            child: c.overlay == KeyboardOverlay.resizeMode
+                ? KeyboardResizeOverlay(
+                    controller: c,
+                    floatingMode: c.isFloating,
+                    preview: _buildKeyboardSurface(context, forceDockedFooter: !c.isFloating),
+                  )
+                : _buildNormalShell(context),
           ),
         ),
       );
+
+  Widget _buildNormalShell(BuildContext context) {
+    if (c.isFloating) {
+      return _buildKeyboardSurface(context, forceDockedFooter: false);
+    }
+    final g = c.activeGeometry;
+    if (g.widthFraction >= 0.995) {
+      return _buildKeyboardSurface(context, forceDockedFooter: true);
+    }
+    return LayoutBuilder(
+      builder: (_, box) {
+        final fullW = box.maxWidth;
+        final boardW = (fullW * g.widthFraction)
+            .clamp(fullW * OrientationGeometry.minWidthFraction, fullW)
+            .toDouble();
+        final spareW = math.max(0.0, fullW - boardW);
+        final keyboard = SizedBox(
+          width: boardW,
+          child: _buildKeyboardSurface(context, forceDockedFooter: true),
+        );
+        if (g.horizontalAlign == KeyboardHorizontalAlign.center) {
+          return Center(child: keyboard);
+        }
+        final rail = spareW >= 36
+            ? SizedBox(
+                width: spareW,
+                child: _OneHandedRail(controller: c),
+              )
+            : SizedBox(width: spareW);
+        return Row(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: g.horizontalAlign == KeyboardHorizontalAlign.left
+              ? [keyboard, rail]
+              : [rail, keyboard],
+        );
+      },
+    );
+  }
+
+  Widget _buildKeyboardSurface(BuildContext context, {required bool forceDockedFooter}) {
+    final floatingCard = c.isFloating && !forceDockedFooter;
+    final radius = floatingCard
+        ? BorderRadius.circular(18)
+        : (widget.cardRadius ?? const BorderRadius.vertical(top: Radius.circular(18)));
+
+    return LayoutBuilder(builder: (_, box) {
+      final totalHeight = box.hasBoundedHeight ? box.maxHeight : BoximeKeyboardView.height;
+      const preeditH = PreeditStrip.height;
+      final footerH = floatingCard
+          ? BoximeKeyboardView.floatingFooterHeight
+          : (c.activeGeometry.bottomOffsetDp > 0
+              ? NavShortcutBar.height
+              : math.max(NavShortcutBar.height, MediaQuery.viewPaddingOf(context).bottom));
+      final boardTop = preeditH;
+      final keysTop = boardTop + CandidateBar.height;
+      final bodyHeight = totalHeight - footerH - keysTop;
+      final rowHeight = bodyHeight / c.spec.rows.length;
+      if (rowHeight <= 0) return const SizedBox.shrink();
+
+      final showToolDrawer = c.overlay == KeyboardOverlay.toolDrawer;
+      final showToolbarCustomize = c.overlay == KeyboardOverlay.toolbarCustomize;
+      final showKeyGrid = !c.expanded && !showToolDrawer && !showToolbarCustomize;
+
+      return SizedBox(
+        height: totalHeight,
+        child: Stack(
+          clipBehavior: Clip.none,
+          children: [
+            // Floating left-aligned pinyin preedit sits directly ABOVE the candidate bar.
+            Positioned(
+              left: 0,
+              right: 0,
+              top: 0,
+              height: preeditH,
+              child: PreeditStrip(c),
+            ),
+            // Main keyboard surface (candidate bar + keys + footer).
+            Positioned(
+              left: 0,
+              right: 0,
+              top: boardTop,
+              bottom: 0,
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  color: p.keyboardBg,
+                  borderRadius: radius,
+                  border: floatingCard
+                      ? Border.all(color: p.keyShadow.withValues(alpha: 0.55), width: 1)
+                      : null,
+                  boxShadow: floatingCard
+                      ? [
+                          BoxShadow(
+                            color: Colors.black.withValues(alpha: 0.22),
+                            blurRadius: 16,
+                            offset: const Offset(0, 6),
+                          ),
+                        ]
+                      : null,
+                ),
+              ),
+            ),
+            Positioned(
+              left: 0,
+              right: 0,
+              top: boardTop,
+              height: c.expanded ? totalHeight - boardTop - footerH : CandidateBar.height,
+              child: CandidateBar(c, showTelemetry: widget.showTelemetry),
+            ),
+            if (showToolDrawer)
+              Positioned(
+                left: 0,
+                right: 0,
+                top: keysTop,
+                height: bodyHeight,
+                child: ToolDrawerView(c),
+              ),
+            if (showToolbarCustomize)
+              Positioned(
+                left: 0,
+                right: 0,
+                top: keysTop,
+                height: bodyHeight,
+                child: ToolbarCustomizeView(c),
+              ),
+            if (showKeyGrid) ..._rows(box.maxWidth, keysTop, rowHeight),
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: 0,
+              height: footerH,
+              child: floatingCard
+                  ? _FloatingFooterBar(
+                      controller: c,
+                      onLocalDrag: widget.onLocalFloatingDrag,
+                      onLocalDragEnd: widget.onLocalFloatingDragEnd,
+                    )
+                  : NavShortcutBar(
+                      palette: p,
+                      onMove: c.moveCursor,
+                      left: IconButton(
+                        tooltip: '切换输入法',
+                        onPressed: c.editor.requestSwitchIme,
+                        icon: const Icon(Icons.language_rounded),
+                      ),
+                      right: IconButton(
+                        tooltip: c.kind == KeyboardKind.symbol ? '返回键盘' : '符号面板',
+                        onPressed: () => c.kind == KeyboardKind.symbol
+                            ? c.popLayout()
+                            : c.switchLayout(KeyboardKind.symbol),
+                        icon: Icon(
+                          c.kind == KeyboardKind.symbol
+                              ? Icons.keyboard_outlined
+                              : Icons.emoji_symbols_rounded,
+                        ),
+                      ),
+                    ),
+            ),
+            Positioned.fill(
+              child: IgnorePointer(
+                child: ValueListenableBuilder(
+                  valueListenable: _bubble,
+                  builder: (_, painter, _) => CustomPaint(painter: painter),
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+    });
+  }
 
   Iterable<Widget> _rows(double width, double keysTop, double height) sync* {
     for (final (i, row) in c.spec.rows.indexed) {
@@ -540,6 +648,161 @@ class _KeyboardState extends State<BoximeKeyboardView> {
             ]),
           ),
         ),
+      ),
+    );
+  }
+}
+
+class _OneHandedRail extends StatelessWidget {
+  final KeyboardController controller;
+
+  const _OneHandedRail({required this.controller});
+
+  @override
+  Widget build(BuildContext context) {
+    final p = controller.palette;
+    return Padding(
+      padding: const EdgeInsets.only(top: PreeditStrip.height),
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: p.keyboardBg.withValues(alpha: 0.92),
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(14)),
+        ),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            _RailButton(
+              key: const Key('one_handed_flip_btn'),
+              palette: p,
+              tooltip: '切换单手方向',
+              icon: controller.activeGeometry.horizontalAlign == KeyboardHorizontalAlign.left
+                  ? Icons.chevron_right_rounded
+                  : Icons.chevron_left_rounded,
+              onTap: controller.flipOneHandedSide,
+            ),
+            const SizedBox(height: 12),
+            _RailButton(
+              key: const Key('one_handed_expand_btn'),
+              palette: p,
+              tooltip: '恢复全宽键盘',
+              icon: Icons.open_in_full_rounded,
+              onTap: controller.restoreFullWidth,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _RailButton extends StatelessWidget {
+  final ThemePalette palette;
+  final String tooltip;
+  final IconData icon;
+  final VoidCallback onTap;
+
+  const _RailButton({
+    super.key,
+    required this.palette,
+    required this.tooltip,
+    required this.icon,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Tooltip(
+      message: tooltip,
+      child: Material(
+        color: palette.functionKeyBg,
+        shape: const CircleBorder(),
+        child: InkWell(
+          customBorder: const CircleBorder(),
+          onTap: onTap,
+          child: SizedBox(
+            width: 34,
+            height: 34,
+            child: Icon(icon, size: 19, color: palette.keyText),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _FloatingFooterBar extends StatelessWidget {
+  final KeyboardController controller;
+  final ValueChanged<Offset>? onLocalDrag;
+  final VoidCallback? onLocalDragEnd;
+
+  const _FloatingFooterBar({
+    required this.controller,
+    this.onLocalDrag,
+    this.onLocalDragEnd,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final p = controller.palette;
+    final handle = Center(
+      child: Container(
+        height: 5,
+        width: 58,
+        decoration: BoxDecoration(
+          color: p.hintText.withValues(alpha: 0.6),
+          borderRadius: BorderRadius.circular(4),
+        ),
+      ),
+    );
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 6),
+      child: Row(
+        children: [
+          Tooltip(
+            message: '一键恢复停靠',
+            child: IconButton(
+              key: const Key('floating_redock_btn'),
+              visualDensity: VisualDensity.compact,
+              padding: EdgeInsets.zero,
+              constraints: const BoxConstraints.tightFor(width: 36, height: 32),
+              onPressed: controller.redockFloating,
+              icon: Icon(Icons.dock_rounded, size: 19, color: p.hintText),
+            ),
+          ),
+          Expanded(
+            child: Tooltip(
+              message: '按住拖动悬浮键盘',
+              child: onLocalDrag != null
+                  ? GestureDetector(
+                      key: const Key('floating_drag_handle'),
+                      behavior: HitTestBehavior.opaque,
+                      onPanUpdate: (details) => onLocalDrag!(details.delta),
+                      onPanEnd: (_) => onLocalDragEnd?.call(),
+                      child: SizedBox.expand(child: handle),
+                    )
+                  : Listener(
+                      key: const Key('floating_drag_handle'),
+                      behavior: HitTestBehavior.opaque,
+                      onPointerDown: (_) => controller.editor.beginFloatingDrag(),
+                      onPointerUp: (_) => controller.editor.endFloatingDrag(commit: true),
+                      onPointerCancel: (_) => controller.editor.endFloatingDrag(commit: false),
+                      child: SizedBox.expand(child: handle),
+                    ),
+            ),
+          ),
+          Tooltip(
+            message: '调整悬浮键盘大小',
+            child: IconButton(
+              key: const Key('floating_resize_btn'),
+              visualDensity: VisualDensity.compact,
+              padding: EdgeInsets.zero,
+              constraints: const BoxConstraints.tightFor(width: 36, height: 32),
+              onPressed: controller.enterResizeMode,
+              icon: Icon(Icons.aspect_ratio_rounded, size: 18, color: p.hintText),
+            ),
+          ),
+        ],
       ),
     );
   }

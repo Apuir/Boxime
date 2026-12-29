@@ -432,4 +432,71 @@ fn public_models_round_trip_through_json() {
     check(ThemeStyle::Dynamic.palette(true, 0x123456));
     check(KeyBubbleGeometry::compute(10.0, 20.0, 30.0, 300.0, 2.0, 3));
     check(NavShortcutBarPlan::geometry(360.0, 48.0, 1.0));
+    check(OrientationGeometry::portrait_default());
+    check(OrientationGeometry::landscape_default());
+}
+
+#[test]
+fn viewport_planner_clamps_docked_one_handed_and_floating_cards_inside_safe_bounds() {
+    let portrait = ScreenMetrics {
+        width_dp: 412.0,
+        height_dp: 915.0,
+        is_landscape: false,
+        top_inset_dp: 32.0,
+        bottom_inset_dp: 24.0,
+        smallest_width_dp: 412.0,
+    };
+
+    // One-handed right-aligned portrait geometry stays strictly flush to right edge.
+    let one_handed = OrientationGeometry {
+        width_fraction: 0.82,
+        horizontal_align: HorizontalAlign::Right,
+        bottom_offset_dp: 20.0,
+        height_dp: 360.0,
+        ..OrientationGeometry::portrait_default()
+    };
+    let resolved = ViewportPlanner::resolve(one_handed, portrait);
+    assert!(!resolved.floating);
+    near(resolved.rect.width, 412.0 * 0.82);
+    near(resolved.rect.right(), 412.0);
+    near(resolved.rect.bottom(), 915.0 - 20.0);
+
+    // Landscape auto-floating resolves adaptive card width and never overflows screen edges.
+    let landscape = ScreenMetrics {
+        width_dp: 915.0,
+        height_dp: 412.0,
+        is_landscape: true,
+        top_inset_dp: 24.0,
+        bottom_inset_dp: 16.0,
+        smallest_width_dp: 412.0,
+    };
+    let floating_res = ViewportPlanner::resolve(OrientationGeometry::landscape_default(), landscape);
+    assert!(floating_res.floating);
+    assert!(floating_res.rect.width >= 340.0 && floating_res.rect.width <= 460.0);
+    assert!(floating_res.rect.left >= OrientationGeometry::FLOATING_EDGE_MARGIN_DP - 1e-4);
+    assert!(floating_res.rect.right() <= landscape.width_dp - OrientationGeometry::FLOATING_EDGE_MARGIN_DP + 1e-4);
+    assert!(floating_res.rect.top >= landscape.top_inset_dp + OrientationGeometry::FLOATING_EDGE_MARGIN_DP - 1e-4);
+    assert!(floating_res.rect.bottom() <= landscape.height_dp - landscape.bottom_inset_dp - OrientationGeometry::FLOATING_EDGE_MARGIN_DP + 1e-4);
+
+    // Extreme drag attempts cannot push the floating keyboard off-screen.
+    let dragged_out = ViewportPlanner::drag_floating(floating_res.rect, -9999.0, -9999.0, landscape);
+    near(dragged_out.rect.left, OrientationGeometry::FLOATING_EDGE_MARGIN_DP);
+    near(dragged_out.rect.top, landscape.top_inset_dp + OrientationGeometry::FLOATING_EDGE_MARGIN_DP);
+    near(dragged_out.x_fraction, 0.0);
+    near(dragged_out.y_fraction, 0.0);
+
+    let dragged_far = ViewportPlanner::drag_floating(floating_res.rect, 9999.0, 9999.0, landscape);
+    near(dragged_far.rect.right(), landscape.width_dp - OrientationGeometry::FLOATING_EDGE_MARGIN_DP);
+    near(dragged_far.rect.bottom(), landscape.height_dp - landscape.bottom_inset_dp - OrientationGeometry::FLOATING_EDGE_MARGIN_DP);
+    near(dragged_far.x_fraction, 1.0);
+    near(dragged_far.y_fraction, 1.0);
+
+    // One-tap redock override immediately exits floating even with landscape auto-floating on.
+    let redocked = ViewportPlanner::resolve_with_override(
+        OrientationGeometry::landscape_default(),
+        landscape,
+        true,
+    );
+    assert!(!redocked.floating);
+    near(redocked.rect.width, landscape.width_dp);
 }
