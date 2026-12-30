@@ -1,7 +1,7 @@
 import 'dart:ui';
 import 'engine.dart';
 
-enum KeyboardKind { t9, qwerty, number, symbol, emoji }
+enum KeyboardKind { t9, qwerty, handwriting, number, symbol, emoji }
 enum ThemeStyle {
   craft('craft'), classicCrisp('classic_crisp'), dynamic('dynamic');
   const ThemeStyle(this.wire);

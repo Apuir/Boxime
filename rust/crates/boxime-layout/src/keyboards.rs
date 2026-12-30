@@ -208,23 +208,33 @@ fn bottom_row(
     keys: impl IntoIterator<Item = BottomKey>,
     plan: &BottomRowPlan,
     mode: PunctuationMode,
+    t9_space_zero: bool,
 ) -> KeyRow {
     use BottomKeyKind::*;
     let (dot_alt, comma_alt) = hidden_counterparts(plan.show_dot, plan.show_comma);
     let keys = keys
         .into_iter()
         .map(|BottomKey { kind, width }| match kind {
-            SymbolPage => KeySpec::function(width, "符", KeyAction::SwitchTo(KeyboardKind::Symbol)),
+            SymbolPage => {
+                KeySpec::function(width, "符号", KeyAction::SwitchTo(KeyboardKind::Symbol))
+            }
             NumberPage => {
                 KeySpec::function(width, "123", KeyAction::SwitchTo(KeyboardKind::Number))
             }
             SchemaSwitch => KeySpec::function(width, "中/英", KeyAction::SchemaSwitch),
-            Space => KeySpec::key(
-                width,
-                "空格",
-                KeyVisual::Normal,
-                KeyAction::Input(KeyInput::Space),
-            ),
+            Space => {
+                let space = KeySpec::key(
+                    width,
+                    "空格",
+                    KeyVisual::Normal,
+                    KeyAction::Input(KeyInput::Space),
+                );
+                if t9_space_zero {
+                    space.with_alt("0", KeyAction::literal("0"))
+                } else {
+                    space
+                }
+            }
             Return => KeySpec::enter(width),
             Resume => KeySpec::function(width, "返回", KeyAction::Resume),
             Zero => KeySpec::text(width, "0"),
@@ -291,7 +301,7 @@ pub fn build_qwerty(
         rows.push(KeyRow::new(if index == 1 { 0.05 } else { 0.0 }, keys));
     }
     let plan = &prefs.bottom_row;
-    rows.push(bottom_row(plan.qwerty_row(), plan, mode));
+    rows.push(bottom_row(plan.qwerty_row(), plan, mode, false));
     KeyboardSpec {
         kind: KeyboardKind::Qwerty,
         rows,
@@ -370,7 +380,7 @@ pub fn build_t9(prefs: &LayoutPreferences, mode: PunctuationMode) -> KeyboardSpe
         },
         KeySpec::function(SIDE, "清空", KeyAction::Input(KeyInput::Clear)),
         enter,
-        bottom_row(plan.t9_row(), plan, mode),
+        bottom_row(plan.t9_row(), plan, mode, true),
     )
 }
 
@@ -382,7 +392,7 @@ pub fn build_number(prefs: &LayoutPreferences) -> KeyboardSpec {
         |digit| KeySpec::text(COLUMN, &digit.to_string()),
         KeySpec::text(SIDE, "@"),
         KeySpec::text(SIDE, "."),
-        bottom_row(plan.number_row(), plan, PunctuationMode::HalfWidth),
+        bottom_row(plan.number_row(), plan, PunctuationMode::HalfWidth, false),
     )
 }
 
@@ -413,6 +423,45 @@ pub fn build_symbol(recent_symbols: &[String]) -> KeyboardSpec {
     );
     KeyboardSpec {
         kind: KeyboardKind::Symbol,
+        rows: vec![
+            KeyRow::new(0.0, vec![side, grid]),
+            KeyRow::new(0.0, vec![]),
+            KeyRow::new(0.0, vec![]),
+            KeyRow::new(
+                0.0,
+                vec![KeySpec::function(SIDE, "返回", KeyAction::Resume)],
+            ),
+        ],
+    }
+}
+
+pub fn build_emoji(recent_emojis: &[String]) -> KeyboardSpec {
+    let categories = crate::emojis::categories(recent_emojis);
+    let items = categories
+        .iter()
+        .enumerate()
+        .map(|(i, category)| KeyBubbleItem::new(&category.name, KeyAction::SelectCategory(i)))
+        .collect();
+    let side = KeySpec::panel(
+        SIDE,
+        3,
+        KeyVisual::SidePanel {
+            visible_rows: 4,
+            items,
+        },
+    );
+    let grid = KeySpec::panel(
+        1.0 - SIDE,
+        4,
+        KeyVisual::SymbolGrid {
+            columns: 6,
+            visible_rows: 5,
+            scrollable: true,
+            categories,
+        },
+    );
+    KeyboardSpec {
+        kind: KeyboardKind::Emoji,
         rows: vec![
             KeyRow::new(0.0, vec![side, grid]),
             KeyRow::new(0.0, vec![]),

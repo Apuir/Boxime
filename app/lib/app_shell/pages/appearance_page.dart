@@ -80,16 +80,16 @@ class AppearanceSettingsPage extends StatelessWidget {
                 clipBehavior: Clip.antiAlias,
                 child: Column(
                   children: [
-                    for (final (id, style, title, subtitle) in const [
-                      (BuiltinThemePresets.dynamicId, ThemeStyle.dynamic, '动态取色', '跟随系统 Material You 壁纸色自动生成高对比色阶'),
-                      (BuiltinThemePresets.craftId, ThemeStyle.craft, '纸箱质感', '暖色微圆角键帽与轻浮阴影'),
-                      (BuiltinThemePresets.classicId, ThemeStyle.classicCrisp, '经典利落', '高对比方正键帽，极简无阴影'),
-                      (BuiltinThemePresets.amoledId, ThemeStyle.craft, '暗夜黑', '深邃 OLED 黑底高对比暗色方案'),
-                      (BuiltinThemePresets.lightId, ThemeStyle.craft, '素白', '通透纯白键帽与清晰按下色阶'),
+                    for (final (id, style, title) in const [
+                      (BuiltinThemePresets.dynamicId, ThemeStyle.dynamic, '动态取色'),
+                      (BuiltinThemePresets.craftId, ThemeStyle.craft, '纸箱质感'),
+                      (BuiltinThemePresets.warmNightId, ThemeStyle.craft, '暖夜纸箱'),
+                      (BuiltinThemePresets.classicId, ThemeStyle.classicCrisp, '经典利落'),
+                      (BuiltinThemePresets.amoledId, ThemeStyle.craft, '暗夜黑'),
+                      (BuiltinThemePresets.lightId, ThemeStyle.craft, '素白'),
                     ])
                       ListTile(
                         title: Text(title),
-                        subtitle: Text(subtitle),
                         trailing: Icon(
                           s.selectedThemeId == id
                               ? Icons.radio_button_checked_rounded
@@ -106,20 +106,20 @@ class AppearanceSettingsPage extends StatelessWidget {
               const SizedBox(height: 16),
               Row(
                 children: [
-                  Expanded(child: _SectionTitle('我的自定义主题（不限数量 · ${s.customThemes.length}）')),
+                  Expanded(child: _SectionTitle('自定义主题 (${s.customThemes.length})')),
                   TextButton.icon(
                     onPressed: openNewTheme,
-                    icon: const Icon(Icons.palette_outlined, size: 17),
-                    label: const Text('GUI 编辑器新建'),
+                    icon: const Icon(Icons.add_rounded, size: 17),
+                    label: const Text('新建'),
                   ),
                 ],
               ),
               if (s.customThemes.isEmpty)
                 Card(
                   child: ListTile(
-                    leading: const Icon(Icons.auto_awesome_outlined),
-                    title: const Text('还没有自定义主题'),
-                    subtitle: const Text('点此打开应用内 GUI 主题编辑器，自由搭配背景、键帽、强调色与圆角'),
+                    leading: const Icon(Icons.palette_outlined),
+                    title: const Text('新建自定义主题'),
+                    trailing: const Icon(Icons.chevron_right_rounded),
                     onTap: openNewTheme,
                   ),
                 )
@@ -140,7 +140,6 @@ class AppearanceSettingsPage extends StatelessWidget {
                             ),
                           ),
                           title: Text(custom.name),
-                          subtitle: Text('圆角 ${custom.cornerRadiusDp.round()}dp · 字号 ${(custom.fontScale * 100).round()}%'),
                           trailing: Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
@@ -193,19 +192,14 @@ class AppearanceSettingsPage extends StatelessWidget {
                   ),
                 ),
               const SizedBox(height: 16),
-              _SectionTitle('深浅色模式'),
+              _SectionTitle('深浅色'),
               Card(
                 clipBehavior: Clip.antiAlias,
                 child: Column(
                   children: [
-                    for (final (mode, desc) in const [
-                      (BoximeThemeMode.system, '自动跟随系统深色/浅色切换'),
-                      (BoximeThemeMode.light, '始终使用浅色键盘与设置界面'),
-                      (BoximeThemeMode.dark, '始终使用深色键盘与设置界面'),
-                    ])
+                    for (final mode in BoximeThemeMode.values)
                       ListTile(
                         title: Text(mode.label),
-                        subtitle: Text(desc),
                         trailing: Icon(
                           s.darkMode == mode
                               ? Icons.radio_button_checked_rounded
@@ -303,11 +297,9 @@ class _PalettePreviewCard extends StatelessWidget {
           Row(
             children: [
               Text(
-                '$label · ${dark ? "深色" : "浅色"}',
+                '$label (${dark ? "深色" : "浅色"})',
                 style: TextStyle(color: p.keyText, fontWeight: FontWeight.w700, fontSize: 13),
               ),
-              const Spacer(),
-              Text('实时生效', style: TextStyle(color: p.accent, fontSize: 12, fontWeight: FontWeight.w600)),
             ],
           ),
           const SizedBox(height: 10),
@@ -359,7 +351,7 @@ class _PalettePreviewCard extends StatelessWidget {
                     borderRadius: BorderRadius.circular(p.cornerRadiusDp),
                   ),
                   child: Center(
-                    child: Text('空格', style: TextStyle(color: p.hintText, fontSize: 13)),
+                    child: Icon(Icons.space_bar_rounded, color: p.hintText, size: 18),
                   ),
                 ),
               ),

@@ -9,6 +9,8 @@ abstract interface class EditorHost {
   void commitSmsCode(String code);
   void setComposingText(String text);
   void deleteSurroundingText();
+  Future<({bool deleted, bool hasMore})> deleteSurroundingTextWithStatus();
+  void clearAllText();
   void performEditorAction();
   void performTextEditCommand(String command, {bool extendSelection = false});
   void moveCursor(int steps);
@@ -20,6 +22,8 @@ abstract interface class EditorHost {
     required OrientationGeometry geometry,
     required bool resizeEditing,
     required bool sessionDockOverride,
+    bool handwritingFullScreen = false,
+    double handwritingDockHeightDp = 152.0,
   });
   void beginFloatingDrag();
   void endFloatingDrag({bool commit = true});
@@ -52,6 +56,26 @@ class ImeHostChannel implements EditorHost {
   void deleteSurroundingText() => _fire('deleteSurroundingText', {'before': 1, 'after': 0});
 
   @override
+  Future<({bool deleted, bool hasMore})> deleteSurroundingTextWithStatus() async {
+    try {
+      final map = await channel.invokeMapMethod<String, dynamic>(
+        'deleteSurroundingText',
+        const {'before': 1, 'after': 0},
+      );
+      if (map == null) return (deleted: true, hasMore: true);
+      return (
+        deleted: map['deleted'] as bool? ?? true,
+        hasMore: map['hasMore'] as bool? ?? true,
+      );
+    } on MissingPluginException {
+      return (deleted: false, hasMore: false);
+    }
+  }
+
+  @override
+  void clearAllText() => _fire('clearAllText');
+
+  @override
   void performEditorAction() => _fire('performEditorAction');
 
   @override
@@ -78,10 +102,14 @@ class ImeHostChannel implements EditorHost {
     required OrientationGeometry geometry,
     required bool resizeEditing,
     required bool sessionDockOverride,
+    bool handwritingFullScreen = false,
+    double handwritingDockHeightDp = 152.0,
   }) {
     _fire('syncWindowGeometry', {
       'geometry': geometry.toJson(),
       'resizeEditing': resizeEditing,
+      'handwritingFullScreen': handwritingFullScreen,
+      'handwritingDockHeightDp': handwritingDockHeightDp,
       'sessionDockOverride': sessionDockOverride,
     });
   }

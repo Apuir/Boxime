@@ -93,6 +93,7 @@ fn rows_fill_the_keyboard_including_spans_and_insets() {
         build_number(&prefs),
         build_qwerty(&prefs, FullWidth, true),
         build_symbol(&[]),
+        build_emoji(&[]),
     ] {
         assert_eq!(board.rows.len(), 4);
         let mut occupied = [0.0; 4];
@@ -473,21 +474,21 @@ fn viewport_planner_clamps_docked_one_handed_and_floating_cards_inside_safe_boun
     let floating_res = ViewportPlanner::resolve(OrientationGeometry::landscape_default(), landscape);
     assert!(floating_res.floating);
     assert!(floating_res.rect.width >= 340.0 && floating_res.rect.width <= 460.0);
-    assert!(floating_res.rect.left >= OrientationGeometry::FLOATING_EDGE_MARGIN_DP - 1e-4);
-    assert!(floating_res.rect.right() <= landscape.width_dp - OrientationGeometry::FLOATING_EDGE_MARGIN_DP + 1e-4);
-    assert!(floating_res.rect.top >= landscape.top_inset_dp + OrientationGeometry::FLOATING_EDGE_MARGIN_DP - 1e-4);
-    assert!(floating_res.rect.bottom() <= landscape.height_dp - landscape.bottom_inset_dp - OrientationGeometry::FLOATING_EDGE_MARGIN_DP + 1e-4);
+    assert!(floating_res.rect.left >= 0.0);
+    assert!(floating_res.rect.right() <= landscape.width_dp + 1e-4);
+    assert!(floating_res.rect.top >= 0.0);
+    assert!(floating_res.rect.bottom() <= landscape.height_dp + 1e-4);
 
-    // Extreme drag attempts cannot push the floating keyboard off-screen.
+    // Floating keyboard reaches all 4 physical screen edges with zero inset walls.
     let dragged_out = ViewportPlanner::drag_floating(floating_res.rect, -9999.0, -9999.0, landscape);
-    near(dragged_out.rect.left, OrientationGeometry::FLOATING_EDGE_MARGIN_DP);
-    near(dragged_out.rect.top, landscape.top_inset_dp + OrientationGeometry::FLOATING_EDGE_MARGIN_DP);
+    near(dragged_out.rect.left, 0.0);
+    near(dragged_out.rect.top, 0.0);
     near(dragged_out.x_fraction, 0.0);
     near(dragged_out.y_fraction, 0.0);
 
     let dragged_far = ViewportPlanner::drag_floating(floating_res.rect, 9999.0, 9999.0, landscape);
-    near(dragged_far.rect.right(), landscape.width_dp - OrientationGeometry::FLOATING_EDGE_MARGIN_DP);
-    near(dragged_far.rect.bottom(), landscape.height_dp - landscape.bottom_inset_dp - OrientationGeometry::FLOATING_EDGE_MARGIN_DP);
+    near(dragged_far.rect.right(), landscape.width_dp);
+    near(dragged_far.rect.bottom(), landscape.height_dp);
     near(dragged_far.x_fraction, 1.0);
     near(dragged_far.y_fraction, 1.0);
 

@@ -41,6 +41,9 @@ fn lexicon() -> Arc<MmapLexicon> {
         ("国家", "guo jia", 88000),
         ("美丽", "mei li", 86000),
         ("努力", "nu li", 82000),
+        ("我", "wo", 210000),
+        ("的", "de", 200000),
+        ("我的", "wo de", 190000),
     ] {
         b.add_pinyin(text, code, weight as f32).unwrap();
     }
@@ -379,16 +382,29 @@ fn t9_sidebar_initial_pinning_filters_abbrev_and_advances_sidebar() {
     assert!(!f.preedit.bytes().any(|b| (b'2'..=b'9').contains(&b)));
     assert!(f.possible_syllables.iter().any(|s| s.syllable == "l"));
 
-    // Pinning 'l' on the second digit still resolves cleanly.
+    // Pinning 'l' on the second digit keeps sidebar anchored on 'l' (selected) instead of vanishing.
     let f = pin(&mut e, "l");
     assert_eq!(f.candidates[0].text, "后来");
-    assert!(f.possible_syllables.is_empty());
+    assert!(!f.possible_syllables.is_empty());
+    assert_eq!(f.possible_syllables[0].syllable, "l");
+    assert!(f.possible_syllables[0].selected);
 
-    // Backspace unpins cleanly without losing valid state.
+    // Smart T9 Backspace: when all digits are manually pinned, first Backspace pops the last
+    // pin ('l') without deleting digit '5'; next Backspace deletes the now-unpinned '5'.
+    let f = e.handle_input(Backspace);
+    assert_eq!(f.raw_input, "45");
+    assert_eq!(e.pinned().len(), 1);
+    assert_eq!(e.pinned()[0].syllable, "h");
+
     let f = e.handle_input(Backspace);
     assert_eq!(f.raw_input, "4");
     assert_eq!(e.pinned().len(), 1);
     assert!(!f.candidates.is_empty());
+
+    // Now all remaining digits ("4") are pinned to 'h'; next Backspace pops 'h' first.
+    let f = e.handle_input(Backspace);
+    assert_eq!(f.raw_input, "4");
+    assert!(e.pinned().is_empty());
 
     // Single-letter valid syllables like 'm' on "65" must ALSO match abbrevs ("美丽").
     e.handle_input(Clear);
@@ -398,6 +414,53 @@ fn t9_sidebar_initial_pinning_filters_abbrev_and_advances_sidebar() {
     let f = pin(&mut e, "m");
     assert!(f.candidates.iter().any(|c| c.text == "美丽"));
     assert!(f.candidates.iter().all(|c| c.text != "努力"));
+}
+
+#[test]
+fn t9_wo_de_sidebar_stays_on_de_and_smart_backspace_releases_pin_before_digits() {
+    let mut e = engine();
+    e.set_mode(InputMode::PinyinT9);
+    input(&mut e, "9633");
+
+    let f = pin(&mut e, "wo");
+    assert_eq!(e.pinned().len(), 1);
+    assert!(f.possible_syllables.iter().any(|s| s.syllable == "de"));
+
+    let f = pin(&mut e, "de");
+    assert_eq!(e.pinned().len(), 2);
+    assert_eq!(f.candidates[0].text, "我的");
+    assert_eq!(f.preedit, "wo'de");
+    assert!(!f.possible_syllables.is_empty());
+    assert_eq!(f.possible_syllables[0].syllable, "de");
+    assert!(f.possible_syllables[0].selected);
+
+    // All digits pinned -> Backspace #1 releases "de" lock while keeping "9633".
+    let f = e.handle_input(Backspace);
+    assert_eq!(f.raw_input, "9633");
+    assert_eq!(e.pinned().len(), 1);
+    assert_eq!(e.pinned()[0].syllable, "wo");
+    assert!(!f.possible_syllables[0].selected);
+
+    // Now "33" is unpinned -> Backspace #2 deletes the last digit '3'.
+    let f = e.handle_input(Backspace);
+    assert_eq!(f.raw_input, "963");
+    assert_eq!(e.pinned().len(), 1);
+
+    // Backspace #3 deletes the remaining unpinned '3' -> "96" is now fully pinned to "wo".
+    let f = e.handle_input(Backspace);
+    assert_eq!(f.raw_input, "96");
+    assert_eq!(e.pinned().len(), 1);
+    assert_eq!(f.possible_syllables[0].syllable, "wo");
+    assert!(f.possible_syllables[0].selected);
+
+    // Backspace #4 releases "wo" lock while keeping "96".
+    let f = e.handle_input(Backspace);
+    assert_eq!(f.raw_input, "96");
+    assert!(e.pinned().is_empty());
+
+    // Backspace #5 deletes '6'.
+    let f = e.handle_input(Backspace);
+    assert_eq!(f.raw_input, "9");
 }
 
 #[test]
@@ -419,6 +482,46 @@ fn demote_candidate_immediately_drops_head_and_persists() {
     let mut reopened = BoximeEngine::new(cfg(), Some(lexicon()), None, Some(&db)).unwrap();
     let after = input(&mut reopened, "hao");
     assert_eq!(after.candidates[0].text, second_text);
+}
+
+#[test]
+fn emoji_injection_and_opencc_directory_overlay_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let opencc_sub = dir.path().join("opencc").join("custom");
+    std::fs::create_dir_all(&opencc_sub).unwrap();
+    std::fs::write(opencc_sub.join("my_emoji.txt"), "你好\t你好 🫡\n").unwrap();
+
+    let mut e = BoximeEngine::new(cfg(), Some(lexicon()), None, None).unwrap();
+    let frame = input(&mut e, "nihao");
+    assert!(
+        frame
+            .candidates
+            .iter()
+            .any(|c| c.kind == CandidateKind::Emoji),
+        "expected built-in emoji candidate for 你好"
+    );
+
+    e.reload_lexicon(None, Some(&dir.path().join("opencc")))
+        .unwrap();
+    e.handle_input(Clear);
+    let frame_custom = input(&mut e, "nihao");
+    assert!(
+        frame_custom.candidates.iter().any(|c| c.text == "🫡"),
+        "expected recursive opencc/*emoji*.txt overlay to take effect"
+    );
+
+    let mut disabled = cfg();
+    disabled.enable_emoji_candidates = false;
+    e.update_config(disabled).unwrap();
+    e.handle_input(Clear);
+    let frame_off = input(&mut e, "nihao");
+    assert!(
+        !frame_off
+            .candidates
+            .iter()
+            .any(|c| c.kind == CandidateKind::Emoji),
+        "disabled emoji candidates must not inject emojis"
+    );
 }
 
 #[test]

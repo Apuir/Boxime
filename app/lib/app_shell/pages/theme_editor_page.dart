@@ -4,8 +4,8 @@ import '../../models/custom_theme.dart';
 import '../../models/layout.dart';
 import '../../settings/settings_store.dart';
 
-/// In-app GUI custom theme editor supporting unlimited user themes with live
-/// keyboard swatch preview, color slot picker, corner radius, elevation, opacity, and font scale.
+/// Custom theme editor with a pinned live interactive keyboard preview at the
+/// top (supporting both 26-key and T9 views) while controls scroll underneath.
 class ThemeEditorPage extends StatefulWidget {
   final BoximeSettingsStore store;
   final CustomThemeSpec initial;
@@ -25,6 +25,8 @@ class ThemeEditorPage extends StatefulWidget {
 class _ThemeEditorPageState extends State<ThemeEditorPage> {
   late CustomThemeSpec _draft;
   late TextEditingController _nameController;
+  bool _previewT9 = false;
+  String? _pressedKey;
 
   static const _swatches = <int>[
     0xFF0A0A0A, 0xFF171A20, 0xFF1F242D, 0xFF2B3039, 0xFF3A4250, 0xFF505A6B,
@@ -83,7 +85,7 @@ class _ThemeEditorPageState extends State<ThemeEditorPage> {
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDialogState) => AlertDialog(
-          title: Text('选择$title'),
+          title: Text(title),
           content: SingleChildScrollView(
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -101,7 +103,7 @@ class _ThemeEditorPageState extends State<ThemeEditorPage> {
                 TextField(
                   controller: hexCtrl,
                   decoration: const InputDecoration(
-                    labelText: 'Hex 色值（如 #2B6CF6）',
+                    labelText: 'Hex',
                     isDense: true,
                   ),
                   onChanged: (v) {
@@ -162,7 +164,7 @@ class _ThemeEditorPageState extends State<ThemeEditorPage> {
                 onApply(selected);
                 Navigator.pop(ctx);
               },
-              child: const Text('应用'),
+              child: const Text('确定'),
             ),
           ],
         ),
@@ -176,106 +178,411 @@ class _ThemeEditorPageState extends State<ThemeEditorPage> {
     final p = _draft.toPalette();
     return Scaffold(
       appBar: AppBar(
-        title: Text(widget.isNew ? '新建自定义主题' : '编辑自定义主题'),
+        title: Text(widget.isNew ? '新建主题' : '编辑主题'),
         actions: [
           FilledButton(
             onPressed: _save,
-            child: const Text('保存并应用'),
+            child: const Text('保存'),
           ),
           const SizedBox(width: 12),
         ],
       ),
-      body: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
+      body: Column(
         children: [
-          _LiveMiniKeyboardPreview(palette: p, fontScale: _draft.fontScale),
-          const SizedBox(height: 16),
-          TextField(
-            key: const Key('theme_name_input'),
-            controller: _nameController,
-            decoration: const InputDecoration(
-              labelText: '主题名称',
-              border: OutlineInputBorder(),
-            ),
-          ),
-          const SizedBox(height: 16),
-          Text(
-            '配色方案',
-            style: TextStyle(
-              fontSize: 13,
-              fontWeight: FontWeight.w700,
-              color: Theme.of(context).colorScheme.primary,
-            ),
-          ),
-          const SizedBox(height: 8),
-          Card(
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
             child: Column(
               children: [
-                _ColorTile('键盘背景', _draft.keyboardBg, (c) => setState(() => _draft = _draft.copyWith(keyboardBg: c)), _editColor),
-                _ColorTile('普通键帽', _draft.keyBg, (c) => setState(() => _draft = _draft.copyWith(keyBg: c)), _editColor),
-                _ColorTile('功能键帽', _draft.functionKeyBg, (c) => setState(() => _draft = _draft.copyWith(functionKeyBg: c)), _editColor),
-                _ColorTile('按键按下态', _draft.keyPressed, (c) => setState(() => _draft = _draft.copyWith(keyPressed: c)), _editColor),
-                _ColorTile('主文字颜色', _draft.keyText, (c) => setState(() => _draft = _draft.copyWith(keyText: c)), _editColor),
-                _ColorTile('提示/角标文字', _draft.hintText, (c) => setState(() => _draft = _draft.copyWith(hintText: c)), _editColor),
-                _ColorTile('强调色（回车/高亮）', _draft.accent, (c) => setState(() => _draft = _draft.copyWith(accent: c)), _editColor),
-                _ColorTile('强调键文字', _draft.accentText, (c) => setState(() => _draft = _draft.copyWith(accentText: c)), _editColor),
-                _ColorTile('阴影/边框色', _draft.keyShadow, (c) => setState(() => _draft = _draft.copyWith(keyShadow: c)), _editColor),
+                Row(
+                  children: [
+                    Text(
+                      '实时预览',
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                        color: Theme.of(context).colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                    const Spacer(),
+                    SegmentedButton<bool>(
+                      key: const Key('theme_preview_layout_toggle'),
+                      style: SegmentedButton.styleFrom(visualDensity: VisualDensity.compact),
+                      showSelectedIcon: false,
+                      segments: const [
+                        ButtonSegment(value: false, label: Text('26 键')),
+                        ButtonSegment(value: true, label: Text('九键')),
+                      ],
+                      selected: {_previewT9},
+                      onSelectionChanged: (v) => setState(() => _previewT9 = v.first),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                _PinnedLiveKeyboardPreview(
+                  palette: p,
+                  fontScale: _draft.fontScale,
+                  isT9: _previewT9,
+                  pressedKey: _pressedKey,
+                  onPressChanged: (k) => setState(() => _pressedKey = k),
+                ),
               ],
             ),
           ),
-          const SizedBox(height: 16),
-          Text(
-            '几何与质感',
-            style: TextStyle(
-              fontSize: 13,
-              fontWeight: FontWeight.w700,
-              color: Theme.of(context).colorScheme.primary,
-            ),
-          ),
-          const SizedBox(height: 8),
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
-              child: Column(
-                children: [
-                  _MetricSlider(
-                    '键帽圆角',
-                    '${_draft.cornerRadiusDp.round()} dp',
-                    _draft.cornerRadiusDp,
-                    0,
-                    24,
-                    (v) => setState(() => _draft = _draft.copyWith(cornerRadiusDp: v)),
+          const Divider(height: 1),
+          Expanded(
+            child: ListView(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
+              children: [
+                TextField(
+                  key: const Key('theme_name_input'),
+                  controller: _nameController,
+                  decoration: const InputDecoration(
+                    labelText: '主题名称',
+                    border: OutlineInputBorder(),
+                    isDense: true,
                   ),
-                  _MetricSlider(
-                    '键帽阴影高度',
-                    '${_draft.elevationDp.toStringAsFixed(1)} dp',
-                    _draft.elevationDp,
-                    0,
-                    4,
-                    (v) => setState(() => _draft = _draft.copyWith(elevationDp: v)),
+                ),
+                const SizedBox(height: 16),
+                Text(
+                  '配色',
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                    color: Theme.of(context).colorScheme.primary,
                   ),
-                  _MetricSlider(
-                    '键帽透明度',
-                    '${(_draft.keyOpacity * 100).round()}%',
-                    _draft.keyOpacity,
-                    0.4,
-                    1.0,
-                    (v) => setState(() => _draft = _draft.copyWith(keyOpacity: v)),
+                ),
+                const SizedBox(height: 8),
+                Card(
+                  child: Column(
+                    children: [
+                      _ColorTile('键盘背景', _draft.keyboardBg, (c) => setState(() => _draft = _draft.copyWith(keyboardBg: c)), _editColor),
+                      _ColorTile('普通键帽', _draft.keyBg, (c) => setState(() => _draft = _draft.copyWith(keyBg: c)), _editColor),
+                      _ColorTile('功能键帽', _draft.functionKeyBg, (c) => setState(() => _draft = _draft.copyWith(functionKeyBg: c)), _editColor),
+                      _ColorTile('按下状态', _draft.keyPressed, (c) => setState(() => _draft = _draft.copyWith(keyPressed: c)), _editColor),
+                      _ColorTile('主文字', _draft.keyText, (c) => setState(() => _draft = _draft.copyWith(keyText: c)), _editColor),
+                      _ColorTile('角标文字', _draft.hintText, (c) => setState(() => _draft = _draft.copyWith(hintText: c)), _editColor),
+                      _ColorTile('强调色', _draft.accent, (c) => setState(() => _draft = _draft.copyWith(accent: c)), _editColor),
+                      _ColorTile('强调文字', _draft.accentText, (c) => setState(() => _draft = _draft.copyWith(accentText: c)), _editColor),
+                      _ColorTile('阴影边框', _draft.keyShadow, (c) => setState(() => _draft = _draft.copyWith(keyShadow: c)), _editColor),
+                    ],
                   ),
-                  _MetricSlider(
-                    '键帽字号缩放',
-                    '${(_draft.fontScale * 100).round()}%',
-                    _draft.fontScale,
-                    0.8,
-                    1.3,
-                    (v) => setState(() => _draft = _draft.copyWith(fontScale: v)),
+                ),
+                const SizedBox(height: 16),
+                Text(
+                  '形态',
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                    color: Theme.of(context).colorScheme.primary,
                   ),
-                ],
-              ),
+                ),
+                const SizedBox(height: 8),
+                Card(
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+                    child: Column(
+                      children: [
+                        _MetricSlider(
+                          '圆角',
+                          '${_draft.cornerRadiusDp.round()} dp',
+                          _draft.cornerRadiusDp,
+                          0,
+                          24,
+                          (v) => setState(() => _draft = _draft.copyWith(cornerRadiusDp: v)),
+                        ),
+                        _MetricSlider(
+                          '阴影',
+                          '${_draft.elevationDp.toStringAsFixed(1)} dp',
+                          _draft.elevationDp,
+                          0,
+                          4,
+                          (v) => setState(() => _draft = _draft.copyWith(elevationDp: v)),
+                        ),
+                        _MetricSlider(
+                          '键帽不透明度',
+                          '${(_draft.keyOpacity * 100).round()}%',
+                          _draft.keyOpacity,
+                          0.4,
+                          1.0,
+                          (v) => setState(() => _draft = _draft.copyWith(keyOpacity: v)),
+                        ),
+                        _MetricSlider(
+                          '字号缩放',
+                          '${(_draft.fontScale * 100).round()}%',
+                          _draft.fontScale,
+                          0.8,
+                          1.3,
+                          (v) => setState(() => _draft = _draft.copyWith(fontScale: v)),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
             ),
           ),
         ],
       ),
+    );
+  }
+}
+
+class _PinnedLiveKeyboardPreview extends StatelessWidget {
+  final ThemePalette palette;
+  final double fontScale;
+  final bool isT9;
+  final String? pressedKey;
+  final ValueChanged<String?> onPressChanged;
+
+  const _PinnedLiveKeyboardPreview({
+    required this.palette,
+    required this.fontScale,
+    required this.isT9,
+    required this.pressedKey,
+    required this.onPressChanged,
+  });
+
+  Widget _keyCap({
+    required String id,
+    required Widget child,
+    Color? baseBg,
+    int flex = 10,
+    double height = 34,
+  }) {
+    final p = palette;
+    final pressed = pressedKey == id;
+    return Expanded(
+      flex: flex,
+      child: GestureDetector(
+        onTapDown: (_) => onPressChanged(id),
+        onTapUp: (_) => onPressChanged(null),
+        onTapCancel: () => onPressChanged(null),
+        child: Container(
+          height: height,
+          margin: const EdgeInsets.symmetric(horizontal: 1.8, vertical: 2),
+          decoration: BoxDecoration(
+            color: pressed ? p.keyPressed : (baseBg ?? p.keyBg),
+            borderRadius: BorderRadius.circular(p.cornerRadiusDp.clamp(0.0, 14.0)),
+            boxShadow: p.elevationDp == 0
+                ? null
+                : [BoxShadow(color: p.keyShadow, offset: Offset(0, p.elevationDp * 0.75))],
+          ),
+          child: Center(child: child),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = palette;
+    return Container(
+      key: const Key('theme_editor_live_preview'),
+      padding: const EdgeInsets.fromLTRB(6, 6, 6, 6),
+      decoration: BoxDecoration(
+        color: p.keyboardBg,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: p.keyShadow.withValues(alpha: 0.45)),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          // Candidate strip preview
+          SizedBox(
+            height: 26,
+            child: Row(
+              children: [
+                for (final (i, word) in const ['纸箱', '输入法', '主题', '预览'].indexed)
+                  Container(
+                    margin: const EdgeInsets.symmetric(horizontal: 3),
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: i == 0 ? p.keyBg : p.functionKeyBg.withValues(alpha: 0.75),
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Text(
+                      word,
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: i == 0 ? FontWeight.w700 : FontWeight.w400,
+                        color: i == 0 ? p.accent : p.keyText,
+                      ),
+                    ),
+                  ),
+                const Spacer(),
+                Icon(Icons.expand_more_rounded, size: 17, color: p.hintText),
+              ],
+            ),
+          ),
+          const SizedBox(height: 4),
+          if (isT9) _buildT9Grid(p) else _buildQwertyGrid(p),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildQwertyGrid(ThemePalette p) {
+    Widget letterKey(String ch, String alt) {
+      return _keyCap(
+        id: ch,
+        child: Stack(
+          alignment: Alignment.center,
+          children: [
+            Positioned(
+              top: 1,
+              right: 3,
+              child: Text(alt, style: TextStyle(fontSize: 8, color: p.hintText)),
+            ),
+            Text(
+              ch,
+              style: TextStyle(
+                color: p.keyText,
+                fontSize: 14 * fontScale,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Row(
+          children: [
+            for (final (ch, alt) in const [
+              ('q', '1'), ('w', '2'), ('e', '3'), ('r', '4'), ('t', '5'),
+              ('y', '6'), ('u', '7'), ('i', '8'), ('o', '9'), ('p', '0'),
+            ])
+              letterKey(ch, alt),
+          ],
+        ),
+        Row(
+          children: [
+            const Spacer(flex: 5),
+            for (final (ch, alt) in const [
+              ('a', '!'), ('s', '@'), ('d', '#'), ('f', r'$'), ('g', '%'),
+              ('h', '&'), ('j', '*'), ('k', '('), ('l', ')'),
+            ])
+              letterKey(ch, alt),
+            const Spacer(flex: 5),
+          ],
+        ),
+        Row(
+          children: [
+            _keyCap(
+              id: 'shift',
+              flex: 15,
+              baseBg: p.functionKeyBg,
+              child: Icon(Icons.keyboard_arrow_up_rounded, size: 17, color: p.keyText),
+            ),
+            for (final (ch, alt) in const [
+              ('z', "'"), ('x', '/'), ('c', '-'), ('v', '_'), ('b', ':'), ('n', ';'), ('m', '?'),
+            ])
+              letterKey(ch, alt),
+            _keyCap(
+              id: 'bs',
+              flex: 15,
+              baseBg: p.functionKeyBg,
+              child: Icon(Icons.backspace_outlined, size: 15, color: p.keyText),
+            ),
+          ],
+        ),
+        Row(
+          children: [
+            _keyCap(
+              id: '123',
+              flex: 15,
+              baseBg: p.functionKeyBg,
+              child: Text('123', style: TextStyle(fontSize: 11 * fontScale, color: p.keyText)),
+            ),
+            _keyCap(
+              id: 'lang',
+              flex: 15,
+              baseBg: p.functionKeyBg,
+              child: Text('中/英', style: TextStyle(fontSize: 11 * fontScale, color: p.keyText)),
+            ),
+            _keyCap(
+              id: 'space',
+              flex: 45,
+              child: Icon(Icons.space_bar_rounded, size: 16, color: p.hintText),
+            ),
+            _keyCap(
+              id: 'enter',
+              flex: 25,
+              baseBg: p.accent,
+              child: Icon(Icons.keyboard_return_rounded, size: 16, color: p.accentText),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _buildT9Grid(ThemePalette p) {
+    Widget t9Key(String d, String letters) {
+      return _keyCap(
+        id: 't9_$d',
+        flex: 24,
+        height: 36,
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Text(d, style: TextStyle(fontSize: 8.5, color: p.hintText, height: 1.0)),
+            Text(
+              letters,
+              style: TextStyle(
+                fontSize: 12 * fontScale,
+                fontWeight: FontWeight.w600,
+                color: p.keyText,
+                height: 1.05,
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Row(
+          children: [
+            _keyCap(id: 's1', flex: 14, height: 36, baseBg: p.functionKeyBg, child: Text('，', style: TextStyle(color: p.keyText, fontSize: 13))),
+            t9Key('1', '分词'),
+            t9Key('2', 'ABC'),
+            t9Key('3', 'DEF'),
+            _keyCap(id: 't9_bs', flex: 14, height: 36, baseBg: p.functionKeyBg, child: Icon(Icons.backspace_outlined, size: 15, color: p.keyText)),
+          ],
+        ),
+        Row(
+          children: [
+            _keyCap(id: 's2', flex: 14, height: 36, baseBg: p.functionKeyBg, child: Text('。', style: TextStyle(color: p.keyText, fontSize: 13))),
+            t9Key('4', 'GHI'),
+            t9Key('5', 'JKL'),
+            t9Key('6', 'MNO'),
+            _keyCap(id: 't9_re', flex: 14, height: 36, baseBg: p.functionKeyBg, child: Text('重输', style: TextStyle(color: p.keyText, fontSize: 10))),
+          ],
+        ),
+        Row(
+          children: [
+            _keyCap(id: 's3', flex: 14, height: 36, baseBg: p.functionKeyBg, child: Text('？', style: TextStyle(color: p.keyText, fontSize: 13))),
+            t9Key('7', 'PQRS'),
+            t9Key('8', 'TUV'),
+            t9Key('9', 'WXYZ'),
+            _keyCap(id: 't9_ent', flex: 14, height: 36, baseBg: p.accent, child: Icon(Icons.keyboard_return_rounded, size: 16, color: p.accentText)),
+          ],
+        ),
+        Row(
+          children: [
+            _keyCap(id: 't9_sym', flex: 18, height: 32, baseBg: p.functionKeyBg, child: Text('符', style: TextStyle(color: p.keyText, fontSize: 12))),
+            _keyCap(id: 't9_123', flex: 18, height: 32, baseBg: p.functionKeyBg, child: Text('123', style: TextStyle(color: p.keyText, fontSize: 11))),
+            _keyCap(id: 't9_sp', flex: 46, height: 32, child: Icon(Icons.space_bar_rounded, size: 16, color: p.hintText)),
+            _keyCap(id: 't9_en', flex: 18, height: 32, baseBg: p.functionKeyBg, child: Text('中/英', style: TextStyle(color: p.keyText, fontSize: 11))),
+          ],
+        ),
+      ],
     );
   }
 }
@@ -292,11 +599,12 @@ class _ColorTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final hex = '#${(color & 0xFFFFFF).toRadixString(16).padLeft(6, '0').toUpperCase()}';
     return ListTile(
+      dense: true,
       title: Text(label),
       subtitle: Text(hex),
       trailing: Container(
-        width: 30,
-        height: 30,
+        width: 28,
+        height: 28,
         decoration: BoxDecoration(
           color: Color(color),
           borderRadius: BorderRadius.circular(8),
@@ -359,115 +667,6 @@ class _MetricSlider extends StatelessWidget {
         ),
         Slider(value: value.clamp(min, max), min: min, max: max, onChanged: onChanged),
       ],
-    );
-  }
-}
-
-class _LiveMiniKeyboardPreview extends StatelessWidget {
-  final ThemePalette palette;
-  final double fontScale;
-
-  const _LiveMiniKeyboardPreview({required this.palette, required this.fontScale});
-
-  @override
-  Widget build(BuildContext context) {
-    final p = palette;
-    return Container(
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: p.keyboardBg,
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: p.keyShadow.withValues(alpha: 0.45)),
-      ),
-      child: Column(
-        children: [
-          Row(
-            children: [
-              for (final (ch, alt) in const [
-                ('q', '1'), ('w', '2'), ('e', '3'), ('r', '4'), ('t', '5'), ('y', '6'),
-              ])
-                Expanded(
-                  child: Container(
-                    height: 40,
-                    margin: const EdgeInsets.symmetric(horizontal: 2.5),
-                    decoration: BoxDecoration(
-                      color: ch == 'e' ? p.keyPressed : p.keyBg,
-                      borderRadius: BorderRadius.circular(p.cornerRadiusDp),
-                      boxShadow: p.elevationDp == 0
-                          ? null
-                          : [BoxShadow(color: p.keyShadow, offset: Offset(0, p.elevationDp))],
-                    ),
-                    child: Stack(
-                      alignment: Alignment.center,
-                      children: [
-                        Positioned(
-                          top: 2,
-                          right: 4,
-                          child: Text(alt, style: TextStyle(fontSize: 9, color: p.hintText)),
-                        ),
-                        Text(
-                          ch,
-                          style: TextStyle(
-                            color: p.keyText,
-                            fontSize: 17 * fontScale,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-            ],
-          ),
-          const SizedBox(height: 6),
-          Row(
-            children: [
-              Expanded(
-                flex: 2,
-                child: Container(
-                  height: 36,
-                  margin: const EdgeInsets.symmetric(horizontal: 2.5),
-                  decoration: BoxDecoration(
-                    color: p.functionKeyBg,
-                    borderRadius: BorderRadius.circular(p.cornerRadiusDp),
-                  ),
-                  child: Center(
-                    child: Text('中/英', style: TextStyle(color: p.keyText, fontSize: 13 * fontScale)),
-                  ),
-                ),
-              ),
-              Expanded(
-                flex: 4,
-                child: Container(
-                  height: 36,
-                  margin: const EdgeInsets.symmetric(horizontal: 2.5),
-                  decoration: BoxDecoration(
-                    color: p.keyBg,
-                    borderRadius: BorderRadius.circular(p.cornerRadiusDp),
-                  ),
-                  child: Center(
-                    child: Text('空格', style: TextStyle(color: p.hintText, fontSize: 13 * fontScale)),
-                  ),
-                ),
-              ),
-              Expanded(
-                flex: 2,
-                child: Container(
-                  height: 36,
-                  margin: const EdgeInsets.symmetric(horizontal: 2.5),
-                  decoration: BoxDecoration(
-                    color: p.accent,
-                    borderRadius: BorderRadius.circular(p.cornerRadiusDp),
-                  ),
-                  child: Center(
-                    child: Icon(Icons.keyboard_return_rounded, color: p.accentText, size: 18),
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ],
-      ),
     );
   }
 }

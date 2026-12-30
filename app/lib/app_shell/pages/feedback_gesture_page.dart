@@ -72,8 +72,7 @@ class FeedbackGestureSettingsPage extends StatelessWidget {
                       if (fb.vibrationMode != VibrationMode.off)
                         SwitchListTile.adaptive(
                           contentPadding: EdgeInsets.zero,
-                          title: const Text('忽略系统触感总开关'),
-                          subtitle: const Text('系统关闭触摸反馈时仍保持干脆的打字振感'),
+                          title: const Text('忽略系统触感设置'),
                           value: fb.vibrationIgnoreSystem,
                           onChanged: (v) => updateFb((c) => c.copyWith(vibrationIgnoreSystem: v)),
                         ),
@@ -84,7 +83,7 @@ class FeedbackGestureSettingsPage extends StatelessWidget {
                             _setupChannel.invokeMethod<void>('testFeedback').catchError((_) {});
                           },
                           icon: const Icon(Icons.vibration_rounded, size: 17),
-                          label: const Text('测试当前振动/音效'),
+                          label: const Text('测试反馈'),
                         ),
                       ),
                     ],
@@ -122,8 +121,7 @@ class FeedbackGestureSettingsPage extends StatelessWidget {
                       const Divider(height: 1),
                       SwitchListTile.adaptive(
                         contentPadding: EdgeInsets.zero,
-                        title: const Text('按键长按弹出气泡'),
-                        subtitle: const Text('在键帽上方浮出可选符号/字母气泡'),
+                        title: const Text('长按气泡预览'),
                         value: fb.showKeyPopup,
                         onChanged: (v) => updateFb((c) => c.copyWith(showKeyPopup: v)),
                       ),
@@ -139,7 +137,7 @@ class FeedbackGestureSettingsPage extends StatelessWidget {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      const Text('26 键 / 九键符号输入方式（上滑与长按严格互斥）', style: TextStyle(fontWeight: FontWeight.w600)),
+                      const Text('符号手势', style: TextStyle(fontWeight: FontWeight.w600)),
                       const SizedBox(height: 8),
                       DropdownButtonFormField<SymbolGestureMode>(
                         initialValue: g.symbolGestureMode,
@@ -155,7 +153,7 @@ class FeedbackGestureSettingsPage extends StatelessWidget {
                       const SizedBox(height: 12),
                       Row(
                         children: [
-                          const Text('长按气泡触发延迟'),
+                          const Text('长按延迟'),
                           const Spacer(),
                           Text('${g.longPressDelayMs} ms'),
                         ],
@@ -169,7 +167,7 @@ class FeedbackGestureSettingsPage extends StatelessWidget {
                       ),
                       Row(
                         children: [
-                          const Text('上滑触发距离（当前键高倍数）'),
+                          const Text('上滑距离'),
                           const Spacer(),
                           Text('${g.swipeUpRatio.toStringAsFixed(2)}×'),
                         ],
@@ -182,7 +180,7 @@ class FeedbackGestureSettingsPage extends StatelessWidget {
                       ),
                       Row(
                         children: [
-                          const Text('上滑方向角约束（纵向/横向比）'),
+                          const Text('上滑角度'),
                           const Spacer(),
                           Text(g.swipeUpDirectionTan.toStringAsFixed(1)),
                         ],
@@ -195,7 +193,7 @@ class FeedbackGestureSettingsPage extends StatelessWidget {
                       ),
                       Row(
                         children: [
-                          const Text('空格与底栏滑行光标步距（越小越灵敏）'),
+                          const Text('光标滑行步距'),
                           const Spacer(),
                           Text('${g.cursorStepDp.round()} dp'),
                         ],

@@ -47,7 +47,7 @@ class _NavShortcutBarState extends State<NavShortcutBar> {
         return Padding(
           padding: EdgeInsets.fromLTRB(sidePad, 0, sidePad, widget.bottomGapDp.clamp(0.0, 48.0)),
           child: IconTheme(
-            data: IconThemeData(color: widget.palette.hintText, size: 20),
+            data: IconThemeData(color: widget.palette.hintText.withValues(alpha: 0.85), size: 19),
             child: Row(
               children: [
                 SizedBox(width: width, child: widget.left),

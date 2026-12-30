@@ -5,12 +5,15 @@ import 'package:boxime_app/ffi/boxime_ffi.dart';
 import 'package:boxime_app/ime/ime_host_channel.dart';
 import 'package:boxime_app/keyboard/boxime_keyboard_view.dart';
 import 'package:boxime_app/keyboard/keyboard_controller.dart';
+import 'package:boxime_app/models/engine.dart';
 import 'package:boxime_app/models/layout.dart';
 import 'package:boxime_app/models/settings.dart';
 import 'package:boxime_app/settings/clipboard_store.dart';
+import 'package:boxime_app/settings/handwriting_service.dart';
 import 'package:boxime_app/settings/phrase_store.dart';
 import 'package:boxime_app/settings/settings_store.dart';
 import 'package:boxime_app/settings/sms_code_store.dart';
+import 'package:boxime_app/settings/voice_service.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -25,6 +28,8 @@ class _RecordingEditorHost implements EditorHost {
   int beginFloatingDragCalls = 0;
   int endFloatingDragCalls = 0;
   bool lastResizeEditing = false;
+  bool lastHandwritingFullScreen = false;
+  double lastHandwritingDockHeightDp = 0.0;
   bool lastSessionDockOverride = false;
   OrientationGeometry? lastSyncedGeometry;
 
@@ -42,6 +47,15 @@ class _RecordingEditorHost implements EditorHost {
 
   @override
   void deleteSurroundingText() {}
+
+  @override
+  Future<({bool deleted, bool hasMore})> deleteSurroundingTextWithStatus() async =>
+      (deleted: true, hasMore: true);
+
+  int clearAllCalls = 0;
+
+  @override
+  void clearAllText() => clearAllCalls += 1;
 
   final List<String> textEditCommands = [];
 
@@ -73,10 +87,14 @@ class _RecordingEditorHost implements EditorHost {
     required OrientationGeometry geometry,
     required bool resizeEditing,
     required bool sessionDockOverride,
+    bool handwritingFullScreen = false,
+    double handwritingDockHeightDp = 152.0,
   }) {
     windowSyncCalls += 1;
     lastSyncedGeometry = geometry;
     lastResizeEditing = resizeEditing;
+    lastHandwritingFullScreen = handwritingFullScreen;
+    lastHandwritingDockHeightDp = handwritingDockHeightDp;
     lastSessionDockOverride = sessionDockOverride;
   }
 
@@ -276,31 +294,50 @@ void main() {
     await tester.pumpWidget(_wrapKeyboard(c, width: 360, height: 352));
     await tester.pumpAndSettle();
 
-    // Idle toolbar shows expand button, pinned tools, and dismiss button.
+    // Idle toolbar shows expand button, pinned tools (matching 原Boxime + temp handwriting), and dismiss button.
     expect(find.byKey(const Key('toolbar_expand_btn')), findsOneWidget);
     expect(find.byKey(const Key('toolbar_dismiss_btn')), findsOneWidget);
-    expect(find.byKey(const ValueKey('toolbar_item_resize')), findsOneWidget);
+    expect(find.byKey(const ValueKey('toolbar_item_emoji')), findsOneWidget);
+    expect(find.byKey(const ValueKey('toolbar_item_handwriting')), findsOneWidget);
 
     await tester.tap(find.byKey(const Key('toolbar_dismiss_btn')));
     await tester.pump();
     expect(host.dismissCalls, 1);
 
-    // Open expanded tool drawer -> layout strip & tool grid render cleanly.
+    // Open expanded tool drawer -> layout strip & clean tool grid (no junk 符号/数字/收起 items).
     await tester.tap(find.byKey(const Key('toolbar_expand_btn')));
     await tester.pumpAndSettle();
     expect(c.overlay, KeyboardOverlay.toolDrawer);
-    expect(find.text('中文九键'), findsOneWidget);
-    expect(find.text('中文26键'), findsOneWidget);
-    expect(find.text('英文键盘'), findsOneWidget);
+    expect(find.text('九键'), findsOneWidget);
+    expect(find.text('26键'), findsOneWidget);
+    expect(find.text('手写'), findsOneWidget);
+    expect(find.text('英文'), findsOneWidget);
+    expect(find.text('表情输入'), findsOneWidget);
+    expect(find.text('符号'), findsNothing);
+    expect(find.text('数字'), findsNothing);
+    expect(find.text('收起'), findsNothing);
     expect(tester.takeException(), isNull);
 
-    // Open toolbar customization -> add OneHanded, reorder, and verify persisted update.
+    // Tapping 主题 opens the visual ThemePickerView instead of blindly cycling themes.
+    await tester.tap(find.text('主题'));
+    await tester.pumpAndSettle();
+    expect(c.overlay, KeyboardOverlay.themePicker);
+    expect(find.byKey(const Key('theme_picker_panel')), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('theme_pick_warm_night')));
+    await tester.pumpAndSettle();
+    expect(c.selectedThemeId, 'warm_night');
+
+    // Return to tool drawer -> open toolbar customization -> add OneHanded, reorder, and verify persisted update.
+    await tester.tap(find.byTooltip('返回工具箱'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('自定义'));
     await tester.pumpAndSettle();
     expect(c.overlay, KeyboardOverlay.toolbarCustomize);
     expect(tester.takeException(), isNull);
 
     final initialLen = c.settings.toolbar.pinnedTools.length;
+    await tester.ensureVisible(find.text('单手'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('单手'));
     await tester.pumpAndSettle();
     expect(c.settings.toolbar.pinnedTools, contains(BoximeToolId.oneHanded));
@@ -329,8 +366,10 @@ void main() {
     await tester.pumpWidget(_wrapKeyboard(c, width: 412, height: 780));
     await tester.pumpAndSettle();
 
-    // Enter resize mode from idle toolbar.
-    await tester.tap(find.byKey(const ValueKey('toolbar_item_resize')));
+    // Enter resize mode from expanded tool drawer.
+    await tester.tap(find.byKey(const Key('toolbar_expand_btn')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('调大小'));
     await tester.pumpAndSettle();
     expect(c.overlay, KeyboardOverlay.resizeMode);
     expect(host.lastResizeEditing, isTrue);
@@ -412,15 +451,17 @@ void main() {
 
     await tester.pumpWidget(_wrapKeyboard(c, width: 420, height: 220));
     await tester.pumpAndSettle();
-    // No fake white top bar or bottom white pill bar on floating keyboard.
+    // Floating footer contains ONLY a slim drag handle (no dock/resize side buttons).
     expect(find.byKey(const Key('floating_top_drag_handle')), findsNothing);
+    expect(find.byKey(const Key('floating_redock_btn')), findsNothing);
+    expect(find.byKey(const Key('floating_resize_btn')), findsNothing);
+    expect(BoximeKeyboardView.floatingFooterHeight, lessThanOrEqualTo(20.0));
     final dragHandle = find.byKey(const Key('floating_drag_handle'));
     expect(dragHandle, findsOneWidget);
     expect(
       find.descendant(of: dragHandle, matching: find.byType(Container)),
       findsNothing,
     );
-    expect(find.byKey(const Key('floating_redock_btn')), findsOneWidget);
     expect(tester.takeException(), isNull);
 
     // Verify compact default floating height leaves generous vertical travel on a 400dp landscape screen.
@@ -434,6 +475,7 @@ void main() {
     );
     final verticalTravel = (400 - 24 - 16 - 2 * OrientationGeometry.floatingEdgeMarginDp) - rect.height;
     expect(verticalTravel, greaterThan(120));
+    // Floating keyboard can glide edge-to-edge across the entire screen with zero inset walls.
     final clampedTopLeft = g.clampDraggedFloating(
       current: rect,
       dx: -5000,
@@ -443,8 +485,8 @@ void main() {
       topInset: 24,
       bottomInset: 16,
     );
-    expect(clampedTopLeft.rect.left, OrientationGeometry.floatingEdgeMarginDp);
-    expect(clampedTopLeft.rect.top, 24 + OrientationGeometry.floatingEdgeMarginDp);
+    expect(clampedTopLeft.rect.left, 0.0);
+    expect(clampedTopLeft.rect.top, 0.0);
     expect(clampedTopLeft.xFraction, 0.0);
     expect(clampedTopLeft.yFraction, 0.0);
 
@@ -457,13 +499,13 @@ void main() {
       topInset: 24,
       bottomInset: 16,
     );
-    expect(clampedBottomRight.rect.right, closeTo(840 - OrientationGeometry.floatingEdgeMarginDp, 0.01));
-    expect(clampedBottomRight.rect.bottom, closeTo(390 - 16 - OrientationGeometry.floatingEdgeMarginDp, 0.01));
+    expect(clampedBottomRight.rect.right, closeTo(840.0, 0.01));
+    expect(clampedBottomRight.rect.bottom, closeTo(390.0, 0.01));
     expect(clampedBottomRight.xFraction, 1.0);
     expect(clampedBottomRight.yFraction, 1.0);
 
-    // Tapping one-tap redock exits floating immediately even with auto-landscape enabled.
-    await tester.tap(find.byKey(const Key('floating_redock_btn')));
+    // Redocking via the floating tool exits floating immediately even with auto-landscape enabled.
+    c.executeTool(BoximeToolId.floating);
     await tester.pumpAndSettle();
     expect(c.isFloating, isFalse);
     expect(host.lastSessionDockOverride, isTrue);
@@ -672,11 +714,11 @@ void main() {
     await tester.tap(find.byKey(const Key('settings_tile_toolbar')));
     await tester.pumpAndSettle();
     await tester.scrollUntilVisible(
-      find.text('+ 单手模式'),
+      find.text('单手模式'),
       200,
       scrollable: find.byType(Scrollable).first,
     );
-    await tester.tap(find.text('+ 单手模式'));
+    await tester.tap(find.text('单手模式'));
     await tester.pumpAndSettle();
     expect(imeController.settings.toolbar.pinnedTools, contains(BoximeToolId.oneHanded));
 
@@ -688,6 +730,8 @@ void main() {
       200,
       scrollable: find.byType(Scrollable).first,
     );
+    await tester.ensureVisible(find.byKey(const Key('settings_tile_clipboard')));
+    await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('settings_tile_clipboard')));
     await tester.pumpAndSettle();
     expect(find.text('同步剪贴板样例'), findsOneWidget);
@@ -813,13 +857,17 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    // Create a custom theme via the GUI Theme Editor and verify live IME sync.
+    // Create a custom theme via the GUI Theme Editor with pinned live preview and verify live IME sync.
     await tester.tap(find.byKey(const Key('settings_tile_appearance')));
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('create_custom_theme_btn')));
     await tester.pumpAndSettle();
+    expect(find.byKey(const Key('theme_editor_live_preview')), findsOneWidget);
+    await tester.tap(find.text('九键'));
+    await tester.pumpAndSettle();
+    expect(find.text('分词'), findsOneWidget);
     await tester.enterText(find.byKey(const Key('theme_name_input')), '夜空极客');
-    await tester.tap(find.text('保存并应用'));
+    await tester.tap(find.text('保存'));
     await tester.pumpAndSettle();
 
     expect(imeController.settings.customThemes.any((t) => t.name == '夜空极客'), isTrue);
@@ -832,6 +880,7 @@ void main() {
     for (final tileKey in const [
       Key('settings_tile_key_mapping'),
       Key('settings_tile_feedback'),
+      Key('settings_tile_schemes'),
       Key('settings_tile_engine'),
       Key('settings_tile_sms_code'),
       Key('settings_tile_backup'),
@@ -891,7 +940,8 @@ void main() {
       clipStore.dispose();
     });
 
-    // 1. Lift docked keyboard by 80dp and verify opaque surface covers the lifted height.
+    // 1. Lift docked keyboard by 80dp: opaque surface covers lifted height AND
+    // NavShortcutBar lifts upward together with the keyboard (not stuck at bottom!).
     c.updateActiveGeometry(
       (g) => g.copyWith(heightDp: 352, bottomOffsetDp: 80, isLandscape: false),
       persistImmediately: true,
@@ -900,6 +950,8 @@ void main() {
     await tester.pumpAndSettle();
     final surfaceRect = tester.getRect(find.byKey(const Key('docked_keyboard_surface')));
     expect(surfaceRect.height, closeTo(432 - 28, 1.0));
+    final navLeftRect = tester.getRect(find.byKey(const Key('nav_left_action_btn')));
+    expect(surfaceRect.bottom - navLeftRect.bottom, greaterThanOrEqualTo(78.0));
 
     // 2. Enter resize mode, modify height, tap Cancel -> restores exact backup geometry.
     c.enterResizeMode();
@@ -959,5 +1011,595 @@ void main() {
     await tester.pumpAndSettle();
     expect(c.clipboardItems, isEmpty);
     expect(host.commits, isEmpty);
+  });
+
+  testWidgets(
+      'T9 spacebar gestures (icon, swipe-up 0, long-press voice), backspace swipe-up clear-all vs preedit-only clear, handwriting tone-pinyin & full-screen, and voice overlay',
+      (tester) async {
+    final hub = SharedMemorySettingsHub();
+    final store = BoximeSettingsStore(transport: hub.connect('ime'));
+    await store.initialize();
+
+    final hwService = BoximeHandwritingService(
+      bindPlatform: false,
+      initialStatus: const HandwritingModelStatus(ready: true, diskBytes: 20 * 1024 * 1024),
+      mockRecognizer: (strokes, w, h, pre) async => const [
+        HandwritingCandidate(text: '饕', pinyin: 'tāo'),
+        HandwritingCandidate(text: '餮', pinyin: 'tiè'),
+      ],
+    );
+    final voiceService = BoximeVoiceService(
+      bindPlatform: false,
+      initialStatus: const VoiceModelStatus(
+        permissionGranted: true,
+        modelReady: true,
+        provider: 'sherpa-onnx',
+      ),
+    );
+    final host = _RecordingEditorHost();
+    final c = KeyboardController(
+      MockBoximeBridge(),
+      host,
+      settingsStore: store,
+      handwritingService: hwService,
+      voiceService: voiceService,
+    );
+    addTearDown(() {
+      c.dispose();
+      store.dispose();
+      hwService.dispose();
+      voiceService.dispose();
+    });
+
+    await tester.pumpWidget(_wrapKeyboard(c, width: 412, height: 420));
+    await tester.pumpAndSettle();
+
+    // 1. Spacebar shows symbol icon, never Chinese text "空格".
+    expect(find.text('空格'), findsNothing);
+    final spaceFinder = find.byIcon(Icons.space_bar_rounded);
+    expect(spaceFinder, findsOneWidget);
+
+    // 2. T9 Spacebar swipe-up inputs '0'.
+    final spaceCenter = tester.getCenter(spaceFinder);
+    final g0 = await tester.startGesture(spaceCenter);
+    await tester.pump(const Duration(milliseconds: 25));
+    await g0.moveBy(const Offset(0, -96));
+    await tester.pump(const Duration(milliseconds: 25));
+    await g0.up();
+    await tester.pumpAndSettle();
+    expect(host.commits, contains('0'));
+
+    // 3. Dedicated T9 "清空" key clears preedit only, NEVER calling clearAllText().
+    c.input({'kind': 't9_digit', 'digit': 6});
+    c.input({'kind': 't9_digit', 'digit': 4});
+    await tester.pumpAndSettle();
+    expect(c.snapshot.rawInput, '64');
+    await tester.tap(find.text('清空'));
+    await tester.pumpAndSettle();
+    expect(c.snapshot.rawInput, isEmpty);
+    expect(host.clearAllCalls, 0);
+
+    // 4. Backspace swipe-up clears the entire host input field (clearAllText()).
+    final bsCenter = tester.getCenter(find.byIcon(Icons.backspace_outlined));
+    final gBs = await tester.startGesture(bsCenter);
+    await tester.pump(const Duration(milliseconds: 25));
+    await gBs.moveBy(const Offset(0, -96));
+    await tester.pump(const Duration(milliseconds: 25));
+    await gBs.up();
+    await tester.pumpAndSettle();
+    expect(host.clearAllCalls, 1);
+
+    // 5. T9 Spacebar stationary long-press opens VoiceOverlayView.
+    final gVoice = await tester.startGesture(spaceCenter);
+    await tester.pump(Duration(milliseconds: store.settings.gesture.longPressDelayMs + 80));
+    await gVoice.up();
+    await tester.pump(const Duration(milliseconds: 60));
+    expect(c.overlay, KeyboardOverlay.voiceOverlay);
+    expect(find.byKey(const Key('voice_overlay_panel')), findsOneWidget);
+
+    voiceService.debugEmitPartial('测试语音上屏');
+    await tester.pump(const Duration(milliseconds: 40));
+    expect(find.text('测试语音上屏'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('voice_done_btn')));
+    await tester.pump(const Duration(milliseconds: 60));
+    expect(host.commits, contains('测试语音上屏'));
+    expect(c.overlay, KeyboardOverlay.none);
+
+    // 6. Switch to Handwriting Chinese slot, draw stroke, verify tone-marked pinyin above candidates.
+    c.selectChineseSlot(KeyboardKind.handwriting);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('handwriting_ink_canvas')), findsOneWidget);
+
+    final canvasCenter = tester.getCenter(find.byKey(const Key('handwriting_ink_canvas')));
+    final stroke = await tester.startGesture(canvasCenter - const Offset(20, 20));
+    await stroke.moveBy(const Offset(40, 35));
+    await stroke.up();
+    await tester.pump(Duration(milliseconds: store.settings.handwriting.recognitionDelayMs + 80));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('handwriting_candidate_row')), findsOneWidget);
+    expect(find.text('tāo'), findsOneWidget);
+    expect(find.text('饕'), findsOneWidget);
+    expect(find.text('tiè'), findsOneWidget);
+    expect(find.text('餮'), findsOneWidget);
+
+    // Tap handwritten candidate commits character and auto-clears candidates.
+    await tester.tap(find.byKey(const Key('hw_cand_0')));
+    await tester.pumpAndSettle();
+    expect(host.commits, contains('饕'));
+    expect(c.handwritingCandidates, isEmpty);
+
+    // Toggle full-screen handwriting syncs handwritingFullScreen=true to native host.
+    await tester.tap(find.byKey(const Key('hw_toggle_fullscreen_btn')));
+    await tester.pumpAndSettle();
+    expect(c.handwritingFullScreen, isTrue);
+    expect(host.lastHandwritingFullScreen, isTrue);
+
+    // Toggle back to half-screen.
+    await tester.tap(find.byKey(const Key('hw_toggle_fullscreen_btn')));
+    await tester.pumpAndSettle();
+    expect(c.handwritingFullScreen, isFalse);
+    expect(host.lastHandwritingFullScreen, isFalse);
+
+    // Symbol panel returns back to Handwriting Chinese slot cleanly.
+    c.switchLayout(KeyboardKind.symbol);
+    await tester.pumpAndSettle();
+    c.popLayout();
+    await tester.pumpAndSettle();
+    expect(c.kind, KeyboardKind.handwriting);
+  });
+
+  testWidgets('Handwriting and Voice settings pages open from M3 home and persist changes',
+      (tester) async {
+    final hub = SharedMemorySettingsHub();
+    final appStore = BoximeSettingsStore(transport: hub.connect('app'));
+    final imeStore = BoximeSettingsStore(transport: hub.connect('ime'));
+    final clipHub = SharedMemoryClipboardHub();
+    final clipStore = BoximeClipboardStore(transport: clipHub.connect('app'));
+    final phraseHub = SharedMemoryPhraseHub();
+    final phraseStore = BoximePhraseStore(transport: phraseHub.connect('app'));
+    final smsStore = BoximeSmsCodeStore(bindPlatform: false);
+    await appStore.initialize();
+    await imeStore.initialize();
+    await clipStore.initialize();
+    await phraseStore.initialize();
+    addTearDown(() {
+      appStore.dispose();
+      imeStore.dispose();
+      clipStore.dispose();
+      phraseStore.dispose();
+      smsStore.dispose();
+    });
+
+    await tester.pumpWidget(
+      BoximeApp(
+        bridge: MockBoximeBridge(),
+        settingsStore: appStore,
+        clipboardStore: clipStore,
+        phraseStore: phraseStore,
+        smsCodeStore: smsStore,
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.scrollUntilVisible(
+      find.byKey(const Key('settings_tile_handwriting')),
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.ensureVisible(find.byKey(const Key('settings_tile_handwriting')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('settings_tile_handwriting')));
+    await tester.pumpAndSettle();
+    expect(find.text('手写输入设置'), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.text('默认全屏手写'),
+      120,
+      scrollable: find.byType(Scrollable).last,
+    );
+    await tester.ensureVisible(find.text('默认全屏手写'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('默认全屏手写'));
+    await tester.pumpAndSettle();
+    expect(imeStore.settings.handwriting.fullScreenDefault, isTrue);
+
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+
+    await tester.scrollUntilVisible(
+      find.byKey(const Key('settings_tile_voice')),
+      120,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.ensureVisible(find.byKey(const Key('settings_tile_voice')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('settings_tile_voice')));
+    await tester.pumpAndSettle();
+    expect(find.text('离线语音输入设置'), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.text('声波曲线'),
+      120,
+      scrollable: find.byType(Scrollable).last,
+    );
+    await tester.ensureVisible(find.text('声波曲线'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('声波曲线'));
+    await tester.pumpAndSettle();
+    expect(imeStore.settings.voice.visualStyle, VoiceVisualStyle.waveform);
+  });
+
+  testWidgets(
+      'leaving full-screen handwriting for T9, Qwerty, Symbol, or Number ALWAYS shrinks native window back to docked height',
+      (tester) async {
+    final hub = SharedMemorySettingsHub();
+    final store = BoximeSettingsStore(transport: hub.connect('ime'));
+    await store.initialize();
+    final hwService = BoximeHandwritingService(
+      bindPlatform: false,
+      initialStatus: const HandwritingModelStatus(ready: true, diskBytes: 20 * 1024 * 1024),
+    );
+    final host = _RecordingEditorHost();
+    final c = KeyboardController(
+      MockBoximeBridge(),
+      host,
+      settingsStore: store,
+      handwritingService: hwService,
+      initialMetrics: const HostDisplayMetrics(
+        screenWidthDp: 412,
+        screenHeightDp: 869,
+        isLandscape: false,
+      ),
+    );
+    addTearDown(() {
+      c.dispose();
+      store.dispose();
+      hwService.dispose();
+    });
+
+    // Mount inside a full-screen 869dp viewport to verify defensive docked height guard too.
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SizedBox(width: 412, height: 869, child: BoximeKeyboardView(c)),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // 1. Enter handwriting -> toggle full-screen -> native host receives handwritingFullScreen=true.
+    c.selectChineseSlot(KeyboardKind.handwriting);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('hw_toggle_fullscreen_btn')));
+    await tester.pumpAndSettle();
+    expect(c.handwritingFullScreen, isTrue);
+    expect(host.lastHandwritingFullScreen, isTrue);
+    expect(host.lastHandwritingDockHeightDp, KeyboardController.handwritingFullScreenDockHeightDp);
+
+    // 2. Switch directly from full-screen handwriting to T9 -> native MUST sync false AND
+    // T9 keyboard surface must stay docked height (NOT stretched to 869dp full screen!).
+    c.selectChineseSlot(KeyboardKind.t9);
+    await tester.pumpAndSettle();
+    expect(c.kind, KeyboardKind.t9);
+    expect(c.handwritingFullScreen, isFalse);
+    expect(host.lastHandwritingFullScreen, isFalse);
+    final t9Surface = tester.getRect(find.byKey(const Key('docked_keyboard_surface')));
+    expect(t9Surface.height, lessThan(400));
+
+    // 3. Re-enter full-screen handwriting -> tap 符号 -> native syncs false -> pop restores full-screen!
+    c.selectChineseSlot(KeyboardKind.handwriting);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('hw_toggle_fullscreen_btn')));
+    await tester.pumpAndSettle();
+    expect(host.lastHandwritingFullScreen, isTrue);
+
+    await tester.tap(find.text('符号'));
+    await tester.pumpAndSettle();
+    expect(c.kind, KeyboardKind.symbol);
+    expect(c.handwritingFullScreen, isFalse);
+    expect(host.lastHandwritingFullScreen, isFalse);
+
+    c.popLayout();
+    await tester.pumpAndSettle();
+    expect(c.kind, KeyboardKind.handwriting);
+    expect(c.handwritingFullScreen, isTrue);
+    expect(host.lastHandwritingFullScreen, isTrue);
+
+    // 4. Tap 123 from full-screen handwriting -> shrinks cleanly -> 返回 restores full-screen!
+    await tester.tap(find.text('123'));
+    await tester.pumpAndSettle();
+    expect(c.kind, KeyboardKind.number);
+    expect(host.lastHandwritingFullScreen, isFalse);
+
+    await tester.tap(find.text('返回'));
+    await tester.pumpAndSettle();
+    expect(c.kind, KeyboardKind.handwriting);
+    expect(c.handwritingFullScreen, isTrue);
+    expect(host.lastHandwritingFullScreen, isTrue);
+
+    // 5. Switch to English (中/英) from full-screen handwriting -> shrinks cleanly!
+    c.dispatch(const KeyAction('schema_switch'));
+    await tester.pumpAndSettle();
+    expect(c.english, isTrue);
+    expect(c.kind, KeyboardKind.qwerty);
+    expect(c.handwritingFullScreen, isFalse);
+    expect(host.lastHandwritingFullScreen, isFalse);
+  });
+
+  testWidgets('LayoutSizeSettingsPage renders cleanly when chineseSlot is handwriting, and toolbar undo/redo work',
+      (tester) async {
+    final hub = SharedMemorySettingsHub();
+    final appStore = BoximeSettingsStore(
+      transport: hub.connect('app'),
+      initial: const BoximeSettings(chineseSlot: KeyboardKind.handwriting),
+    );
+    await appStore.initialize();
+    final clipHub = SharedMemoryClipboardHub();
+    final clipStore = BoximeClipboardStore(transport: clipHub.connect('app'));
+    await clipStore.initialize();
+    addTearDown(() {
+      appStore.dispose();
+      clipStore.dispose();
+    });
+
+    await tester.pumpWidget(
+      BoximeApp(
+        bridge: MockBoximeBridge(),
+        settingsStore: appStore,
+        clipboardStore: clipStore,
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('settings_tile_layout')));
+    await tester.pumpAndSettle();
+    expect(find.text('手写'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    // Verify idle toolbar Undo / Redo dispatch editor commands cleanly.
+    final host = _RecordingEditorHost();
+    final c = KeyboardController(MockBoximeBridge(), host);
+    addTearDown(c.dispose);
+    await tester.pumpWidget(_wrapKeyboard(c, width: 412, height: 352));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const ValueKey('toolbar_item_undo')));
+    await tester.tap(find.byKey(const ValueKey('toolbar_item_redo')));
+    await tester.pump();
+    expect(host.textEditCommands, ['undo', 'redo']);
+  });
+
+  testWidgets('next-word prediction bar dismisses cleanly via close button and never leaks onto Number/Handwriting',
+      (tester) async {
+    final host = _RecordingEditorHost();
+    final c = KeyboardController(MockBoximeBridge(), host);
+    addTearDown(c.dispose);
+
+    await tester.pumpWidget(_wrapKeyboard(c, width: 412, height: 352));
+    await tester.pumpAndSettle();
+
+    // Simulate next-word predictions (rawInput empty, candidates non-empty).
+    c.setSnapshotForTest(
+      const EngineSnapshot(
+        generation: 99,
+        mode: {'type': 'pinyin_t9'},
+        candidates: [
+          Candidate(id: 0, text: '是一个', consumedLen: 0, kind: 'prediction'),
+          Candidate(id: 1, text: '意味着', consumedLen: 0, kind: 'prediction'),
+        ],
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('是一个'), findsOneWidget);
+    expect(find.byKey(const Key('prediction_dismiss_btn')), findsOneWidget);
+
+    // Switching to Number keyboard shows clean idle toolbar instead of stale predictions.
+    c.switchLayout(KeyboardKind.number);
+    await tester.pumpAndSettle();
+    expect(find.text('是一个'), findsNothing);
+    expect(find.byKey(const Key('toolbar_expand_btn')), findsOneWidget);
+
+    // Returning to T9 and tapping X dismisses predictions back to idle toolbar.
+    c.popLayout();
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('prediction_dismiss_btn')), findsOneWidget);
+    await tester.tap(find.byKey(const Key('prediction_dismiss_btn')));
+    await tester.pumpAndSettle();
+    expect(c.snapshot.candidates, isEmpty);
+    expect(find.byKey(const Key('toolbar_expand_btn')), findsOneWidget);
+  });
+
+  testWidgets(
+      'temporary handwriting lookup returns after commit, persistent handwriting auto-clears ink keeping candidates and auto-commits on next stroke, and Emoji page matches Symbol layout',
+      (tester) async {
+    final hub = SharedMemorySettingsHub();
+    final store = BoximeSettingsStore(transport: hub.connect('ime'));
+    await store.initialize();
+    var callNum = 0;
+    final hwService = BoximeHandwritingService(
+      bindPlatform: false,
+      initialStatus: const HandwritingModelStatus(ready: true, diskBytes: 20 * 1024 * 1024),
+      mockRecognizer: (strokes, w, h, pre) async {
+        callNum += 1;
+        return callNum == 1
+            ? const [HandwritingCandidate(text: '写', pinyin: 'xiě')]
+            : const [HandwritingCandidate(text: '字', pinyin: 'zì')];
+      },
+    );
+    final host = _RecordingEditorHost();
+    final c = KeyboardController(
+      MockBoximeBridge(),
+      host,
+      settingsStore: store,
+      handwritingService: hwService,
+    );
+    addTearDown(() {
+      c.dispose();
+      store.dispose();
+      hwService.dispose();
+    });
+
+    await tester.pumpWidget(_wrapKeyboard(c, width: 412, height: 420));
+    await tester.pumpAndSettle();
+
+    // 1. Tap toolbar handwriting icon -> temporary lookup (chineseSlot remains T9!).
+    await tester.tap(find.byKey(const ValueKey('toolbar_item_handwriting')));
+    await tester.pumpAndSettle();
+    expect(c.kind, KeyboardKind.handwriting);
+    expect(c.handwritingTemporary, isTrue);
+    expect(c.chineseSlot, KeyboardKind.t9);
+    expect(find.byKey(const Key('hw_temp_back_btn')), findsOneWidget);
+
+    // Draw stroke -> candidates appear AND ink clears automatically (hw_clear_ink_btn disappears).
+    final canvasCenter = tester.getCenter(find.byKey(const Key('handwriting_ink_canvas')));
+    final s1 = await tester.startGesture(canvasCenter - const Offset(20, 20));
+    await s1.moveBy(const Offset(40, 30));
+    await s1.up();
+    await tester.pump(Duration(milliseconds: store.settings.handwriting.recognitionDelayMs + 80));
+    await tester.pumpAndSettle();
+    expect(find.text('写'), findsOneWidget);
+    expect(find.byKey(const Key('hw_clear_ink_btn')), findsNothing);
+
+    // Selecting candidate in temporary mode commits AND auto-returns to T9!
+    await tester.tap(find.byKey(const Key('hw_cand_0')));
+    await tester.pumpAndSettle();
+    expect(host.commits, ['写']);
+    expect(c.kind, KeyboardKind.t9);
+    expect(c.handwritingTemporary, isFalse);
+
+    // 2. Switch to persistent Handwriting slot -> write char 1, then immediately write char 2 ->
+    // char 1 auto-commits seamlessly while char 2 recognizes cleanly!
+    callNum = 0;
+    c.selectChineseSlot(KeyboardKind.handwriting);
+    await tester.pumpAndSettle();
+    expect(c.handwritingTemporary, isFalse);
+    expect(c.chineseSlot, KeyboardKind.handwriting);
+
+    final cCenter2 = tester.getCenter(find.byKey(const Key('handwriting_ink_canvas')));
+    final p1 = await tester.startGesture(cCenter2 - const Offset(20, 20));
+    await p1.moveBy(const Offset(35, 35));
+    await p1.up();
+    await tester.pump(Duration(milliseconds: store.settings.handwriting.recognitionDelayMs + 80));
+    await tester.pumpAndSettle();
+    expect(c.handwritingCandidates.first.text, '写');
+    expect(find.byKey(const Key('hw_clear_ink_btn')), findsNothing);
+
+    // Start writing char 2 without tapping candidate -> '写' auto-commits, then '字' appears!
+    final p2 = await tester.startGesture(cCenter2 - const Offset(15, 15));
+    await p2.moveBy(const Offset(35, 25));
+    await p2.up();
+    await tester.pump(Duration(milliseconds: store.settings.handwriting.recognitionDelayMs + 80));
+    await tester.pumpAndSettle();
+    expect(host.commits, ['写', '写']);
+    expect(c.handwritingCandidates.first.text, '字');
+
+    // 3. Emoji page opens from toolbar smiley icon with identical Symbol-page layout.
+    c.selectChineseSlot(KeyboardKind.t9);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('toolbar_item_emoji')));
+    await tester.pumpAndSettle();
+    expect(c.kind, KeyboardKind.emoji);
+    expect(find.byKey(const Key('symbol_lock_btn')), findsOneWidget);
+    expect(find.byKey(const Key('symbol_backspace_btn')), findsOneWidget);
+    expect(find.text('返回'), findsOneWidget);
+    expect(find.text('表情'), findsOneWidget);
+    expect(find.text('😀'), findsOneWidget);
+
+    await tester.tap(find.text('😀'));
+    await tester.pumpAndSettle();
+    expect(host.commits.last, '😀');
+    expect(c.kind, KeyboardKind.t9);
+    expect(c.recentEmojis, contains('😀'));
+  });
+
+  testWidgets(
+      'expanded tool drawer exposes all live toggles directly, key mapping renders live keyboard previews, and UI copy stays clean',
+      (tester) async {
+    final hub = SharedMemorySettingsHub();
+    final store = BoximeSettingsStore(transport: hub.connect('ime'));
+    final clipHub = SharedMemoryClipboardHub();
+    final clipStore = BoximeClipboardStore(transport: clipHub.connect('app'));
+    await store.initialize();
+    await clipStore.initialize();
+    final host = _RecordingEditorHost();
+    final c = KeyboardController(MockBoximeBridge(), host, settingsStore: store);
+    addTearDown(() {
+      c.dispose();
+      store.dispose();
+      clipStore.dispose();
+    });
+
+    // 1. Expanded tool drawer directly toggles settings without pinning them first.
+    await tester.pumpWidget(_wrapKeyboard(c, width: 412, height: 380));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('toolbar_expand_btn')));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const ValueKey('drawer_tool_prediction')), findsOneWidget);
+    expect(find.byKey(const ValueKey('drawer_tool_candidate_comment')), findsOneWidget);
+    expect(find.byKey(const ValueKey('drawer_tool_half_width_punct')), findsOneWidget);
+    expect(find.byKey(const ValueKey('drawer_tool_abbreviation')), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('drawer_tool_candidate_comment')));
+    await tester.pumpAndSettle();
+    expect(c.settings.inputBehavior.showCandidateComment, isTrue);
+
+    await tester.tap(find.byKey(const ValueKey('drawer_tool_prediction')));
+    await tester.pumpAndSettle();
+    expect(c.settings.inputBehavior.enablePrediction, isFalse);
+
+    // 2. Key mapping page shows live interactive 26-key & T9 previews (zero '→').
+    await tester.pumpWidget(
+      BoximeApp(
+        bridge: MockBoximeBridge(),
+        settingsStore: store,
+        clipboardStore: clipStore,
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('settings_tile_key_mapping')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('key_mapping_qwerty_preview')), findsOneWidget);
+    expect(find.byKey(const ValueKey('mapping_qwerty_q')), findsOneWidget);
+    expect(find.textContaining('→'), findsNothing);
+
+    await tester.tap(find.text('九键'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('key_mapping_t9_preview')), findsOneWidget);
+    expect(find.byKey(const ValueKey('mapping_t9_2')), findsOneWidget);
+
+    // 3. Input engine page uses clean 'zh / z' (zero '↔') and Scheme manager has zero '万象'.
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(
+      find.byKey(const Key('settings_tile_engine')),
+      180,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.ensureVisible(find.byKey(const Key('settings_tile_engine')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('settings_tile_engine')));
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(
+      find.text('zh / z'),
+      180,
+      scrollable: find.byType(Scrollable).last,
+    );
+    expect(find.text('zh / z'), findsOneWidget);
+    expect(find.textContaining('↔'), findsNothing);
+
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(
+      find.byKey(const Key('settings_tile_schemes')),
+      180,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.ensureVisible(find.byKey(const Key('settings_tile_schemes')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('settings_tile_schemes')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('万象'), findsNothing);
+    expect(tester.takeException(), isNull);
   });
 }

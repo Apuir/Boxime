@@ -68,9 +68,9 @@ data class NativeOrientationGeometry(
 
         const val MIN_WIDTH_FRACTION = 0.45f
 
-        const val FLOATING_MIN_WIDTH_DP = 220f
-        const val FLOATING_MIN_HEIGHT_DP = 180f
-        const val FLOATING_EDGE_MARGIN_DP = 6f
+        const val FLOATING_MIN_WIDTH_DP = 180f
+        const val FLOATING_MIN_HEIGHT_DP = 160f
+        const val FLOATING_EDGE_MARGIN_DP = 0f
         const val TOP_SAFE_CLEARANCE_DP = 24f
         const val PREEDIT_STRIP_DP = 28f
 
@@ -232,9 +232,10 @@ object BoximeWindowGeometry {
         val isFloating = g.isEffectivelyFloating(isLandscape, smallestWidthDp, sessionDockOverride)
 
         if (isFloating) {
-            val marginPx = (NativeOrientationGeometry.FLOATING_EDGE_MARGIN_DP * safeDensity).roundToInt()
-            val availWPx = max(1, screenW - marginPx * 2)
-            val availHPx = max(1, screenH - topSafePx - bottomSafePx - marginPx * 2)
+            // Allow floating keyboards to glide freely across the entire screen
+            // edge-to-edge without artificial safe-area fences or forced margins.
+            val availWPx = max(1, screenW)
+            val availHPx = max(1, screenH)
             val rawWDp = if (g.floatingWidthDp > 0f) {
                 g.floatingWidthDp
             } else {
@@ -242,10 +243,10 @@ object BoximeWindowGeometry {
             }
             val widthPx = min((rawWDp * safeDensity).roundToInt(), availWPx)
             val heightPx = min((g.floatingHeightDp * safeDensity).roundToInt(), availHPx)
-            val minLeftPx = marginPx
-            val maxLeftPx = max(minLeftPx, screenW - marginPx - widthPx)
-            val minTopPx = topSafePx + marginPx
-            val maxTopPx = max(minTopPx, screenH - bottomSafePx - marginPx - heightPx)
+            val minLeftPx = 0
+            val maxLeftPx = max(minLeftPx, screenW - widthPx)
+            val minTopPx = 0
+            val maxTopPx = max(minTopPx, screenH - heightPx)
             val leftPx = minLeftPx + ((maxLeftPx - minLeftPx) * g.floatingXFraction).roundToInt()
             val topPx = minTopPx + ((maxTopPx - minTopPx) * g.floatingYFraction).roundToInt()
             return ResolvedNativeWindowBox(

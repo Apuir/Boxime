@@ -10,11 +10,13 @@
 /app/android/build/
 /app/android/local.properties
 /app/android/keystore.properties
+/app/android/app/src/main/assets/rime/
 /app/linux/flutter/ephemeral/
 
 # Compiled binaries, models, lexicons & Rime build artifacts
 *.apk
 *.aab
+*.aar
 *.so
 *.a
 *.dylib

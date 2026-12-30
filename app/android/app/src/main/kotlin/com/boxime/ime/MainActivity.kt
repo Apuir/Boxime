@@ -2,20 +2,77 @@ package com.boxime.ime
 
 import android.Manifest
 import android.content.Intent
+import android.os.Bundle
 import android.provider.Settings
 import android.view.inputmethod.InputMethodManager
 import androidx.core.app.ActivityCompat
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import java.io.File
 
 class MainActivity : FlutterActivity() {
     companion object {
         private const val REQ_SMS_PERMISSION = 4091
+        private const val REQ_AUDIO_PERMISSION = 4092
+        private const val REQ_IMPORT_SCHEME_FILE = 4093
+        private const val REQ_IMPORT_SCHEME_FOLDER = 4094
+        const val EXTRA_ACTION = "boxime_action"
+        const val ACTION_REQUEST_AUDIO_PERMISSION = "request_audio_permission"
     }
 
     private val bindings = mutableListOf<AutoCloseable>()
     private var pendingSmsPermissionResult: MethodChannel.Result? = null
+    private var pendingAudioPermissionResult: MethodChannel.Result? = null
+    private var pendingSchemeImportResult: MethodChannel.Result? = null
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        handleActionIntent(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleActionIntent(intent)
+    }
+
+    private fun handleActionIntent(intent: Intent?) {
+        if (intent?.getStringExtra(EXTRA_ACTION) == ACTION_REQUEST_AUDIO_PERMISSION) {
+            if (!BoximeVoiceManager.hasAudioPermission(this)) {
+                ActivityCompat.requestPermissions(
+                    this,
+                    arrayOf(Manifest.permission.RECORD_AUDIO),
+                    REQ_AUDIO_PERMISSION
+                )
+            } else {
+                BoximeVoiceManager.notifyPermissionChanged()
+            }
+        }
+    }
+
+    private fun nwpDiskStatus(): Map<String, Any?> {
+        val ext = getExternalFilesDir(null)
+        val dirs = listOfNotNull(
+            ext?.let { File(it, "model/nwp") },
+            File(filesDir, "model/nwp"),
+        )
+        val modelDir = dirs.firstOrNull { File(it, "manifest.json").isFile }
+        val lmFile = listOfNotNull(
+            ext?.let { File(it, "model/nwp/daily.bxlm") },
+            ext?.let { File(it, "daily.bxlm") },
+            File(filesDir, "model/nwp/daily.bxlm"),
+            File(filesDir, "boxime.bxlm"),
+        ).firstOrNull { it.isFile && it.length() > 0L }
+        val modelBytes = modelDir?.listFiles()?.filter { it.isFile }?.sumOf { it.length() } ?: 0L
+        return mapOf(
+            "nwpInstalled" to (modelDir != null),
+            "nwpDir" to (modelDir?.absolutePath ?: File(ext ?: filesDir, "model/nwp").absolutePath),
+            "nwpBytes" to modelBytes,
+            "lmInstalled" to (lmFile != null),
+            "lmBytes" to (lmFile?.length() ?: 0L),
+        )
+    }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -24,6 +81,9 @@ class MainActivity : FlutterActivity() {
         BoximeClipboardStore.init(this)
         BoximePhraseStore.init(filesDir)
         BoximeSmsCodeManager.init(this)
+        BoximeHandwritingManager.init(this)
+        BoximeVoiceManager.init(this)
+        BoximeSchemeManager.init(this)
 
         closeBindings()
         val messenger = flutterEngine.dartExecutor.binaryMessenger
@@ -31,6 +91,29 @@ class MainActivity : FlutterActivity() {
         bindings += BoximeClipboardStore.attachChannel(messenger, origin = "app")
         bindings += BoximePhraseStore.attachChannel(messenger, origin = "app")
         bindings += BoximeSmsCodeManager.attachChannel(messenger)
+        bindings += BoximeHandwritingManager.attachChannel(messenger)
+        bindings += BoximeVoiceManager.attachChannel(messenger)
+        bindings += BoximeSchemeManager.attachChannel(
+            messenger = messenger,
+            activityProvider = { this },
+            onRequestPickFile = { res ->
+                pendingSchemeImportResult?.success(mapOf("ok" to false, "cancelled" to true))
+                pendingSchemeImportResult = res
+                val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = "*/*"
+                }
+                @Suppress("DEPRECATION")
+                startActivityForResult(intent, REQ_IMPORT_SCHEME_FILE)
+            },
+            onRequestPickFolder = { res ->
+                pendingSchemeImportResult?.success(mapOf("ok" to false, "cancelled" to true))
+                pendingSchemeImportResult = res
+                val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
+                @Suppress("DEPRECATION")
+                startActivityForResult(intent, REQ_IMPORT_SCHEME_FOLDER)
+            },
+        )
 
         MethodChannel(messenger, "com.boxime.ime/setup")
             .setMethodCallHandler { call, result ->
@@ -57,13 +140,15 @@ class MainActivity : FlutterActivity() {
                             ""
                         }
                         val selected = currentDefault.startsWith("$packageName/")
+                        val nwp = nwpDiskStatus()
                         result.success(
                             mapOf(
                                 "enabled" to enabled,
                                 "selected" to selected,
                                 "dynamicSeedArgb" to BoximeFeedbackController.resolveDynamicSeedArgb(this),
                                 "smsPermissionGranted" to BoximeSmsCodeManager.hasSmsPermission(this),
-                            )
+                                "audioPermissionGranted" to BoximeVoiceManager.hasAudioPermission(this),
+                            ) + nwp
                         )
                     }
                     "requestSmsPermission" -> {
@@ -77,6 +162,20 @@ class MainActivity : FlutterActivity() {
                                 this,
                                 arrayOf(Manifest.permission.RECEIVE_SMS),
                                 REQ_SMS_PERMISSION
+                            )
+                        }
+                    }
+                    "requestAudioPermission" -> {
+                        if (BoximeVoiceManager.hasAudioPermission(this)) {
+                            BoximeVoiceManager.notifyPermissionChanged()
+                            result.success(true)
+                        } else {
+                            pendingAudioPermissionResult?.success(false)
+                            pendingAudioPermissionResult = result
+                            ActivityCompat.requestPermissions(
+                                this,
+                                arrayOf(Manifest.permission.RECORD_AUDIO),
+                                REQ_AUDIO_PERMISSION
                             )
                         }
                     }
@@ -100,6 +199,11 @@ class MainActivity : FlutterActivity() {
             val granted = BoximeSmsCodeManager.hasSmsPermission(this)
             pendingSmsPermissionResult?.success(granted)
             pendingSmsPermissionResult = null
+        } else if (requestCode == REQ_AUDIO_PERMISSION) {
+            BoximeVoiceManager.notifyPermissionChanged()
+            val granted = BoximeVoiceManager.hasAudioPermission(this)
+            pendingAudioPermissionResult?.success(granted)
+            pendingAudioPermissionResult = null
         }
     }
 
@@ -113,9 +217,33 @@ class MainActivity : FlutterActivity() {
         bindings.clear()
     }
 
+    @Suppress("DEPRECATION")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode == REQ_IMPORT_SCHEME_FILE || requestCode == REQ_IMPORT_SCHEME_FOLDER) {
+            val pending = pendingSchemeImportResult
+            pendingSchemeImportResult = null
+            val uri = if (resultCode == RESULT_OK) data?.data else null
+            if (uri == null) {
+                pending?.success(mapOf("ok" to false, "cancelled" to true))
+                return
+            }
+            if (requestCode == REQ_IMPORT_SCHEME_FILE) {
+                BoximeSchemeManager.importDocumentUri(uri) { payload -> pending?.success(payload) }
+            } else {
+                BoximeSchemeManager.importTreeUri(uri) { payload -> pending?.success(payload) }
+            }
+            return
+        }
+        super.onActivityResult(requestCode, resultCode, data)
+    }
+
     override fun onDestroy() {
         pendingSmsPermissionResult?.success(false)
         pendingSmsPermissionResult = null
+        pendingAudioPermissionResult?.success(false)
+        pendingAudioPermissionResult = null
+        pendingSchemeImportResult?.success(mapOf("ok" to false, "cancelled" to true))
+        pendingSchemeImportResult = null
         closeBindings()
         super.onDestroy()
     }

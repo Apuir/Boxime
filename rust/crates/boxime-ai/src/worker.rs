@@ -214,14 +214,23 @@ fn infer(
     if cancelled() {
         return Ok(None);
     }
-    let rescores = backend.rescore_candidates(&context, &task.candidates)?;
+    let rescores = if task.candidates.is_empty() {
+        Vec::new()
+    } else {
+        let r = backend.rescore_candidates(&context, &task.candidates)?;
+        if r.len() != task.candidates.len() || r.iter().any(|s| !s.is_finite()) {
+            return Err(BoximeError::Ai("invalid candidate scores".into()));
+        }
+        r
+    };
     if cancelled() {
         return Ok(None);
     }
-    if rescores.len() != task.candidates.len() || rescores.iter().any(|s| !s.is_finite()) {
-        return Err(BoximeError::Ai("invalid candidate scores".into()));
-    }
-    let predictions = backend.predict_next_words(&context, 8)?;
+    let predictions = if task.candidates.is_empty() {
+        backend.predict_next_words(&context, 8)?
+    } else {
+        Vec::new()
+    };
     if cancelled() {
         return Ok(None);
     }
@@ -307,8 +316,17 @@ mod tests {
         let frame = worker.recv_timeout(Duration::from_secs(2)).unwrap();
         assert_eq!(frame.generation, GenerationId(3));
         assert_eq!(frame.rescores, [1.]);
-        assert_eq!(frame.predictions[0], "好");
+        assert!(frame.predictions.is_empty());
         assert_eq!(log.try_iter().collect::<Vec<_>>(), ["first", "你"]);
+        assert!(worker.submit(AiTask {
+            generation: GenerationId(4),
+            context: "你".into(),
+            candidates: vec![],
+        }));
+        let nwp = worker.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(nwp.generation, GenerationId(4));
+        assert!(nwp.rescores.is_empty());
+        assert_eq!(nwp.predictions[0], "好");
         assert!(worker.try_recv().is_none());
     }
 

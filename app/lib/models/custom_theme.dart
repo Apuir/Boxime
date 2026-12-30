@@ -220,17 +220,19 @@ class CustomThemeSpec {
 
 class BuiltinThemePresets {
   static const craftId = 'craft';
+  static const warmNightId = 'warm_night';
   static const classicId = 'classic_crisp';
   static const dynamicId = 'dynamic';
   static const amoledId = 'amoled';
   static const lightId = 'light';
 
-  static const allIds = [dynamicId, craftId, classicId, amoledId, lightId];
+  static const allIds = [dynamicId, craftId, warmNightId, classicId, amoledId, lightId];
 
   static String labelFor(String id, List<CustomThemeSpec> customThemes) {
     return switch (id) {
       dynamicId => '动态取色',
       craftId => '纸箱质感',
+      warmNightId => '暖夜纸箱',
       classicId => '经典利落',
       amoledId => '暗夜黑',
       lightId => '素白',
@@ -251,6 +253,19 @@ class BuiltinThemePresets {
     return switch (themeId) {
       dynamicId => nativePalette(ThemeStyle.dynamic, dark, seed: seedArgb),
       classicId => nativePalette(ThemeStyle.classicCrisp, dark, seed: seedArgb),
+      warmNightId => const ThemePalette.direct(
+          keyboardBg: Color(0xFF14110F),
+          keyBg: Color(0xFF2B2623),
+          functionKeyBg: Color(0xFF1E1A17),
+          keyPressed: Color(0xFF423A35),
+          keyText: Color(0xFFF5EFE8),
+          hintText: Color(0xFFB8AEA5),
+          accent: Color(0xFFF0C6A0),
+          accentText: Color(0xFF2A1A0E),
+          keyShadow: Color(0xFF0A0807),
+          cornerRadiusDp: 12.0,
+          elevationDp: 0.0,
+        ),
       amoledId => const ThemePalette.direct(
           keyboardBg: Color(0xFF0A0A0A),
           keyBg: Color(0xFF2E2E2E),

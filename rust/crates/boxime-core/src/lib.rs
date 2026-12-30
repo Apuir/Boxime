@@ -101,6 +101,10 @@ impl FuzzyPinyinConfig {
     }
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EngineConfig {
     pub fuzzy: FuzzyPinyinConfig,
@@ -108,6 +112,10 @@ pub struct EngineConfig {
     /// Short-input threshold for T9 abbreviation expansion (default 3; 4-digit full parses stay clean).
     pub t9_abbrev_max_len: usize,
     pub enable_typo_correction: bool,
+    #[serde(default = "default_true")]
+    pub enable_emoji_candidates: bool,
+    #[serde(default = "default_true")]
+    pub enable_prediction: bool,
     pub primary_block_size: usize,
     pub single_char_floor: usize,
     pub english_raw_head: bool,
@@ -123,6 +131,8 @@ impl Default for EngineConfig {
             enable_abbreviation: true,
             t9_abbrev_max_len: 3,
             enable_typo_correction: true,
+            enable_emoji_candidates: true,
+            enable_prediction: true,
             primary_block_size: 10,
             single_char_floor: 30,
             english_raw_head: true,
@@ -198,6 +208,8 @@ pub struct PossibleSyllable {
     pub raw_end: usize,
     pub syllable: String,
     pub score: f32,
+    #[serde(default)]
+    pub selected: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

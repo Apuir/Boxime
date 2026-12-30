@@ -54,17 +54,17 @@ impl ThemePalette {
         };
         let tone = |day, night| if dark { night } else { day };
         Self {
-            keyboard_bg: tone(0xffe5ded3, 0xff171a20),
-            key_bg: tone(0xfffffbf3, 0xff2b3039),
-            function_key_bg: tone(0xfff2eade, 0xff363d48),
-            key_pressed: tone(0xffd6bea3, 0xff4b5461),
-            key_text: tone(0xff29241f, 0xfffff9ee),
-            hint_text: tone(0xff514235, 0xffe3dace),
-            key_shadow: tone(0xffbcae9d, 0xff0c0e12),
+            keyboard_bg: tone(0xffe8e2d9, 0xff141210),
+            key_bg: tone(0xfffffdf8, 0xff2d2825),
+            function_key_bg: tone(0xffdcd4c8, 0xff201c1a),
+            key_pressed: tone(0xffcec3b4, 0xff463f3a),
+            key_text: tone(0xff221d18, 0xfff5efe8),
+            hint_text: tone(0xff53493e, 0xffbeb5ac),
+            key_shadow: tone(0xffc0b4a4, 0xff0b0908),
             accent,
             accent_text: on_color(accent),
-            corner_radius_dp: 11.0,
-            elevation_dp: 1.25,
+            corner_radius_dp: 12.0,
+            elevation_dp: if dark { 0.75 } else { 1.0 },
         }
     }
 
@@ -100,17 +100,17 @@ impl ThemePalette {
             mix(seed, 0, 0.22)
         };
         Self {
-            keyboard_bg: tint((226, 0.10), (20, 0.06)),
-            key_bg: tint((255, 0.04), (42, 0.10)),
-            function_key_bg: tint((241, 0.09), (55, 0.12)),
-            key_pressed: tint((199, 0.17), (76, 0.14)),
+            keyboard_bg: tint((226, 0.10), (18, 0.06)),
+            key_bg: tint((255, 0.04), (48, 0.11)),
+            function_key_bg: tint((232, 0.10), (33, 0.09)),
+            key_pressed: tint((199, 0.17), (68, 0.12)),
             key_text: tint((19, 0.06), (255, 0.03)),
-            hint_text: tint((40, 0.08), (247, 0.04)),
+            hint_text: tint((40, 0.08), (230, 0.04)),
             key_shadow: tint((155, 0.15), (6, 0.03)),
             accent,
             accent_text: on_color(accent),
-            corner_radius_dp: 11.0,
-            elevation_dp: 1.25,
+            corner_radius_dp: 12.0,
+            elevation_dp: if dark { 0.75 } else { 1.0 },
         }
     }
 }

@@ -18,6 +18,7 @@ fn main() {
     emit("qwerty", json!(build_qwerty(&prefs, full, true)));
     let symbols = build_symbol(&[]);
     emit("symbol", json!(symbols));
+    emit("emoji", json!(build_emoji(&[])));
     if let KeyVisual::SymbolGrid { categories, .. } = &symbols.rows[0].keys[1].visual {
         let pairs: BTreeMap<_, _> = categories
             .iter()

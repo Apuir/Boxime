@@ -46,36 +46,34 @@ class LayoutSizeSettingsPage extends StatelessWidget {
           body: ListView(
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
             children: [
-              _SectionTitle('中文默认输入方式'),
+              _SectionTitle('默认输入方式'),
               Card(
                 child: Padding(
                   padding: const EdgeInsets.all(14),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const Text('中文主输入槽（英文槽固定为 26 键）', style: TextStyle(fontSize: 13)),
-                      const SizedBox(height: 10),
-                      SizedBox(
-                        width: double.infinity,
-                        child: SegmentedButton<KeyboardKind>(
-                          segments: const [
-                            ButtonSegment(
-                              value: KeyboardKind.t9,
-                              icon: Icon(Icons.dialpad_rounded),
-                              label: Text('九键拼音'),
-                            ),
-                            ButtonSegment(
-                              value: KeyboardKind.qwerty,
-                              icon: Icon(Icons.keyboard_outlined),
-                              label: Text('26 键全拼'),
-                            ),
-                          ],
-                          selected: {s.chineseSlot},
-                          onSelectionChanged: (v) =>
-                              store.update((cur) => cur.copyWith(chineseSlot: v.first)),
+                  child: SizedBox(
+                    width: double.infinity,
+                    child: SegmentedButton<KeyboardKind>(
+                      segments: const [
+                        ButtonSegment(
+                          value: KeyboardKind.t9,
+                          icon: Icon(Icons.dialpad_rounded),
+                          label: Text('九键'),
                         ),
-                      ),
-                    ],
+                        ButtonSegment(
+                          value: KeyboardKind.qwerty,
+                          icon: Icon(Icons.keyboard_outlined),
+                          label: Text('26 键'),
+                        ),
+                        ButtonSegment(
+                          value: KeyboardKind.handwriting,
+                          icon: Icon(Icons.draw_outlined),
+                          label: Text('手写'),
+                        ),
+                      ],
+                      selected: {s.chineseSlot},
+                      onSelectionChanged: (v) =>
+                          store.update((cur) => cur.copyWith(chineseSlot: v.first)),
+                    ),
                   ),
                 ),
               ),
@@ -173,8 +171,7 @@ class LayoutSizeSettingsPage extends StatelessWidget {
                     children: [
                       SwitchListTile.adaptive(
                         contentPadding: EdgeInsets.zero,
-                        title: const Text('横屏自动切换悬浮键盘'),
-                        subtitle: const Text('旋转至横屏时自动弹出可自由拖动的悬浮卡片'),
+                        title: const Text('横屏自动悬浮'),
                         value: landscape.floatingAutoLandscape,
                         onChanged: (v) => updateLandscape(
                           (g) => g.copyWith(
@@ -223,8 +220,7 @@ class LayoutSizeSettingsPage extends StatelessWidget {
                 child: Column(
                   children: [
                     SwitchListTile.adaptive(
-                      title: const Text('互换 中/英 与 123 位置'),
-                      subtitle: const Text('九键与 26 键同步生效，数字键盘返回键自动跟随'),
+                      title: const Text('互换 中/英 与 123'),
                       value: prefs.schemaSwitchOnRight,
                       onChanged: (v) => store.update(
                         (cur) => cur.copyWith(layoutPreferences: prefs.copyWith(right: v)),

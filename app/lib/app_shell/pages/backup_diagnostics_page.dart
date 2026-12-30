@@ -114,15 +114,14 @@ class _BackupDiagnosticsPageState extends State<BackupDiagnosticsPage> {
           body: ListView(
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
             children: [
-              _Title('设置导出与导入（含自定义主题）'),
+              _Title('备份与恢复'),
               Card(
                 child: Column(
                   children: [
                     ListTile(
                       key: const Key('backup_export_tile'),
                       leading: const Icon(Icons.upload_file_outlined),
-                      title: const Text('导出全部设置为 JSON'),
-                      subtitle: const Text('包含外观、自定义主题、尺寸、键位映射、工具栏与引擎选项'),
+                      title: const Text('导出设置'),
                       trailing: const Icon(Icons.copy_rounded, size: 19),
                       onTap: _exportBackup,
                     ),
@@ -130,8 +129,7 @@ class _BackupDiagnosticsPageState extends State<BackupDiagnosticsPage> {
                     ListTile(
                       key: const Key('backup_import_tile'),
                       leading: const Icon(Icons.download_outlined),
-                      title: const Text('从 JSON 导入还原设置'),
-                      subtitle: const Text('自动校验格式与版本兼容性，不覆盖剪贴板记录'),
+                      title: const Text('导入设置'),
                       trailing: const Icon(Icons.chevron_right_rounded),
                       onTap: _importBackup,
                     ),
@@ -180,21 +178,12 @@ class _BackupDiagnosticsPageState extends State<BackupDiagnosticsPage> {
                 ),
               ),
               const SizedBox(height: 16),
-              _Title('关于纸箱输入法'),
+              _Title('关于'),
               const Card(
-                child: Column(
-                  children: [
-                    ListTile(
-                      leading: Icon(Icons.keyboard_alt_outlined),
-                      title: Text('纸箱输入法（Boxime）'),
-                      subtitle: Text('独立中文输入法 · Rust 引擎 + Flutter + Android InputMethodService'),
-                    ),
-                    Divider(height: 1),
-                    ListTile(
-                      title: Text('引擎架构'),
-                      subtitle: Text('ARM64 16 KB 页对齐 · 万象 18.4.2 词库 mmap 解码 · 异步 AI 精排接口'),
-                    ),
-                  ],
+                child: ListTile(
+                  leading: Icon(Icons.keyboard_alt_outlined),
+                  title: Text('纸箱输入法'),
+                  subtitle: Text('Boxime'),
                 ),
               ),
             ],

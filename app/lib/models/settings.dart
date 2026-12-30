@@ -47,19 +47,28 @@ enum KeyboardHorizontalAlign {
 }
 
 enum BoximeToolId {
+  undo('undo', '撤销', '撤销', true),
+  redo('redo', '重做', '重做', true),
   layoutSwitch('layout_switch', '切换布局', '布局', true),
   clipboard('clipboard', '剪贴板', '剪贴板', true),
   phrases('phrases', '常用语', '常用语', true),
   textEdit('text_edit', '文本编辑', '编辑', true),
+  emoji('emoji', '表情面板', '表情', true),
+  emojiCandidates('emoji_candidates', '表情输入', '表情输入', true),
+  prediction('prediction', '候选预测', '预测', true),
+  candidateComment('candidate_comment', '候选注释', '注释', true),
+  halfWidthPunct('half_width_punct', '半角标点', '半角', true),
+  abbreviation('abbreviation', '首字母简拼', '简拼', true),
   resize('resize', '调整大小', '调大小', true),
   floating('floating', '悬浮键盘', '悬浮', true),
   oneHanded('one_handed', '单手模式', '单手', true),
   symbol('symbol', '符号', '符号', true),
   number('number', '数字键盘', '数字', true),
-  theme('theme', '主题风格', '主题', true),
-  voice('voice', '离线语音', '语音', false),
-  handwriting('handwriting', '手写输入', '手写', false),
-  settings('settings', '输入法设置', '设置', true),
+  theme('theme', '主题', '主题', true),
+  voice('voice', '离线语音', '语音', true),
+  handwriting('handwriting', '手写找字', '手写', true),
+  reloadEngine('reload_engine', '重启引擎', '重载', true),
+  settings('settings', '设置', '设置', true),
   dismiss('dismiss', '收起键盘', '收起', true);
 
   const BoximeToolId(this.wire, this.label, this.shortLabel, this.implemented);
@@ -84,12 +93,12 @@ class ToolbarSettings {
   static const int maxPinnedCount = 8;
 
   static const List<BoximeToolId> defaultPinned = [
-    BoximeToolId.layoutSwitch,
+    BoximeToolId.undo,
+    BoximeToolId.redo,
+    BoximeToolId.textEdit,
     BoximeToolId.clipboard,
-    BoximeToolId.resize,
-    BoximeToolId.floating,
-    BoximeToolId.symbol,
-    BoximeToolId.settings,
+    BoximeToolId.emoji,
+    BoximeToolId.handwriting,
   ];
 
   final List<BoximeToolId> pinnedTools;
@@ -518,9 +527,9 @@ class GestureSettings {
 }
 
 enum ComposingPreviewMode {
-  rawPinyin('raw_pinyin', '输入框显示拼音预览'),
-  firstCandidate('first_candidate', '输入框实时上屏首候选'),
-  none('none', '仅在悬浮拼音条显示');
+  rawPinyin('raw_pinyin', '显示拼音'),
+  firstCandidate('first_candidate', '显示首候选'),
+  none('none', '关闭');
 
   const ComposingPreviewMode(this.wire, this.label);
   final String wire;
@@ -547,6 +556,8 @@ class InputBehaviorSettings {
   final bool showCandidateBorder;
   final bool enableAbbreviation;
   final bool enableTypoCorrection;
+  final bool enableEmojiCandidates;
+  final bool enablePrediction;
   final bool halfWidthPunctuation;
   final bool fuzzyZhZ;
   final bool fuzzyChC;
@@ -566,6 +577,8 @@ class InputBehaviorSettings {
     this.showCandidateBorder = false,
     this.enableAbbreviation = true,
     this.enableTypoCorrection = true,
+    this.enableEmojiCandidates = true,
+    this.enablePrediction = true,
     this.halfWidthPunctuation = false,
     this.fuzzyZhZ = true,
     this.fuzzyChC = true,
@@ -579,6 +592,8 @@ class InputBehaviorSettings {
   Json toEngineConfigPatch() => {
         'enable_abbreviation': enableAbbreviation,
         'enable_typo_correction': enableTypoCorrection,
+        'enable_emoji_candidates': enableEmojiCandidates,
+        'enable_prediction': enablePrediction,
         'fuzzy': {
           'zh_z': fuzzyZhZ,
           'ch_c': fuzzyChC,
@@ -604,6 +619,8 @@ class InputBehaviorSettings {
       showCandidateBorder: j['show_candidate_border'] as bool? ?? false,
       enableAbbreviation: j['enable_abbreviation'] as bool? ?? true,
       enableTypoCorrection: j['enable_typo_correction'] as bool? ?? true,
+      enableEmojiCandidates: j['enable_emoji_candidates'] as bool? ?? true,
+      enablePrediction: j['enable_prediction'] as bool? ?? true,
       halfWidthPunctuation: j['half_width_punctuation'] as bool? ?? false,
       fuzzyZhZ: j['fuzzy_zh_z'] as bool? ?? true,
       fuzzyChC: j['fuzzy_ch_c'] as bool? ?? true,
@@ -625,6 +642,8 @@ class InputBehaviorSettings {
         'show_candidate_border': showCandidateBorder,
         'enable_abbreviation': enableAbbreviation,
         'enable_typo_correction': enableTypoCorrection,
+        'enable_emoji_candidates': enableEmojiCandidates,
+        'enable_prediction': enablePrediction,
         'half_width_punctuation': halfWidthPunctuation,
         'fuzzy_zh_z': fuzzyZhZ,
         'fuzzy_ch_c': fuzzyChC,
@@ -645,6 +664,8 @@ class InputBehaviorSettings {
     bool? showCandidateBorder,
     bool? enableAbbreviation,
     bool? enableTypoCorrection,
+    bool? enableEmojiCandidates,
+    bool? enablePrediction,
     bool? halfWidthPunctuation,
     bool? fuzzyZhZ,
     bool? fuzzyChC,
@@ -665,6 +686,8 @@ class InputBehaviorSettings {
       showCandidateBorder: showCandidateBorder ?? this.showCandidateBorder,
       enableAbbreviation: enableAbbreviation ?? this.enableAbbreviation,
       enableTypoCorrection: enableTypoCorrection ?? this.enableTypoCorrection,
+      enableEmojiCandidates: enableEmojiCandidates ?? this.enableEmojiCandidates,
+      enablePrediction: enablePrediction ?? this.enablePrediction,
       halfWidthPunctuation: halfWidthPunctuation ?? this.halfWidthPunctuation,
       fuzzyZhZ: fuzzyZhZ ?? this.fuzzyZhZ,
       fuzzyChC: fuzzyChC ?? this.fuzzyChC,
@@ -689,6 +712,8 @@ class InputBehaviorSettings {
           showCandidateBorder == other.showCandidateBorder &&
           enableAbbreviation == other.enableAbbreviation &&
           enableTypoCorrection == other.enableTypoCorrection &&
+          enableEmojiCandidates == other.enableEmojiCandidates &&
+          enablePrediction == other.enablePrediction &&
           halfWidthPunctuation == other.halfWidthPunctuation &&
           fuzzyZhZ == other.fuzzyZhZ &&
           fuzzyChC == other.fuzzyChC &&
@@ -709,6 +734,8 @@ class InputBehaviorSettings {
         showCandidateBorder,
         enableAbbreviation,
         enableTypoCorrection,
+        enableEmojiCandidates,
+        enablePrediction,
         halfWidthPunctuation,
         fuzzyZhZ,
         fuzzyChC,
@@ -794,6 +821,159 @@ class SmsCodeSettings {
 }
 
 @immutable
+class HandwritingSettings {
+  final double strokeWidthDp;
+  /// 0 means follow the active theme accent color.
+  final int strokeColorArgb;
+  final int recognitionDelayMs;
+  final bool autoRecognize;
+  final bool fullScreenDefault;
+
+  const HandwritingSettings({
+    this.strokeWidthDp = 5.5,
+    this.strokeColorArgb = 0,
+    this.recognitionDelayMs = 550,
+    this.autoRecognize = true,
+    this.fullScreenDefault = false,
+  });
+
+  factory HandwritingSettings.fromJson(Json? j) {
+    if (j == null) return const HandwritingSettings();
+    return HandwritingSettings(
+      strokeWidthDp: ((j['stroke_width_dp'] as num?)?.toDouble() ?? 5.5).clamp(2.0, 12.0),
+      strokeColorArgb: (j['stroke_color_argb'] as num?)?.toInt() ?? 0,
+      recognitionDelayMs: ((j['recognition_delay_ms'] as num?)?.toInt() ?? 550).clamp(200, 1800),
+      autoRecognize: j['auto_recognize'] as bool? ?? true,
+      fullScreenDefault: j['full_screen_default'] as bool? ?? false,
+    );
+  }
+
+  Json toJson() => {
+        'stroke_width_dp': strokeWidthDp,
+        'stroke_color_argb': strokeColorArgb,
+        'recognition_delay_ms': recognitionDelayMs,
+        'auto_recognize': autoRecognize,
+        'full_screen_default': fullScreenDefault,
+      };
+
+  HandwritingSettings copyWith({
+    double? strokeWidthDp,
+    int? strokeColorArgb,
+    int? recognitionDelayMs,
+    bool? autoRecognize,
+    bool? fullScreenDefault,
+  }) {
+    return HandwritingSettings(
+      strokeWidthDp: (strokeWidthDp ?? this.strokeWidthDp).clamp(2.0, 12.0).toDouble(),
+      strokeColorArgb: strokeColorArgb ?? this.strokeColorArgb,
+      recognitionDelayMs: (recognitionDelayMs ?? this.recognitionDelayMs).clamp(200, 1800),
+      autoRecognize: autoRecognize ?? this.autoRecognize,
+      fullScreenDefault: fullScreenDefault ?? this.fullScreenDefault,
+    );
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is HandwritingSettings &&
+          strokeWidthDp == other.strokeWidthDp &&
+          strokeColorArgb == other.strokeColorArgb &&
+          recognitionDelayMs == other.recognitionDelayMs &&
+          autoRecognize == other.autoRecognize &&
+          fullScreenDefault == other.fullScreenDefault;
+
+  @override
+  int get hashCode => Object.hash(
+        strokeWidthDp,
+        strokeColorArgb,
+        recognitionDelayMs,
+        autoRecognize,
+        fullScreenDefault,
+      );
+}
+
+enum VoiceVisualStyle {
+  waveform('waveform', '声波曲线'),
+  spectrum('spectrum', '频谱律动');
+
+  const VoiceVisualStyle(this.wire, this.label);
+  final String wire;
+  final String label;
+
+  static VoiceVisualStyle fromWire(Object? value) {
+    if (value is String) {
+      for (final s in values) {
+        if (s.wire == value) return s;
+      }
+    }
+    return VoiceVisualStyle.spectrum;
+  }
+}
+
+@immutable
+class VoiceSettings {
+  final bool autoPunctuation;
+  final int silenceTimeoutMs;
+  final bool autoStopOnSilence;
+  final VoiceVisualStyle visualStyle;
+
+  const VoiceSettings({
+    this.autoPunctuation = true,
+    this.silenceTimeoutMs = 2500,
+    this.autoStopOnSilence = true,
+    this.visualStyle = VoiceVisualStyle.spectrum,
+  });
+
+  factory VoiceSettings.fromJson(Json? j) {
+    if (j == null) return const VoiceSettings();
+    return VoiceSettings(
+      autoPunctuation: j['auto_punctuation'] as bool? ?? true,
+      silenceTimeoutMs: ((j['silence_timeout_ms'] as num?)?.toInt() ?? 2500).clamp(1200, 8000),
+      autoStopOnSilence: j['auto_stop_on_silence'] as bool? ?? true,
+      visualStyle: VoiceVisualStyle.fromWire(j['visual_style']),
+    );
+  }
+
+  Json toJson() => {
+        'auto_punctuation': autoPunctuation,
+        'silence_timeout_ms': silenceTimeoutMs,
+        'auto_stop_on_silence': autoStopOnSilence,
+        'visual_style': visualStyle.wire,
+      };
+
+  VoiceSettings copyWith({
+    bool? autoPunctuation,
+    int? silenceTimeoutMs,
+    bool? autoStopOnSilence,
+    VoiceVisualStyle? visualStyle,
+  }) {
+    return VoiceSettings(
+      autoPunctuation: autoPunctuation ?? this.autoPunctuation,
+      silenceTimeoutMs: (silenceTimeoutMs ?? this.silenceTimeoutMs).clamp(1200, 8000),
+      autoStopOnSilence: autoStopOnSilence ?? this.autoStopOnSilence,
+      visualStyle: visualStyle ?? this.visualStyle,
+    );
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is VoiceSettings &&
+          autoPunctuation == other.autoPunctuation &&
+          silenceTimeoutMs == other.silenceTimeoutMs &&
+          autoStopOnSilence == other.autoStopOnSilence &&
+          visualStyle == other.visualStyle;
+
+  @override
+  int get hashCode => Object.hash(
+        autoPunctuation,
+        silenceTimeoutMs,
+        autoStopOnSilence,
+        visualStyle,
+      );
+}
+
+@immutable
 class OrientationGeometry {
   static const double minHeightDp = 160.0;
   static const double portraitDefaultHeightDp = 352.0;
@@ -803,9 +983,9 @@ class OrientationGeometry {
   static const double maxWidthFraction = 1.0;
   static const double oneHandedDefaultWidthFraction = 0.84;
 
-  static const double floatingMinWidthDp = 220.0;
-  static const double floatingMinHeightDp = 172.0;
-  static const double floatingEdgeMarginDp = 6.0;
+  static const double floatingMinWidthDp = 180.0;
+  static const double floatingMinHeightDp = 160.0;
+  static const double floatingEdgeMarginDp = 0.0;
   static const double topSafeClearanceDp = 24.0;
 
   final double heightDp;
@@ -979,17 +1159,18 @@ class OrientationGeometry {
     double topInset = 0.0,
     double bottomInset = 0.0,
   }) {
-    const margin = floatingEdgeMarginDp;
-    final availW = math.max(1.0, containerWidth - margin * 2.0);
-    final availH = math.max(1.0, containerHeight - topInset - bottomInset - margin * 2.0);
+    // Allow floating keyboards to move edge-to-edge across the entire screen
+    // without artificial safe-area fences or forced margins.
+    final availW = math.max(1.0, containerWidth);
+    final availH = math.max(1.0, containerHeight);
     final width =
         resolvedFloatingWidthDp(containerWidth, isLandscape: isLandscape).clamp(1.0, availW).toDouble();
     final height = floatingHeightDp.clamp(math.min(floatingMinHeightDp, availH), availH).toDouble();
     final travelX = math.max(0.0, availW - width);
     final travelY = math.max(0.0, availH - height);
     return Rect.fromLTWH(
-      margin + travelX * floatingXFraction,
-      topInset + margin + travelY * floatingYFraction,
+      travelX * floatingXFraction,
+      travelY * floatingYFraction,
       width,
       height,
     );
@@ -1004,11 +1185,10 @@ class OrientationGeometry {
     double topInset = 0.0,
     double bottomInset = 0.0,
   }) {
-    const margin = floatingEdgeMarginDp;
-    final minLeft = margin;
-    final maxLeft = math.max(minLeft, containerWidth - margin - current.width);
-    final minTop = topInset + margin;
-    final maxTop = math.max(minTop, containerHeight - bottomInset - margin - current.height);
+    const minLeft = 0.0;
+    final maxLeft = math.max(minLeft, containerWidth - current.width);
+    const minTop = 0.0;
+    final maxTop = math.max(minTop, containerHeight - current.height);
     final left = (current.left + (dx.isFinite ? dx : 0.0)).clamp(minLeft, maxLeft).toDouble();
     final top = (current.top + (dy.isFinite ? dy : 0.0)).clamp(minTop, maxTop).toDouble();
     final travelX = math.max(0.0, maxLeft - minLeft);
@@ -1186,6 +1366,8 @@ class BoximeSettings {
   final InputBehaviorSettings inputBehavior;
   final ClipboardSettings clipboard;
   final SmsCodeSettings smsCode;
+  final HandwritingSettings handwriting;
+  final VoiceSettings voice;
   final KeyboardGeometrySettings geometry;
 
   const BoximeSettings({
@@ -1203,6 +1385,8 @@ class BoximeSettings {
     this.inputBehavior = const InputBehaviorSettings(),
     this.clipboard = const ClipboardSettings(),
     this.smsCode = const SmsCodeSettings(),
+    this.handwriting = const HandwritingSettings(),
+    this.voice = const VoiceSettings(),
     this.geometry = const KeyboardGeometrySettings(),
   });
 
@@ -1223,6 +1407,7 @@ class BoximeSettings {
 
   static KeyboardKind _parseChineseSlot(Object? raw) {
     if (raw == 'qwerty') return KeyboardKind.qwerty;
+    if (raw == 'handwriting') return KeyboardKind.handwriting;
     return KeyboardKind.t9;
   }
 
@@ -1259,6 +1444,8 @@ class BoximeSettings {
       inputBehavior: InputBehaviorSettings.fromJson(j['input_behavior'] as Json?),
       clipboard: ClipboardSettings.fromJson(j['clipboard'] as Json?),
       smsCode: SmsCodeSettings.fromJson(j['sms_code'] as Json?),
+      handwriting: HandwritingSettings.fromJson(j['handwriting'] as Json?),
+      voice: VoiceSettings.fromJson(j['voice'] as Json?),
       geometry: KeyboardGeometrySettings.fromJson(j['geometry'] as Json?),
     );
   }
@@ -1272,7 +1459,11 @@ class BoximeSettings {
           'custom_themes': [for (final t in customThemes) t.toJson()],
         },
         'input': {
-          'chinese_layout': chineseSlot == KeyboardKind.qwerty ? 'qwerty' : 't9',
+          'chinese_layout': switch (chineseSlot) {
+            KeyboardKind.qwerty => 'qwerty',
+            KeyboardKind.handwriting => 'handwriting',
+            _ => 't9',
+          },
           'layout_preferences': layoutPreferences.toJson(),
         },
         'toolbar': toolbar.toJson(),
@@ -1282,6 +1473,8 @@ class BoximeSettings {
         'input_behavior': inputBehavior.toJson(),
         'clipboard': clipboard.toJson(),
         'sms_code': smsCode.toJson(),
+        'handwriting': handwriting.toJson(),
+        'voice': voice.toJson(),
         'geometry': geometry.toJson(),
       };
 
@@ -1299,13 +1492,15 @@ class BoximeSettings {
     InputBehaviorSettings? inputBehavior,
     ClipboardSettings? clipboard,
     SmsCodeSettings? smsCode,
+    HandwritingSettings? handwriting,
+    VoiceSettings? voice,
     KeyboardGeometrySettings? geometry,
   }) {
-    final safeSlot = chineseSlot == KeyboardKind.qwerty
-        ? KeyboardKind.qwerty
-        : chineseSlot == KeyboardKind.t9
-            ? KeyboardKind.t9
-            : this.chineseSlot;
+    final safeSlot = chineseSlot == KeyboardKind.qwerty ||
+            chineseSlot == KeyboardKind.t9 ||
+            chineseSlot == KeyboardKind.handwriting
+        ? chineseSlot!
+        : this.chineseSlot;
     final nextStyle = themeStyle ?? this.themeStyle;
     final nextSelectedId = selectedThemeId ??
         (themeStyle != null ? themeStyle.wire : this.selectedThemeId);
@@ -1324,6 +1519,8 @@ class BoximeSettings {
       inputBehavior: inputBehavior ?? this.inputBehavior,
       clipboard: clipboard ?? this.clipboard,
       smsCode: smsCode ?? this.smsCode,
+      handwriting: handwriting ?? this.handwriting,
+      voice: voice ?? this.voice,
       geometry: geometry ?? this.geometry,
     );
   }
@@ -1346,6 +1543,8 @@ class BoximeSettings {
           inputBehavior == other.inputBehavior &&
           clipboard == other.clipboard &&
           smsCode == other.smsCode &&
+          handwriting == other.handwriting &&
+          voice == other.voice &&
           geometry == other.geometry;
 
   @override
@@ -1366,6 +1565,8 @@ class BoximeSettings {
         inputBehavior,
         clipboard,
         smsCode,
+        handwriting,
+        voice,
         geometry,
       );
 

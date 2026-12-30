@@ -48,9 +48,9 @@ impl OrientationGeometry {
     pub const MAX_WIDTH_FRACTION: f32 = 1.0;
     pub const ONE_HANDED_DEFAULT_WIDTH_FRACTION: f32 = 0.84;
 
-    pub const FLOATING_MIN_WIDTH_DP: f32 = 220.0;
-    pub const FLOATING_MIN_HEIGHT_DP: f32 = 180.0;
-    pub const FLOATING_EDGE_MARGIN_DP: f32 = 6.0;
+    pub const FLOATING_MIN_WIDTH_DP: f32 = 180.0;
+    pub const FLOATING_MIN_HEIGHT_DP: f32 = 160.0;
+    pub const FLOATING_EDGE_MARGIN_DP: f32 = 0.0;
     pub const TOP_SAFE_CLEARANCE_DP: f32 = 24.0;
 
     pub const fn portrait_default() -> Self {
@@ -181,7 +181,6 @@ impl ViewportPlanner {
         let screen_w = screen.width_dp.max(1.0);
         let screen_h = screen.height_dp.max(1.0);
         let top_safe = screen.top_inset_dp.max(0.0).min(screen_h * 0.35);
-        let bottom_safe = screen.bottom_inset_dp.max(0.0).min(screen_h * 0.35);
         // Only prevent escaping past the top safe area; no arbitrary height cap.
         let max_board_h = (screen_h - top_safe - OrientationGeometry::TOP_SAFE_CLEARANCE_DP)
             .max(OrientationGeometry::MIN_HEIGHT_DP.min(screen_h))
@@ -193,9 +192,10 @@ impl ViewportPlanner {
             session_dock_override,
         );
         if floating {
-            let margin = OrientationGeometry::FLOATING_EDGE_MARGIN_DP;
-            let avail_w = (screen_w - margin * 2.0).max(1.0);
-            let avail_h = (screen_h - top_safe - bottom_safe - margin * 2.0).max(1.0);
+            // Let floating keyboards move freely edge-to-edge across the entire screen
+            // without artificial safe-area fences or forced margins.
+            let avail_w = screen_w.max(1.0);
+            let avail_h = screen_h.max(1.0);
             let raw_w = if g.floating_width_dp > 0.0 {
                 g.floating_width_dp
             } else {
@@ -205,8 +205,8 @@ impl ViewportPlanner {
             let height = g.floating_height_dp.min(avail_h);
             let travel_x = (avail_w - width).max(0.0);
             let travel_y = (avail_h - height).max(0.0);
-            let left = margin + travel_x * g.floating_x_fraction;
-            let top = top_safe + margin + travel_y * g.floating_y_fraction;
+            let left = travel_x * g.floating_x_fraction;
+            let top = travel_y * g.floating_y_fraction;
             ResolvedViewport {
                 floating: true,
                 rect: Rect {
@@ -240,23 +240,20 @@ impl ViewportPlanner {
         }
     }
 
-    /// Translates an active floating card while strictly clamping inside safe screen bounds.
+    /// Translates an active floating card freely across the full physical screen.
     pub fn drag_floating(
         current: Rect,
         dx_dp: f32,
         dy_dp: f32,
         screen: ScreenMetrics,
     ) -> FloatingDragResult {
-        let margin = OrientationGeometry::FLOATING_EDGE_MARGIN_DP;
         let screen_w = screen.width_dp.max(1.0);
         let screen_h = screen.height_dp.max(1.0);
-        let top_safe = screen.top_inset_dp.max(0.0).min(screen_h * 0.35);
-        let bottom_safe = screen.bottom_inset_dp.max(0.0).min(screen_h * 0.35);
 
-        let min_left = margin;
-        let max_left = (screen_w - margin - current.width).max(min_left);
-        let min_top = top_safe + margin;
-        let max_top = (screen_h - bottom_safe - margin - current.height).max(min_top);
+        let min_left = 0.0_f32;
+        let max_left = (screen_w - current.width).max(min_left);
+        let min_top = 0.0_f32;
+        let max_top = (screen_h - current.height).max(min_top);
 
         let dx = if dx_dp.is_finite() { dx_dp } else { 0.0 };
         let dy = if dy_dp.is_finite() { dy_dp } else { 0.0 };

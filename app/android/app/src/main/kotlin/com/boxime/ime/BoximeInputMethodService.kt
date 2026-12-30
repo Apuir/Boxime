@@ -21,6 +21,7 @@ import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.ExtractedTextRequest
+import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
 import android.widget.FrameLayout
 import android.widget.LinearLayout
@@ -46,6 +47,8 @@ class BoximeInputMethodService : InputMethodService() {
     private var lastIsLandscape: Boolean = false
     private var floating = false
     private var resizeEditing = false
+    private var handwritingFullScreen = false
+    private var handwritingDockHeightDp = 152f
     private var sessionDockOverride = false
     private var currentImeAction: String = "newline"
 
@@ -57,6 +60,19 @@ class BoximeInputMethodService : InputMethodService() {
     private var lastRawY = 0f
     private var dragOriginLeftPx = 0
     private var dragOriginTopPx = 0
+
+    // Session-scoped IME edit history so Undo/Redo work reliably across all Android apps
+    // (including WebViews, search bars, and custom editors that ignore android.R.id.undo).
+    private data class ImeEditOp(
+        val deleted: String,
+        val deletedAfter: String,
+        val inserted: String,
+        val timestampMs: Long,
+    )
+
+    private val undoStack = ArrayDeque<ImeEditOp>()
+    private val redoStack = ArrayDeque<ImeEditOp>()
+    private val maxUndoDepth = 64
 
     private var popupStart = 0L
     private var keyStart = 0L
@@ -82,6 +98,8 @@ class BoximeInputMethodService : InputMethodService() {
         BoximeClipboardStore.init(this)
         BoximePhraseStore.init(filesDir)
         BoximeSmsCodeManager.init(this)
+        BoximeHandwritingManager.init(this)
+        BoximeVoiceManager.init(this)
         lastIsLandscape = isLandscape()
         activeGeometry = NativeOrientationGeometry.fromSettingsJson(
             BoximeSettingsStore.currentJson(),
@@ -101,6 +119,15 @@ class BoximeInputMethodService : InputMethodService() {
         // have the full vertical screen height to move freely and resize changes apply on frame 0.
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             win.setDecorFitsSystemWindows(false)
+            win.attributes = win.attributes.apply {
+                layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            }
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            win.attributes = win.attributes.apply {
+                layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
         }
         win.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
     }
@@ -174,6 +201,10 @@ class BoximeInputMethodService : InputMethodService() {
         if (win != null) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 win.setDecorFitsSystemWindows(false)
+                win.attributes = win.attributes.apply {
+                    layoutInDisplayCutoutMode =
+                        WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                }
             }
             win.setLayout(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -327,6 +358,15 @@ class BoximeInputMethodService : InputMethodService() {
         val box = currentBox ?: return
         if (!floating || !box.floating) return
         val lp = view.layoutParams as? FrameLayout.LayoutParams ?: return
+        val (screenW, screenH) = hostCanvasDimensionsPx()
+        // Refresh full-screen drag bounds right before dragging so orientation or
+        // canvas transitions never impose stale limits.
+        currentBox = box.copy(
+            minLeftPx = 0,
+            maxLeftPx = max(0, screenW - lp.width),
+            minTopPx = 0,
+            maxTopPx = max(0, screenH - lp.height),
+        )
         draggingFloating = true
         dragOriginLeftPx = lp.leftMargin
         dragOriginTopPx = lp.topMargin
@@ -422,7 +462,7 @@ class BoximeInputMethodService : InputMethodService() {
         )
 
         when {
-            resizeEditing -> {
+            resizeEditing || handwritingFullScreen -> {
                 viewLp.width = screenW
                 viewLp.height = screenH
                 viewLp.leftMargin = 0
@@ -491,6 +531,7 @@ class BoximeInputMethodService : InputMethodService() {
             sessionDockOverride = false
             draggingFloating = false
             resizeEditing = false
+            handwritingFullScreen = false
             activeGeometry = NativeOrientationGeometry.fromSettingsJson(
                 BoximeSettingsStore.currentJson(),
                 landscape
@@ -513,9 +554,21 @@ class BoximeInputMethodService : InputMethodService() {
             return
         }
         val rootH = max(view.rootView.height, hostCanvasDimensionsPx().second)
-        if (resizeEditing) {
+        if (resizeEditing || draggingFloating) {
             outInsets.contentTopInsets = rootH
             outInsets.visibleTopInsets = rootH
+            outInsets.touchableInsets = Insets.TOUCHABLE_INSETS_FRAME
+            return
+        }
+        if (handwritingFullScreen) {
+            // Full-screen handwriting keeps the host app pushed above the opaque bottom
+            // candidate + punctuation/function dock while capturing strokes across the screen.
+            val dockDp = handwritingDockHeightDp.coerceIn(96f, 320f)
+            val bottomStripPx = (dockDp * resources.displayMetrics.density).roundToInt() +
+                effectiveSafeInsetsPx(rootH).second
+            val stripTop = (rootH - bottomStripPx).coerceIn(0, rootH)
+            outInsets.contentTopInsets = stripTop
+            outInsets.visibleTopInsets = stripTop
             outInsets.touchableInsets = Insets.TOUCHABLE_INSETS_FRAME
             return
         }
@@ -609,6 +662,8 @@ class BoximeInputMethodService : InputMethodService() {
             ""
         }
         if (!restarting) {
+            undoStack.clear()
+            redoStack.clear()
             channel.invokeMethod("resetSession", mapOf("leftContext" to leftContext))
         } else {
             channel.invokeMethod("setLeftContext", leftContext)
@@ -619,16 +674,186 @@ class BoximeInputMethodService : InputMethodService() {
         popupStart = 0
         keyStart = 0
         draggingFloating = false
-        if (resizeEditing) {
+        BoximeVoiceManager.stopListening(commit = false)
+        val wasTransientFull = resizeEditing || handwritingFullScreen
+        if (wasTransientFull) {
             resizeEditing = false
+            handwritingFullScreen = false
             applyWindowLayout()
         }
+        channel.invokeMethod("sessionHidden", null)
         engine.lifecycleChannel.appIsPaused()
         super.onFinishInputView(finishingInput)
     }
 
+    private fun recordEditOp(
+        deleted: String = "",
+        deletedAfter: String = "",
+        inserted: String = "",
+        coalesceDelete: Boolean = false,
+    ) {
+        if (deleted.isEmpty() && deletedAfter.isEmpty() && inserted.isEmpty()) return
+        val now = SystemClock.uptimeMillis()
+        if (coalesceDelete &&
+            inserted.isEmpty() &&
+            deletedAfter.isEmpty() &&
+            undoStack.isNotEmpty()
+        ) {
+            val prev = undoStack.last()
+            if (prev.inserted.isEmpty() &&
+                prev.deletedAfter.isEmpty() &&
+                now - prev.timestampMs <= 380L &&
+                prev.deleted.length + deleted.length <= 64
+            ) {
+                undoStack.removeLast()
+                undoStack.addLast(prev.copy(deleted = deleted + prev.deleted, timestampMs = now))
+                redoStack.clear()
+                return
+            }
+        }
+        undoStack.addLast(ImeEditOp(deleted, deletedAfter, inserted, now))
+        while (undoStack.size > maxUndoDepth) undoStack.removeFirst()
+        redoStack.clear()
+    }
+
+    private fun performUndo(ic: InputConnection) {
+        while (undoStack.isNotEmpty()) {
+            val op = undoStack.removeLast()
+            if (op.inserted.isNotEmpty()) {
+                val tail = ic.getTextBeforeCursor(op.inserted.length, 0)?.toString()
+                if (tail == null || !tail.endsWith(op.inserted)) {
+                    // Cursor moved or editor changed externally; skip stale entry.
+                    continue
+                }
+                ic.beginBatchEdit()
+                try {
+                    ic.deleteSurroundingText(op.inserted.length, 0)
+                    if (op.deleted.isNotEmpty()) ic.commitText(op.deleted, 1)
+                    if (op.deletedAfter.isNotEmpty()) ic.commitText(op.deletedAfter, 0)
+                } finally {
+                    ic.endBatchEdit()
+                }
+                redoStack.addLast(op)
+                return
+            } else {
+                ic.beginBatchEdit()
+                try {
+                    if (op.deleted.isNotEmpty()) ic.commitText(op.deleted, 1)
+                    if (op.deletedAfter.isNotEmpty()) ic.commitText(op.deletedAfter, 0)
+                } finally {
+                    ic.endBatchEdit()
+                }
+                redoStack.addLast(op)
+                return
+            }
+        }
+        // Fallback for edits made outside our session: try context menu action and
+        // verify whether the editor text actually changed before deciding on Ctrl+Z.
+        val beforeSnap = ic.getTextBeforeCursor(64, 0)?.toString()
+        val afterSnap = ic.getTextAfterCursor(64, 0)?.toString()
+        val handled = ic.performContextMenuAction(android.R.id.undo)
+        val afterUndoBefore = ic.getTextBeforeCursor(64, 0)?.toString()
+        val afterUndoAfter = ic.getTextAfterCursor(64, 0)?.toString()
+        if (!handled || (beforeSnap == afterUndoBefore && afterSnap == afterUndoAfter)) {
+            dispatchKeyEventWithMeta(KeyEvent.KEYCODE_Z, KeyEvent.META_CTRL_ON)
+        }
+    }
+
+    private fun performRedo(ic: InputConnection) {
+        while (redoStack.isNotEmpty()) {
+            val op = redoStack.removeLast()
+            if (op.deleted.isNotEmpty()) {
+                val tail = ic.getTextBeforeCursor(op.deleted.length, 0)?.toString()
+                if (tail == null || !tail.endsWith(op.deleted)) {
+                    continue
+                }
+            }
+            if (op.deletedAfter.isNotEmpty()) {
+                val head = ic.getTextAfterCursor(op.deletedAfter.length, 0)?.toString()
+                if (head == null || !head.startsWith(op.deletedAfter)) {
+                    continue
+                }
+            }
+            ic.beginBatchEdit()
+            try {
+                if (op.deleted.isNotEmpty() || op.deletedAfter.isNotEmpty()) {
+                    ic.deleteSurroundingText(op.deleted.length, op.deletedAfter.length)
+                }
+                if (op.inserted.isNotEmpty()) ic.commitText(op.inserted, 1)
+            } finally {
+                ic.endBatchEdit()
+            }
+            undoStack.addLast(op)
+            return
+        }
+        val beforeSnap = ic.getTextBeforeCursor(64, 0)?.toString()
+        val afterSnap = ic.getTextAfterCursor(64, 0)?.toString()
+        val handled = ic.performContextMenuAction(android.R.id.redo)
+        val afterRedoBefore = ic.getTextBeforeCursor(64, 0)?.toString()
+        val afterRedoAfter = ic.getTextAfterCursor(64, 0)?.toString()
+        if (!handled || (beforeSnap == afterRedoBefore && afterSnap == afterRedoAfter)) {
+            dispatchKeyEventWithMeta(
+                KeyEvent.KEYCODE_Z,
+                KeyEvent.META_CTRL_ON or KeyEvent.META_SHIFT_ON
+            )
+        }
+    }
+
+    private fun deleteSurroundingWithStatus(
+        ic: InputConnection,
+        before: Int,
+        after: Int,
+    ): Map<String, Boolean> {
+        val selected = ic.getSelectedText(0)?.toString()
+        if (!selected.isNullOrEmpty()) {
+            recordEditOp(deleted = selected)
+            ic.commitText("", 1)
+            val remaining = ic.getTextBeforeCursor(1, 0)
+            val hasMore = remaining == null || remaining.isNotEmpty()
+            return mapOf("deleted" to true, "hasMore" to hasMore)
+        }
+        val probeLen = max(before * 2, 4)
+        val beforeRaw = ic.getTextBeforeCursor(probeLen, 0)
+        if (beforeRaw != null && beforeRaw.isEmpty()) {
+            val extracted = ic.getExtractedText(ExtractedTextRequest(), 0)
+            val hasLeading = extracted != null && (extracted.selectionStart > 0 || extracted.selectionEnd > 0)
+            if (!hasLeading) {
+                return mapOf("deleted" to false, "hasMore" to false)
+            }
+        }
+        val beforeStr = beforeRaw?.toString()
+        val removedPiece = if (!beforeStr.isNullOrEmpty()) {
+            var idx = beforeStr.length
+            var cpCount = 0
+            while (idx > 0 && cpCount < before) {
+                idx = Character.offsetByCodePoints(beforeStr, idx, -1)
+                cpCount += 1
+            }
+            beforeStr.substring(idx)
+        } else {
+            ""
+        }
+        val ok = ic.deleteSurroundingTextInCodePoints(before, after)
+        val afterRaw = ic.getTextBeforeCursor(probeLen, 0)
+        val afterStr = afterRaw?.toString()
+        val actuallyChanged = when {
+            beforeStr != null && afterStr != null -> beforeStr != afterStr
+            else -> ok
+        }
+        if (actuallyChanged && removedPiece.isNotEmpty()) {
+            recordEditOp(deleted = removedPiece, coalesceDelete = (before == 1 && after == 0))
+        }
+        val hasMore = when {
+            !actuallyChanged -> false
+            afterStr != null -> afterStr.isNotEmpty()
+            else -> true
+        }
+        return mapOf("deleted" to actuallyChanged, "hasMore" to hasMore)
+    }
+
     private fun commitSmsCodeSafely(code: String) {
         val ic = currentInputConnection ?: return
+        val selected = ic.getSelectedText(0)?.toString() ?: ""
         ic.finishComposingText()
         ic.commitText(code, 1)
         // Multi-cell OTP fields sometimes accept only the first character on batch commit;
@@ -641,6 +866,7 @@ class BoximeInputMethodService : InputMethodService() {
                 }
             }
         }
+        recordEditOp(deleted = selected, inserted = code)
         BoximeSmsCodeManager.clearCurrentCode()
     }
 
@@ -659,9 +885,16 @@ class BoximeInputMethodService : InputMethodService() {
         val ic = currentInputConnection ?: return
         ic.finishComposingText()
         when (command) {
+            "undo" -> performUndo(ic)
+            "redo" -> performRedo(ic)
             "selectAll" -> ic.performContextMenuAction(android.R.id.selectAll)
             "copy" -> ic.performContextMenuAction(android.R.id.copy)
-            "cut" -> ic.performContextMenuAction(android.R.id.cut)
+            "cut" -> {
+                val sel = ic.getSelectedText(0)?.toString() ?: ""
+                if (ic.performContextMenuAction(android.R.id.cut) && sel.isNotEmpty()) {
+                    recordEditOp(deleted = sel)
+                }
+            }
             "paste" -> ic.performContextMenuAction(android.R.id.paste)
             "moveHome" -> {
                 val extracted = ic.getExtractedText(ExtractedTextRequest(), 0)
@@ -717,6 +950,41 @@ class BoximeInputMethodService : InputMethodService() {
         }
     }
 
+    private fun clearEntireInputField() {
+        val ic = currentInputConnection ?: return
+        ic.beginBatchEdit()
+        try {
+            ic.finishComposingText()
+            val extracted = ic.getExtractedText(ExtractedTextRequest(), 0)
+            if (extracted?.text != null) {
+                val full = extracted.text.toString()
+                if (full.isNotEmpty()) {
+                    val split = extracted.selectionEnd.coerceIn(0, full.length)
+                    recordEditOp(
+                        deleted = full.substring(0, split),
+                        deletedAfter = full.substring(split),
+                    )
+                    ic.setSelection(0, full.length)
+                    ic.commitText("", 1)
+                    return
+                }
+            }
+            val beforeText = ic.getTextBeforeCursor(10000, 0)?.toString() ?: ""
+            val afterText = ic.getTextAfterCursor(10000, 0)?.toString() ?: ""
+            if (beforeText.isNotEmpty() || afterText.isNotEmpty()) {
+                recordEditOp(deleted = beforeText, deletedAfter = afterText)
+                ic.deleteSurroundingText(beforeText.length, afterText.length)
+            } else {
+                ic.performContextMenuAction(android.R.id.selectAll)
+                val sel = ic.getSelectedText(0)?.toString() ?: ""
+                if (sel.isNotEmpty()) recordEditOp(deleted = sel)
+                ic.commitText("", 1)
+            }
+        } finally {
+            ic.endBatchEdit()
+        }
+    }
+
     private fun handleCall(call: MethodCall, result: MethodChannel.Result) {
         val ic = currentInputConnection
         when (call.method) {
@@ -725,25 +993,30 @@ class BoximeInputMethodService : InputMethodService() {
                 val extend = call.argument<Boolean>("extendSelection") ?: false
                 if (cmd.isNotEmpty()) handleEditorCommand(cmd, extend)
             }
-            "commitText" -> ic?.commitText(call.arguments as String, 1)
+            "commitText" -> {
+                val text = call.arguments as String
+                if (ic != null) {
+                    val selected = ic.getSelectedText(0)?.toString() ?: ""
+                    ic.commitText(text, 1)
+                    recordEditOp(deleted = selected, inserted = text)
+                }
+            }
             "commitSmsCode" -> {
                 val code = call.arguments as? String
                 if (!code.isNullOrEmpty()) commitSmsCodeSafely(code)
             }
             "setComposingText" -> ic?.setComposingText(call.arguments as String, 1)
             "deleteSurroundingText" -> {
-                if (ic != null) {
-                    val selected = ic.getSelectedText(0)
-                    if (!selected.isNullOrEmpty()) {
-                        ic.commitText("", 1)
-                    } else {
-                        ic.deleteSurroundingTextInCodePoints(
-                            call.argument<Int>("before") ?: 1,
-                            call.argument<Int>("after") ?: 0
-                        )
-                    }
+                if (ic == null) {
+                    result.success(mapOf("deleted" to false, "hasMore" to false))
+                    return
                 }
+                val before = call.argument<Int>("before") ?: 1
+                val after = call.argument<Int>("after") ?: 0
+                result.success(deleteSurroundingWithStatus(ic, before, after))
+                return
             }
+            "clearAllText" -> clearEntireInputField()
             "getTextBeforeCursor" -> {
                 result.success(ic?.getTextBeforeCursor(call.arguments as Int, 0)?.toString())
                 return
@@ -778,13 +1051,26 @@ class BoximeInputMethodService : InputMethodService() {
                 val args = call.arguments as? Map<*, *>
                 if (args != null) {
                     val landscape = isLandscape()
+                    val prevResize = resizeEditing
+                    val prevFullHw = handwritingFullScreen
                     resizeEditing = (args["resizeEditing"] as? Boolean) ?: false
+                    handwritingFullScreen = (args["handwritingFullScreen"] as? Boolean) ?: false
+                    (args["handwritingDockHeightDp"] as? Number)?.toFloat()?.let { dock ->
+                        if (dock.isFinite()) handwritingDockHeightDp = dock.coerceIn(96f, 320f)
+                    }
                     sessionDockOverride = (args["sessionDockOverride"] as? Boolean) ?: false
                     val geomMap = args["geometry"] as? Map<*, *>
                     if (geomMap != null) {
                         activeGeometry = NativeOrientationGeometry.fromMap(geomMap, landscape)
                     }
                     applyWindowLayout()
+                    if (prevResize != resizeEditing || prevFullHw != handwritingFullScreen) {
+                        rootContainer?.post {
+                            if (rootContainer != null && keyboard != null) {
+                                triggerImmediateRelayout()
+                            }
+                        }
+                    }
                 }
             }
             "beginFloatingDrag" -> beginFloatingDrag()

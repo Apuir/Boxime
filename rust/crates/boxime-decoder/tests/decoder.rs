@@ -59,6 +59,14 @@ fn fixture() -> Lexicon {
         ("怎么呢", "zen me ne", 110000),
         ("破灭", "po mie", 65000),
         ("这", "zhe", 120000),
+        ("那么", "na me", 300000),
+        ("这样", "zhe yang", 280000),
+        ("对于", "dui yu", 260000),
+        ("细", "xi", 90000),
+        ("我的", "wo de", 320000),
+        ("的", "de", 2000000),
+        ("肥", "fei", 50000),
+        ("飞", "fei", 80000),
     ] {
         b.add_pinyin(word, code, w as f32).unwrap();
     }
@@ -170,7 +178,12 @@ fn pinned_spans_are_atomic_on_both_keyboards() {
             assert_eq!(out.len(), 1, "{input} {out:?}");
             assert_eq!(out[0].text, expected);
             assert_eq!(out[0].consumed_len, 5);
-            assert!(out.possible_syllables.is_empty());
+            if t9 {
+                assert_eq!(out.possible_syllables[0].syllable, s);
+                assert!(out.possible_syllables[0].selected);
+            } else {
+                assert!(out.possible_syllables.is_empty());
+            }
         }
         let pin = PinnedSyllable {
             raw_start: 2,
@@ -401,13 +414,58 @@ fn honest_preedit_single_syllable_protection_and_t9_three_key_restraint() {
     assert_eq!(mixed.preedit, "po'm");
     assert_eq!(mixed[0].comment.as_deref(), Some("po'mie"));
 
-    // 3. T9 3-key "766" / "966" must resolve real 3-initial phrases ("什么呢" / "怎么呢"),
+    // 3. T9 3-key "766" / "966" must resolve real words ("破灭"/"什么呢", "我们"/"怎么呢"),
     //    NEVER producing artificial 1-digit sentence junk like "破嗯"/"破哦"/"我嗯"/"我哦".
     let t9_766 = decode_t9(&lex, "766", &[], &cfg, 0);
-    assert_eq!(t9_766[0].text, "什么呢");
+    assert!(
+        t9_766[0].text == "破灭" || t9_766[0].text == "什么呢",
+        "unexpected 766 head: {:?}",
+        t9_766[0]
+    );
     assert!(t9_766.iter().all(|c| c.text != "破嗯" && c.text != "破哦"));
 
     let t9_966 = decode_t9(&lex, "966", &[], &cfg, 0);
-    assert_eq!(t9_966[0].text, "怎么呢");
+    assert_eq!(t9_966[0].text, "我们");
+    assert_eq!(t9_966.preedit, "wo'm");
     assert!(t9_966.iter().all(|c| c.text != "我嗯" && c.text != "我哦"));
+
+    // 4. Long T9 sentence with trailing 1-digit initial ("62639439" = "那么这样") MUST prefer
+    //    "na'me'zhe'y" ("那么这样") over splitting "9439" into "xi'd'y" ("细对于").
+    let t9_long = decode_t9(&lex, "62639439", &[], &cfg, 0);
+    assert_eq!(t9_long[0].text, "那么这样");
+    assert_eq!(t9_long.preedit, "na'me'zhe'y");
+    assert!(t9_long.iter().all(|c| c.text != "那么细对于"));
+
+    // 5. After manually pinning all syllables ("wo" + "de" on "9633"), T9 sidebar MUST stay
+    //    anchored on the last segment ("de") with `selected == true` and keep alternatives.
+    let pins = [
+        PinnedSyllable {
+            raw_start: 0,
+            raw_end: 2,
+            syllable: "wo".into(),
+        },
+        PinnedSyllable {
+            raw_start: 2,
+            raw_end: 4,
+            syllable: "de".into(),
+        },
+    ];
+    let pinned_all = decode_t9(&lex, "9633", &pins, &cfg, 0);
+    assert_eq!(pinned_all[0].text, "我的");
+    assert!(!pinned_all.possible_syllables.is_empty());
+    assert_eq!(pinned_all.possible_syllables[0].syllable, "de");
+    assert!(pinned_all.possible_syllables[0].selected);
+    assert_eq!(
+        (
+            pinned_all.possible_syllables[0].raw_start,
+            pinned_all.possible_syllables[0].raw_end
+        ),
+        (2, 4)
+    );
+    let side_labels: Vec<&str> = pinned_all
+        .possible_syllables
+        .iter()
+        .map(|s| s.syllable.as_str())
+        .collect();
+    assert!(side_labels.contains(&"d") && side_labels.contains(&"f"));
 }

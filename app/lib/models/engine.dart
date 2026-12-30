@@ -31,9 +31,22 @@ class PossibleSyllable {
   final int rawStart, rawEnd;
   final String syllable;
   final double score;
-  const PossibleSyllable(this.rawStart,this.rawEnd,this.syllable,this.score);
-  PossibleSyllable.fromJson(Json j):this(j['raw_start'] as int,j['raw_end'] as int,
-    j['syllable'] as String,(j['score'] as num).toDouble());
+  final bool selected;
+  const PossibleSyllable(
+    this.rawStart,
+    this.rawEnd,
+    this.syllable,
+    this.score, {
+    this.selected = false,
+  });
+  PossibleSyllable.fromJson(Json j)
+      : this(
+          j['raw_start'] as int,
+          j['raw_end'] as int,
+          j['syllable'] as String,
+          (j['score'] as num).toDouble(),
+          selected: j['selected'] as bool? ?? false,
+        );
 }
 
 class EngineSnapshot {

@@ -20,7 +20,19 @@ class SimulatorEditor extends TextEditingController implements EditorHost {
           ? selection
           : TextRange.collapsed(text.length);
 
+  final List<TextEditingValue> _undoStack = [];
+  final List<TextEditingValue> _redoStack = [];
+  String _localClipboard = '';
+
+  void _recordUndoSnapshot() {
+    if (_undoStack.isNotEmpty && _undoStack.last.text == value.text) return;
+    _undoStack.add(value);
+    if (_undoStack.length > 40) _undoStack.removeAt(0);
+    _redoStack.clear();
+  }
+
   void _replace(TextRange range, String insert, {bool composing = false}) {
+    if (!composing) _recordUndoSnapshot();
     final end = range.start + insert.length;
     value = TextEditingValue(
       text: text.replaceRange(range.start, range.end, insert),
@@ -38,8 +50,6 @@ class SimulatorEditor extends TextEditingController implements EditorHost {
   @override
   void setComposingText(String text) => _replace(_range, text, composing: true);
 
-  String _localClipboard = '';
-
   @override
   void performEditorAction() => commitText('\n');
 
@@ -47,6 +57,16 @@ class SimulatorEditor extends TextEditingController implements EditorHost {
   void performTextEditCommand(String command, {bool extendSelection = false}) {
     final cur = selection.isValid ? selection : TextSelection.collapsed(offset: text.length);
     switch (command) {
+      case 'undo':
+        if (_undoStack.isNotEmpty) {
+          _redoStack.add(value);
+          value = _undoStack.removeLast();
+        }
+      case 'redo':
+        if (_redoStack.isNotEmpty) {
+          _undoStack.add(value);
+          value = _redoStack.removeLast();
+        }
       case 'selectAll':
         selection = TextSelection(baseOffset: 0, extentOffset: text.length);
       case 'copy':
@@ -104,6 +124,8 @@ class SimulatorEditor extends TextEditingController implements EditorHost {
     required OrientationGeometry geometry,
     required bool resizeEditing,
     required bool sessionDockOverride,
+    bool handwritingFullScreen = false,
+    double handwritingDockHeightDp = 152.0,
   }) {}
 
   @override
@@ -122,6 +144,26 @@ class SimulatorEditor extends TextEditingController implements EditorHost {
     if (r.start == 0) return;
     final previous = text.substring(0, r.start).characters.last;
     _replace(TextRange(start: r.start - previous.length, end: r.start), '');
+  }
+
+  @override
+  Future<({bool deleted, bool hasMore})> deleteSurroundingTextWithStatus() async {
+    final r = _range;
+    if (!r.isCollapsed) {
+      _replace(r, '');
+      return (deleted: true, hasMore: _range.start > 0);
+    }
+    if (r.start == 0) {
+      return (deleted: false, hasMore: false);
+    }
+    final previous = text.substring(0, r.start).characters.last;
+    _replace(TextRange(start: r.start - previous.length, end: r.start), '');
+    return (deleted: true, hasMore: _range.start > 0);
+  }
+
+  @override
+  void clearAllText() {
+    value = TextEditingValue.empty;
   }
 
   @override

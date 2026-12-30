@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:math' as math;
 import 'dart:ui' show Rect;
 
@@ -38,9 +39,13 @@ abstract interface class BoximeBridge {
 
   factory BoximeBridge.open({
     String? dataDir,
+    String? externalDir,
+    String? nativeLibDir,
     String? lexiconPath,
+    String? emojiMapPath,
     String? lmPath,
     String? userDbPath,
+    String? nwpModelDir,
   }) {
     final androidDir = Platform.isAndroid
         ? _findDir([
@@ -49,19 +54,44 @@ abstract interface class BoximeBridge {
             '/data/data/com.boxime.ime/files',
           ])
         : null;
+    final androidExtDir = Platform.isAndroid
+        ? _findDir([
+            if (externalDir != null && externalDir.isNotEmpty) externalDir,
+            '/storage/emulated/0/Android/data/com.boxime.ime/files',
+            '/sdcard/Android/data/com.boxime.ime/files',
+          ])
+        : null;
     final resolvedLexicon = lexiconPath ??
         (Platform.isLinux
             ? _findFile(['../bench/work/wanxiang.bxlex', 'bench/work/wanxiang.bxlex'])
-            : androidDir != null
-                ? _findFile(['$androidDir/wanxiang.bxlex'])
-                : null);
+            : _findFile([
+                if (androidExtDir != null) '$androidExtDir/rime/build/default.bxlex',
+                if (androidDir != null) '$androidDir/wanxiang.bxlex',
+              ]));
     final resolvedLm = lmPath ??
         (Platform.isLinux
             ? _findFile(['../bench/work/boxime.bxlm', 'bench/work/boxime.bxlm'])
-            : androidDir != null
-                ? _findFile(['$androidDir/boxime.bxlm'])
-                : null);
+            : _findFile([
+                if (androidExtDir != null) '$androidExtDir/model/nwp/daily.bxlm',
+                if (androidExtDir != null) '$androidExtDir/daily.bxlm',
+                if (androidDir != null) '$androidDir/model/nwp/daily.bxlm',
+                if (androidDir != null) '$androidDir/daily.bxlm',
+                if (androidDir != null) '$androidDir/boxime.bxlm',
+              ]));
     final resolvedUserDb = userDbPath ?? (androidDir != null ? '$androidDir/user_lm.db' : null);
+    final resolvedNwpDir = nwpModelDir ??
+        _findDir([
+          if (androidExtDir != null && File('$androidExtDir/model/nwp/manifest.json').existsSync())
+            '$androidExtDir/model/nwp',
+          if (androidDir != null && File('$androidDir/model/nwp/manifest.json').existsSync())
+            '$androidDir/model/nwp',
+        ]);
+    final resolvedOrtLib = Platform.isAndroid
+        ? _findFile([
+            if (nativeLibDir != null && nativeLibDir.isNotEmpty) '$nativeLibDir/libonnxruntime.so',
+          ]) ??
+            'libonnxruntime.so'
+        : _findFile(['/usr/lib/libonnxruntime.so']);
     for (final path in [
       if (Platform.isAndroid) 'libboxime_ffi.so',
       if (Platform.isLinux)
@@ -71,12 +101,21 @@ abstract interface class BoximeBridge {
     ]) {
       if (Platform.isLinux && !File(path).existsSync()) continue;
       try {
-        return NativeBoximeBridge(
+        final bridge = NativeBoximeBridge(
           DynamicLibrary.open(path),
           lexiconPath: resolvedLexicon,
           lmPath: resolvedLm,
           userDbPath: resolvedUserDb,
         );
+        if (emojiMapPath != null &&
+            emojiMapPath.isNotEmpty &&
+            FileSystemEntity.typeSync(emojiMapPath) != FileSystemEntityType.notFound) {
+          bridge.reloadLexicon(emojiMapPath: emojiMapPath);
+        }
+        if (resolvedNwpDir != null) {
+          bridge.attachAi(resolvedNwpDir, ortLibPath: resolvedOrtLib);
+        }
+        return bridge;
       } on ArgumentError {
         // A development build may have the cdylib but no exported ABI yet.
       } on StateError {
@@ -91,6 +130,11 @@ abstract interface class BoximeBridge {
   EngineSnapshot? pollAi();
   bool resetLearning();
   bool updateConfig(Json configPatch);
+  bool reloadLexicon({String? lexiconPath, String? emojiMapPath});
+  Json compileLexiconDir(String sourceDir, String outBxlexPath);
+  Json compileLexiconSchema(String sourceDir, String? schemaId, String outBxlexPath);
+  bool attachAi(String modelDir, {String? ortLibPath});
+  Json aiStatus();
   KeyboardSpec layout(KeyboardKind kind,LayoutPreferences prefs,{bool halfWidth=false});
   ThemePalette palette(ThemeStyle style,bool dark,{int seed=dynamicSeed});
   KeyBubbleGeometry bubble(Rect key,double width,int count,{double cornerRadius=0});
@@ -113,6 +157,11 @@ class NativeBoximeBridge implements BoximeBridge {
   late final _poll=_lib.lookupFunction<_StringPtr Function(_Handle),_StringPtr Function(_Handle)>('boxime_engine_poll_ai');
   late final _reset=_lib.lookupFunction<Bool Function(_Handle),bool Function(_Handle)>('boxime_engine_reset_learning');
   late final _updateConfig=_lib.lookupFunction<Bool Function(_Handle,_StringPtr),bool Function(_Handle,_StringPtr)>('boxime_engine_update_config');
+  late final _reloadLexicon=_lib.lookupFunction<Bool Function(_Handle,_StringPtr,_StringPtr),bool Function(_Handle,_StringPtr,_StringPtr)>('boxime_engine_reload_lexicon');
+  late final _compileLexicon=_lib.lookupFunction<_StringPtr Function(_StringPtr,_StringPtr),_StringPtr Function(_StringPtr,_StringPtr)>('boxime_lexicon_compile_dir');
+  late final _compileLexiconSchema=_lib.lookupFunction<_StringPtr Function(_StringPtr,_StringPtr,_StringPtr),_StringPtr Function(_StringPtr,_StringPtr,_StringPtr)>('boxime_lexicon_compile_schema');
+  late final _attachAi=_lib.lookupFunction<Bool Function(_Handle,_StringPtr,_StringPtr),bool Function(_Handle,_StringPtr,_StringPtr)>('boxime_engine_attach_ai');
+  late final _aiStatus=_lib.lookupFunction<_StringPtr Function(_Handle),_StringPtr Function(_Handle)>('boxime_engine_ai_status');
   late final _layout=_lib.lookupFunction<_Layout,_Layout>('boxime_layout_build');
   late final _theme=_lib.lookupFunction<_StringPtr Function(_StringPtr,Bool,Uint32),_StringPtr Function(_StringPtr,bool,int)>('boxime_theme_palette');
   late final _bubble=_lib.lookupFunction<_StringPtr Function(Int32,Float,Float,Float,Float,Float,Uint32,Float,Float,Float),
@@ -125,7 +174,7 @@ class NativeBoximeBridge implements BoximeBridge {
   NativeBoximeBridge(this._lib,{Json? config,String? lexiconPath,String? lmPath,
       String? userDbPath,String? rimeSharedDir,String? rimeUserDir}) {
     // Resolve every symbol before taking ownership of a handle.
-    [_destroy,_setMode,_handleInput,_poll,_reset,_updateConfig,_layout,_theme,_bubble,_swipe,_free];
+    [_destroy,_setMode,_handleInput,_poll,_reset,_updateConfig,_reloadLexicon,_compileLexicon,_compileLexiconSchema,_attachAi,_aiStatus,_layout,_theme,_bubble,_swipe,_free];
     _handle = using((arena){
       _StringPtr path(String? value)=>value?.toNativeUtf8(allocator:arena)??nullptr;
       return _create(path(config==null?null:jsonEncode(config)), path(lexiconPath),path(lmPath),
@@ -161,6 +210,79 @@ class NativeBoximeBridge implements BoximeBridge {
   bool resetLearning()=>_reset(_handle);
   @override
   bool updateConfig(Json configPatch)=>using((a)=>_updateConfig(_handle,_json(a,configPatch)));
+  @override
+  bool reloadLexicon({String? lexiconPath, String? emojiMapPath}) => using((a) => _reloadLexicon(
+        _handle,
+        lexiconPath == null || lexiconPath.isEmpty ? nullptr : lexiconPath.toNativeUtf8(allocator: a),
+        emojiMapPath == null || emojiMapPath.isEmpty ? nullptr : emojiMapPath.toNativeUtf8(allocator: a),
+      ));
+  @override
+  Json compileLexiconDir(String sourceDir, String outBxlexPath) => using((a) =>
+      _read(_compileLexicon(
+        sourceDir.toNativeUtf8(allocator: a),
+        outBxlexPath.toNativeUtf8(allocator: a),
+      )) ??
+      const {'ok': false, 'error': 'compile returned null'});
+
+  @override
+  Json compileLexiconSchema(String sourceDir, String? schemaId, String outBxlexPath) =>
+      using((a) =>
+          _read(_compileLexiconSchema(
+            sourceDir.toNativeUtf8(allocator: a),
+            schemaId == null || schemaId.isEmpty ? nullptr : schemaId.toNativeUtf8(allocator: a),
+            outBxlexPath.toNativeUtf8(allocator: a),
+          )) ??
+          const {'ok': false, 'error': 'compile returned null'});
+
+  /// Compiles a Rime directory (optionally following `<schemaId>.schema.yaml`)
+  /// on a background isolate so large dictionaries never block the UI thread.
+  static Future<Json> compileLexiconDirAsync(
+    String sourceDir,
+    String outBxlexPath, {
+    String? schemaId,
+  }) {
+    return Isolate.run(() {
+      final libPath = Platform.isAndroid
+          ? 'libboxime_ffi.so'
+          : (File('../rust/target/release/libboxime_ffi.so').existsSync()
+              ? '../rust/target/release/libboxime_ffi.so'
+              : 'rust/target/release/libboxime_ffi.so');
+      try {
+        final lib = DynamicLibrary.open(libPath);
+        final compile = lib.lookupFunction<
+            _StringPtr Function(_StringPtr, _StringPtr, _StringPtr),
+            _StringPtr Function(_StringPtr, _StringPtr, _StringPtr)>('boxime_lexicon_compile_schema');
+        final free = lib.lookupFunction<Void Function(_StringPtr), void Function(_StringPtr)>(
+          'boxime_string_free',
+        );
+        return using((arena) {
+          final ptr = compile(
+            sourceDir.toNativeUtf8(allocator: arena),
+            schemaId == null || schemaId.isEmpty
+                ? nullptr
+                : schemaId.toNativeUtf8(allocator: arena),
+            outBxlexPath.toNativeUtf8(allocator: arena),
+          );
+          if (ptr == nullptr) return <String, Object?>{'ok': false, 'error': '编译失败'};
+          try {
+            return (jsonDecode(ptr.toDartString()) as Map).cast<String, Object?>();
+          } finally {
+            free(ptr);
+          }
+        });
+      } catch (e) {
+        return <String, Object?>{'ok': false, 'error': e.toString()};
+      }
+    });
+  }
+  @override
+  bool attachAi(String modelDir, {String? ortLibPath}) => using((a) => _attachAi(
+        _handle,
+        modelDir.toNativeUtf8(allocator: a),
+        ortLibPath == null ? nullptr : ortLibPath.toNativeUtf8(allocator: a),
+      ));
+  @override
+  Json aiStatus() => _read(_aiStatus(_handle)) ?? const {'state': 'idle', 'backend': ''};
   @override
   KeyboardSpec layout(KeyboardKind kind,LayoutPreferences prefs,{bool halfWidth=false})=>using((a)=>
     KeyboardSpec.fromJson(_read(_layout(_json(a,kind.name),_json(a,prefs),

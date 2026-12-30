@@ -457,11 +457,8 @@ class _FloatingResizeStage extends StatelessWidget {
       topInset: topInset,
       bottomInset: bottomInset,
     );
-    final availW = math.max(1.0, stageW - OrientationGeometry.floatingEdgeMarginDp * 2);
-    final availH = math.max(
-      1.0,
-      stageH - topInset - bottomInset - OrientationGeometry.floatingEdgeMarginDp * 2,
-    );
+    final availW = math.max(1.0, stageW);
+    final availH = math.max(1.0, stageH);
     // Floating cards render edge-to-edge without an idle top preedit strip.
     final visibleRect = rect;
 

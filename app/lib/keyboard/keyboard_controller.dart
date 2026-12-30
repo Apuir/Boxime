@@ -9,10 +9,12 @@ import '../models/engine.dart';
 import '../models/layout.dart';
 import '../models/settings.dart';
 import '../settings/clipboard_store.dart';
+import '../settings/handwriting_service.dart';
 import '../settings/log_buffer.dart';
 import '../settings/phrase_store.dart';
 import '../settings/settings_store.dart';
 import '../settings/sms_code_store.dart';
+import '../settings/voice_service.dart';
 
 enum ShiftMode { off, once, capsLock }
 
@@ -21,14 +23,17 @@ enum KeyboardOverlay {
   candidateGrid,
   toolDrawer,
   toolbarCustomize,
+  themePicker,
   clipboardPanel,
   phrasePanel,
   textEditPanel,
+  voiceOverlay,
   resizeMode,
 }
 
 class KeyboardController extends ChangeNotifier {
   static const _capsDoubleTapWindow = Duration(milliseconds: 360);
+  static const handwritingFullScreenDockHeightDp = 152.0;
 
   final BoximeBridge bridge;
   final EditorHost editor;
@@ -40,6 +45,10 @@ class KeyboardController extends ChangeNotifier {
   final bool _ownsPhraseStore;
   final BoximeSmsCodeStore _smsCodeStore;
   final bool _ownsSmsCodeStore;
+  final BoximeHandwritingService _handwritingService;
+  final bool _ownsHandwritingService;
+  final BoximeVoiceService _voiceService;
+  final bool _ownsVoiceService;
 
   KeyboardController(
     this.bridge,
@@ -49,6 +58,8 @@ class KeyboardController extends ChangeNotifier {
     BoximeClipboardStore? clipboardStore,
     BoximePhraseStore? phraseStore,
     BoximeSmsCodeStore? smsCodeStore,
+    BoximeHandwritingService? handwritingService,
+    BoximeVoiceService? voiceService,
     HostDisplayMetrics? initialMetrics,
   })  : _platformDark = dark,
         _ownsSettingsStore = settingsStore == null,
@@ -68,12 +79,22 @@ class KeyboardController extends ChangeNotifier {
             ),
         _ownsSmsCodeStore = smsCodeStore == null,
         _smsCodeStore = smsCodeStore ?? BoximeSmsCodeStore(bindPlatform: false),
+        _ownsHandwritingService = handwritingService == null,
+        _handwritingService =
+            handwritingService ?? BoximeHandwritingService(bindPlatform: bridge is! MockBoximeBridge),
+        _ownsVoiceService = voiceService == null,
+        _voiceService =
+            voiceService ?? BoximeVoiceService(bindPlatform: bridge is! MockBoximeBridge),
         _hostMetrics = initialMetrics ?? const HostDisplayMetrics() {
     _applySettingsSnapshot(_settingsStore.settings, notify: false, syncNative: false);
     _settingsStore.addListener(_onSettingsStoreChanged);
     _clipboardStore.addListener(_onAuxStoreChanged);
     _phraseStore.addListener(_onAuxStoreChanged);
     _smsCodeStore.addListener(_onAuxStoreChanged);
+    _handwritingService.addListener(_onAuxStoreChanged);
+    _voiceService.addListener(_onAuxStoreChanged);
+    _voiceService.onFinalText = _onVoiceFinalText;
+    _voiceService.onCancelled = _onVoiceCancelled;
     _loadLayout();
     snapshot = bridge.setMode(_mode);
   }
@@ -86,7 +107,10 @@ class KeyboardController extends ChangeNotifier {
   KeyboardOverlay overlay = KeyboardOverlay.none;
   bool symbolLocked = false;
   int category = 1;
+  int emojiCategory = 1;
   final recent = <String>[];
+  final recentEmojis = <String>[];
+  bool candidateSingleOnly = false;
 
   LayoutPreferences preferences = const LayoutPreferences();
   ThemeStyle style = ThemeStyle.craft;
@@ -105,16 +129,34 @@ class KeyboardController extends ChangeNotifier {
   bool _resizeBackupLandscape = false;
   int? _actionCandidateIndex;
   bool _textEditSelecting = false;
+  List<HandwritingCandidate> _handwritingCandidates = const [];
+  bool _handwritingFullScreen = false;
+  bool _handwritingTemporary = false;
+  int _handwritingClearEpoch = 0;
   String? _statusNotice;
   Timer? _noticeTimer;
   Timer? _poll;
   DateTime? _lastShiftTap;
   bool _disposed = false;
+  VoidCallback? onReloadEngineRequested;
 
   BoximeSettingsStore get settingsStore => _settingsStore;
   BoximeClipboardStore get clipboardStore => _clipboardStore;
   BoximePhraseStore get phraseStore => _phraseStore;
   BoximeSmsCodeStore get smsCodeStore => _smsCodeStore;
+  BoximeHandwritingService get handwritingService => _handwritingService;
+  BoximeVoiceService get voiceService => _voiceService;
+  List<HandwritingCandidate> get handwritingCandidates => _handwritingCandidates;
+  bool get handwritingTemporary =>
+      kind == KeyboardKind.handwriting && _handwritingTemporary;
+  bool get handwritingFullScreen =>
+      kind == KeyboardKind.handwriting &&
+      _handwritingFullScreen &&
+      overlay == KeyboardOverlay.none &&
+      !isFloating;
+  int get handwritingClearEpoch => _handwritingClearEpoch;
+  int get activeCategory => kind == KeyboardKind.emoji ? emojiCategory : category;
+  List<String> get activeRecents => kind == KeyboardKind.emoji ? recentEmojis : recent;
   List<ClipboardEntry> get clipboardItems => _clipboardStore.items;
   List<PhraseEntry> get phraseItems => _phraseStore.items;
   ActiveSmsCode? get activeSmsCode => _smsCodeStore.activeCode;
@@ -160,9 +202,9 @@ class KeyboardController extends ChangeNotifier {
   Json get _mode => {
         'type': english
             ? 'english'
-            : _chinese == KeyboardKind.t9
-                ? 'pinyin_t9'
-                : 'pinyin_qwerty',
+            : _chinese == KeyboardKind.qwerty
+                ? 'pinyin_qwerty'
+                : 'pinyin_t9',
       };
 
   String get currentSymbolCategoryName {
@@ -222,6 +264,9 @@ class KeyboardController extends ChangeNotifier {
     final engineBehaviorChanged =
         _lastAppliedInputBehavior.enableAbbreviation != s.inputBehavior.enableAbbreviation ||
             _lastAppliedInputBehavior.enableTypoCorrection != s.inputBehavior.enableTypoCorrection ||
+            _lastAppliedInputBehavior.enableEmojiCandidates !=
+                s.inputBehavior.enableEmojiCandidates ||
+            _lastAppliedInputBehavior.enablePrediction != s.inputBehavior.enablePrediction ||
             _lastAppliedInputBehavior.fuzzyZhZ != s.inputBehavior.fuzzyZhZ ||
             _lastAppliedInputBehavior.fuzzyChC != s.inputBehavior.fuzzyChC ||
             _lastAppliedInputBehavior.fuzzyShS != s.inputBehavior.fuzzyShS ||
@@ -238,20 +283,30 @@ class KeyboardController extends ChangeNotifier {
       }
     }
 
+    final wasFullHw = handwritingFullScreen;
     final slotChanged = _chinese != s.chineseSlot;
     _chinese = s.chineseSlot;
-    if (slotChanged && !english && (kind == KeyboardKind.t9 || kind == KeyboardKind.qwerty)) {
+    if (slotChanged &&
+        !english &&
+        !_handwritingTemporary &&
+        (kind == KeyboardKind.t9 ||
+            kind == KeyboardKind.qwerty ||
+            kind == KeyboardKind.handwriting)) {
       if (snapshot.rawInput.isNotEmpty) {
         _flushComposing(commitRawForAscii: false);
       }
       kind = _chinese;
+      _handwritingTemporary = false;
+      _handwritingFullScreen =
+          kind == KeyboardKind.handwriting && s.handwriting.fullScreenDefault;
+      _handwritingCandidates = const [];
       snapshot = bridge.setMode(_mode);
     }
 
     if (notify && (prefsChanged || slotChanged || halfWidthChanged)) {
       _loadLayout();
     }
-    if (syncNative) {
+    if (syncNative || wasFullHw != handwritingFullScreen) {
       _syncNativeWindow();
     }
     if (notify) {
@@ -263,13 +318,20 @@ class KeyboardController extends ChangeNotifier {
     editor.syncWindowGeometry(
       geometry: activeGeometry,
       resizeEditing: overlay == KeyboardOverlay.resizeMode,
+      handwritingFullScreen: handwritingFullScreen,
+      handwritingDockHeightDp: handwritingFullScreenDockHeightDp,
       sessionDockOverride: _sessionDockOverride,
     );
   }
 
+  /// Re-pushes the current window geometry and full-screen handwriting state to
+  /// the native IMS host (e.g., when Android restarts an input view).
+  void syncWindowState() => _syncNativeWindow();
+
   void _loadLayout() {
+    final layoutKind = kind == KeyboardKind.handwriting ? KeyboardKind.t9 : kind;
     spec = bridge.layout(
-      kind,
+      layoutKind,
       preferences,
       halfWidth: english || settings.inputBehavior.halfWidthPunctuation,
     );
@@ -444,9 +506,19 @@ class KeyboardController extends ChangeNotifier {
     bool preserveLanguage = false,
     bool pushHistory = true,
   }) {
+    // Capture full-screen handwriting state BEFORE mutating `_handwritingFullScreen`,
+    // `kind`, or `overlay`, so leaving full-screen handwriting ALWAYS syncs back to
+    // the docked window height on Android.
+    final wasFullHw = handwritingFullScreen;
+    final wasResize = overlay == KeyboardOverlay.resizeMode;
     final previousKind = kind;
     final leavingComposing = isComposingLayout && next != kind;
-    if (next == KeyboardKind.symbol || next == KeyboardKind.number) {
+    final returningFromSubPanel = previousKind == KeyboardKind.symbol ||
+        previousKind == KeyboardKind.emoji ||
+        previousKind == KeyboardKind.number;
+    if (next == KeyboardKind.symbol ||
+        next == KeyboardKind.emoji ||
+        next == KeyboardKind.number) {
       if (snapshot.rawInput.isNotEmpty) {
         _flushComposing(commitRawForAscii: false);
       }
@@ -456,12 +528,19 @@ class KeyboardController extends ChangeNotifier {
       if (next == KeyboardKind.symbol && category == 0 && recent.isEmpty) {
         category = 1;
       }
+      if (next == KeyboardKind.emoji && emojiCategory == 0 && recentEmojis.isEmpty) {
+        emojiCategory = 1;
+      }
     }
-    if (next != KeyboardKind.symbol) {
+    if (next != KeyboardKind.symbol && next != KeyboardKind.emoji) {
       symbolLocked = false;
     }
-    if (next == KeyboardKind.t9 || next == KeyboardKind.qwerty) {
+    var persistChineseSlot = false;
+    if (next == KeyboardKind.t9 ||
+        next == KeyboardKind.qwerty ||
+        next == KeyboardKind.handwriting) {
       _navStack.clear();
+      _handwritingTemporary = false;
       if (!preserveLanguage) {
         if (leavingComposing && snapshot.rawInput.isNotEmpty) {
           _flushComposing(commitRawForAscii: false);
@@ -469,8 +548,22 @@ class KeyboardController extends ChangeNotifier {
         english = false;
         if (_chinese != next) {
           _chinese = next;
-          _settingsStore.update((s) => s.copyWith(chineseSlot: next));
+          persistChineseSlot = true;
         }
+      }
+      if (next == KeyboardKind.handwriting) {
+        if (snapshot.rawInput.isNotEmpty) {
+          _flushComposing(commitRawForAscii: false);
+        }
+        _handwritingCandidates = const [];
+        // Preserve the user's current half/full handwriting mode when returning
+        // from temporary Symbol/Emoji/Number sub-panels; use default when entering fresh.
+        if (!returningFromSubPanel && previousKind != KeyboardKind.handwriting) {
+          _handwritingFullScreen = settings.handwriting.fullScreenDefault;
+        }
+      } else {
+        _handwritingFullScreen = false;
+        _handwritingCandidates = const [];
       }
       if (snapshot.mode['type'] != _mode['type']) {
         if (snapshot.rawInput.isNotEmpty) {
@@ -479,22 +572,166 @@ class KeyboardController extends ChangeNotifier {
         _poll?.cancel();
         snapshot = bridge.setMode(_mode);
       }
+    } else {
+      // Leaving temporarily for Symbol/Emoji/Number keeps `_handwritingFullScreen`
+      // remembered while `handwritingFullScreen` getter immediately returns false.
+      _handwritingCandidates = const [];
     }
     kind = next;
+    candidateSingleOnly = false;
     shiftMode = ShiftMode.off;
     _lastShiftTap = null;
     if (overlay != KeyboardOverlay.none) {
-      final wasResize = overlay == KeyboardOverlay.resizeMode;
+      if (overlay == KeyboardOverlay.voiceOverlay) {
+        unawaited(_voiceService.stopListening(commit: false));
+      }
       overlay = KeyboardOverlay.none;
-      if (wasResize) _syncNativeWindow();
     }
     _loadLayout();
+    if (persistChineseSlot) {
+      _settingsStore.update((s) => s.copyWith(chineseSlot: next));
+    }
+    if (wasFullHw != handwritingFullScreen ||
+        wasResize ||
+        previousKind == KeyboardKind.handwriting ||
+        next == KeyboardKind.handwriting) {
+      _syncNativeWindow();
+    }
+    notifyListeners();
+  }
+
+  /// Opens temporary handwriting lookup without replacing the user's persistent
+  /// Chinese keyboard slot; selecting a candidate automatically returns.
+  void openTemporaryHandwriting({bool clearComposing = false}) {
+    if (handwritingTemporary) {
+      popLayout();
+      return;
+    }
+    if (kind == KeyboardKind.handwriting && !_handwritingTemporary) {
+      // Already on the dedicated persistent handwriting keyboard.
+      setOverlay(KeyboardOverlay.none);
+      return;
+    }
+    final wasResize = overlay == KeyboardOverlay.resizeMode;
+    if (snapshot.rawInput.isNotEmpty) {
+      if (clearComposing) {
+        _poll?.cancel();
+        snapshot = bridge.handleInput({'kind': 'clear'});
+        editor.setComposingText('');
+      } else {
+        _flushComposing(commitRawForAscii: false);
+      }
+    }
+    _pushNavOrigin(kind, KeyboardKind.handwriting);
+    _handwritingTemporary = true;
+    _handwritingFullScreen = false;
+    _handwritingCandidates = const [];
+    _handwritingClearEpoch += 1;
+    kind = KeyboardKind.handwriting;
+    candidateSingleOnly = false;
+    overlay = KeyboardOverlay.none;
+    _loadLayout();
+    if (wasResize) _syncNativeWindow();
     notifyListeners();
   }
 
   void selectChineseSlot(KeyboardKind slot) {
-    if (slot != KeyboardKind.t9 && slot != KeyboardKind.qwerty) return;
+    if (slot != KeyboardKind.t9 &&
+        slot != KeyboardKind.qwerty &&
+        slot != KeyboardKind.handwriting) {
+      return;
+    }
+    _handwritingTemporary = false;
     switchLayout(slot, preserveLanguage: false, pushHistory: false);
+  }
+
+  void setHandwritingCandidates(List<HandwritingCandidate> candidates) {
+    _handwritingCandidates = List.unmodifiable(candidates);
+    notifyListeners();
+  }
+
+  void clearHandwriting() {
+    _handwritingCandidates = const [];
+    _handwritingClearEpoch += 1;
+    notifyListeners();
+  }
+
+  /// Called when the user immediately starts drawing the next character on a
+  /// clean canvas in persistent handwriting while previous candidates remain in
+  /// the CandidateBar: commits candidate #0 seamlessly so continuous writing flows.
+  void prepareNextHandwritingStroke() {
+    if (_handwritingCandidates.isEmpty) return;
+    if (!_handwritingTemporary) {
+      final text = _handwritingCandidates.first.text;
+      _handwritingCandidates = const [];
+      if (text.isNotEmpty) {
+        editor.commitText(text);
+        bridge.handleInput({'kind': 'commit_text', 'text': text});
+      }
+    } else {
+      _handwritingCandidates = const [];
+    }
+    notifyListeners();
+  }
+
+  void commitHandwritingCandidate(int index) {
+    if (index < 0 || index >= _handwritingCandidates.length) return;
+    final text = _handwritingCandidates[index].text;
+    final shouldReturn = _handwritingTemporary;
+    _handwritingCandidates = const [];
+    _handwritingClearEpoch += 1;
+    if (text.isNotEmpty) {
+      editor.performHaptic();
+      editor.commitText(text);
+      bridge.handleInput({'kind': 'commit_text', 'text': text});
+    }
+    if (shouldReturn) {
+      popLayout();
+      return;
+    }
+    notifyListeners();
+  }
+
+  void commitHandwritingText(String text) {
+    if (_handwritingCandidates.isNotEmpty) {
+      commitHandwritingCandidate(0);
+    } else {
+      _handwritingClearEpoch += 1;
+    }
+    if (text.isEmpty) return;
+    final action = symbolAction(text);
+    dispatch(action);
+  }
+
+  void dismissPredictions() {
+    if (snapshot.rawInput.isNotEmpty || snapshot.candidates.isEmpty) return;
+    _poll?.cancel();
+    _actionCandidateIndex = null;
+    snapshot = EngineSnapshot(
+      generation: snapshot.generation,
+      mode: snapshot.mode,
+      backendTag: 'idle',
+    );
+    if (overlay == KeyboardOverlay.candidateGrid) {
+      overlay = KeyboardOverlay.none;
+    }
+    notifyListeners();
+  }
+
+  @visibleForTesting
+  void setSnapshotForTest(EngineSnapshot next) {
+    snapshot = next;
+    notifyListeners();
+  }
+
+  void toggleHandwritingFullScreen() {
+    if (kind != KeyboardKind.handwriting) return;
+    if (isFloating) {
+      redockFloating();
+    }
+    _handwritingFullScreen = !_handwritingFullScreen;
+    _syncNativeWindow();
+    notifyListeners();
   }
 
   void selectEnglishSlot() {
@@ -506,9 +743,12 @@ class KeyboardController extends ChangeNotifier {
   }
 
   void popLayout() {
+    _handwritingTemporary = false;
     if (_navStack.isNotEmpty) {
       final previous = _navStack.removeLast();
-      final target = (previous == KeyboardKind.t9 || previous == KeyboardKind.qwerty)
+      final target = (previous == KeyboardKind.t9 ||
+              previous == KeyboardKind.qwerty ||
+              previous == KeyboardKind.handwriting)
           ? baseLayout
           : previous;
       switchLayout(target, preserveLanguage: true, pushHistory: false);
@@ -520,9 +760,115 @@ class KeyboardController extends ChangeNotifier {
   void resumeToBase() => popLayout();
 
   void toggleSymbolLock() {
-    if (kind != KeyboardKind.symbol) return;
+    if (kind != KeyboardKind.symbol && kind != KeyboardKind.emoji) return;
     symbolLocked = !symbolLocked;
     notifyListeners();
+  }
+
+  void toggleCandidateSingleOnly() {
+    candidateSingleOnly = !candidateSingleOnly;
+    if (candidateSingleOnly && snapshot.hasMoreSingles) {
+      input({'kind': 'load_more_singles'});
+    } else {
+      notifyListeners();
+    }
+  }
+
+  void toggleEmojiCandidates() {
+    final next = !settings.inputBehavior.enableEmojiCandidates;
+    _settingsStore.update(
+      (s) => s.copyWith(
+        inputBehavior: s.inputBehavior.copyWith(enableEmojiCandidates: next),
+      ),
+    );
+    showNotice(next ? '表情输入已开启' : '表情输入已关闭');
+  }
+
+  void togglePrediction() {
+    final next = !settings.inputBehavior.enablePrediction;
+    _settingsStore.update(
+      (s) => s.copyWith(
+        inputBehavior: s.inputBehavior.copyWith(enablePrediction: next),
+      ),
+    );
+    showNotice(next ? '候选预测已开启' : '候选预测已关闭');
+  }
+
+  void toggleCandidateComment() {
+    final next = !settings.inputBehavior.showCandidateComment;
+    _settingsStore.update(
+      (s) => s.copyWith(
+        inputBehavior: s.inputBehavior.copyWith(showCandidateComment: next),
+      ),
+    );
+    showNotice(next ? '候选注释已开启' : '候选注释已关闭');
+  }
+
+  void toggleHalfWidthPunctuation() {
+    final next = !settings.inputBehavior.halfWidthPunctuation;
+    _settingsStore.update(
+      (s) => s.copyWith(
+        inputBehavior: s.inputBehavior.copyWith(halfWidthPunctuation: next),
+      ),
+    );
+    showNotice(next ? '半角标点' : '全角标点');
+  }
+
+  void toggleAbbreviation() {
+    final next = !settings.inputBehavior.enableAbbreviation;
+    _settingsStore.update(
+      (s) => s.copyWith(
+        inputBehavior: s.inputBehavior.copyWith(enableAbbreviation: next),
+      ),
+    );
+    showNotice(next ? '首字母简拼已开启' : '首字母简拼已关闭');
+  }
+
+  void requestReloadEngine() {
+    if (onReloadEngineRequested != null) {
+      onReloadEngineRequested!.call();
+    } else {
+      reloadLexicon();
+    }
+    setOverlay(KeyboardOverlay.none);
+  }
+
+  void reloadLexicon({String? lexiconPath, String? emojiMapPath}) {
+    final ok = bridge.reloadLexicon(
+      lexiconPath: lexiconPath,
+      emojiMapPath: emojiMapPath,
+    );
+    if (ok) {
+      snapshot = bridge.setMode(_mode);
+      showNotice('引擎已重载');
+    }
+  }
+
+  /// Executes a single backspace step and reports whether editor text actually
+  /// changed / more text remains, so long-press repeat stops cleanly when empty.
+  Future<({bool deleted, bool hasMore})> backspaceStep({
+    bool giveHapticOnEmpty = true,
+  }) async {
+    if (snapshot.rawInput.isNotEmpty) {
+      editor.performHaptic();
+      input({'kind': 'backspace'});
+      return (deleted: true, hasMore: true);
+    }
+    final status = await editor.deleteSurroundingTextWithStatus();
+    if (status.deleted || giveHapticOnEmpty) {
+      editor.performHaptic();
+    }
+    if (status.deleted) {
+      final frame = bridge.handleInput({'kind': 'backspace'});
+      fastUs = frame.latencyUs;
+      snapshot = frame;
+      if (frame.candidates.isEmpty && overlay == KeyboardOverlay.candidateGrid) {
+        overlay = KeyboardOverlay.none;
+        candidateSingleOnly = false;
+      }
+      notifyListeners();
+    }
+    return status;
   }
 
   void toggleShift() {
@@ -567,11 +913,18 @@ class KeyboardController extends ChangeNotifier {
     if (next != KeyboardOverlay.textEditPanel) {
       _textEditSelecting = false;
     }
+    if (overlay == KeyboardOverlay.voiceOverlay && next != KeyboardOverlay.voiceOverlay) {
+      unawaited(_voiceService.stopListening(commit: false));
+    }
     final wasResize = overlay == KeyboardOverlay.resizeMode;
+    final wasFullHw = handwritingFullScreen;
     if (next != KeyboardOverlay.none &&
         next != KeyboardOverlay.candidateGrid &&
         snapshot.rawInput.isNotEmpty) {
       _flushComposing(commitRawForAscii: false);
+    }
+    if (next != KeyboardOverlay.candidateGrid) {
+      candidateSingleOnly = false;
     }
     overlay = next;
     final isResize = overlay == KeyboardOverlay.resizeMode;
@@ -579,7 +932,7 @@ class KeyboardController extends ChangeNotifier {
       _resizeBackupGeometry = null;
       unawaited(_settingsStore.flush());
     }
-    if (wasResize != isResize) {
+    if (wasResize != isResize || wasFullHw != handwritingFullScreen) {
       _syncNativeWindow();
     }
     notifyListeners();
@@ -624,6 +977,67 @@ class KeyboardController extends ChangeNotifier {
       _textEditSelecting = false;
       setOverlay(KeyboardOverlay.textEditPanel);
     }
+  }
+
+  void openVoiceOverlay() {
+    if (overlay == KeyboardOverlay.voiceOverlay) {
+      finishVoiceOverlay();
+      return;
+    }
+    if (snapshot.rawInput.isNotEmpty) {
+      _flushComposing(commitRawForAscii: false);
+    }
+    setOverlay(KeyboardOverlay.voiceOverlay);
+  }
+
+  void cancelVoiceOverlay() {
+    unawaited(_voiceService.stopListening(commit: false));
+    _voiceService.clearPartialText();
+    if (overlay == KeyboardOverlay.voiceOverlay) {
+      setOverlay(KeyboardOverlay.none);
+    }
+  }
+
+  void finishVoiceOverlay() {
+    final pending = _voiceService.partialText.trim();
+    if (_voiceService.isListening) {
+      unawaited(_voiceService.stopListening(commit: true));
+    } else if (pending.isNotEmpty) {
+      _voiceService.clearPartialText();
+      editor.commitText(pending);
+      setLeftContext(pending);
+    }
+    if (overlay == KeyboardOverlay.voiceOverlay) {
+      setOverlay(KeyboardOverlay.none);
+    }
+  }
+
+  void _onVoiceFinalText(String text) {
+    if (_disposed || text.isEmpty) return;
+    editor.commitText(text);
+    setLeftContext(text);
+    _voiceService.clearPartialText();
+    notifyListeners();
+  }
+
+  void _onVoiceCancelled() {
+    if (_disposed) return;
+    notifyListeners();
+  }
+
+  void clearEntireInputField() {
+    _poll?.cancel();
+    _actionCandidateIndex = null;
+    if (snapshot.rawInput.isNotEmpty) {
+      snapshot = bridge.handleInput({'kind': 'clear'});
+      editor.setComposingText('');
+    }
+    editor.clearAllText();
+    if (overlay == KeyboardOverlay.candidateGrid) {
+      overlay = KeyboardOverlay.none;
+    }
+    showNotice('已清空输入框');
+    notifyListeners();
   }
 
   void toggleTextEditSelection() {
@@ -783,11 +1197,28 @@ class KeyboardController extends ChangeNotifier {
   void executeTool(BoximeToolId tool) {
     editor.performHaptic();
     switch (tool) {
+      case BoximeToolId.undo:
+        if (snapshot.rawInput.isNotEmpty) {
+          input({'kind': 'clear'});
+          editor.setComposingText('');
+        } else {
+          editor.performTextEditCommand('undo');
+        }
+      case BoximeToolId.redo:
+        if (snapshot.rawInput.isNotEmpty) {
+          _flushComposing(commitRawForAscii: false);
+        }
+        editor.performTextEditCommand('redo');
       case BoximeToolId.layoutSwitch:
         if (english) {
           selectChineseSlot(_chinese);
         } else {
-          selectChineseSlot(_chinese == KeyboardKind.t9 ? KeyboardKind.qwerty : KeyboardKind.t9);
+          final nextSlot = switch (_chinese) {
+            KeyboardKind.t9 => KeyboardKind.qwerty,
+            KeyboardKind.qwerty => KeyboardKind.handwriting,
+            _ => KeyboardKind.t9,
+          };
+          selectChineseSlot(nextSlot);
         }
       case BoximeToolId.resize:
         enterResizeMode();
@@ -807,8 +1238,30 @@ class KeyboardController extends ChangeNotifier {
         } else {
           switchLayout(KeyboardKind.number);
         }
+      case BoximeToolId.emoji:
+        if (kind == KeyboardKind.emoji) {
+          popLayout();
+        } else {
+          switchLayout(KeyboardKind.emoji);
+        }
+      case BoximeToolId.emojiCandidates:
+        toggleEmojiCandidates();
+      case BoximeToolId.prediction:
+        togglePrediction();
+      case BoximeToolId.candidateComment:
+        toggleCandidateComment();
+      case BoximeToolId.halfWidthPunct:
+        toggleHalfWidthPunctuation();
+      case BoximeToolId.abbreviation:
+        toggleAbbreviation();
+      case BoximeToolId.reloadEngine:
+        requestReloadEngine();
       case BoximeToolId.theme:
-        cycleThemeStyle();
+        if (overlay == KeyboardOverlay.themePicker) {
+          setOverlay(KeyboardOverlay.none);
+        } else {
+          setOverlay(KeyboardOverlay.themePicker);
+        }
       case BoximeToolId.settings:
         setOverlay(KeyboardOverlay.none);
         editor.openSettingsApp();
@@ -822,9 +1275,9 @@ class KeyboardController extends ChangeNotifier {
       case BoximeToolId.textEdit:
         toggleTextEditPanel();
       case BoximeToolId.voice:
-        showNotice('离线语音输入将在下一阶段接入');
+        openVoiceOverlay();
       case BoximeToolId.handwriting:
-        showNotice('手写输入将在下一阶段接入');
+        openTemporaryHandwriting();
     }
   }
 
@@ -1037,12 +1490,13 @@ class KeyboardController extends ChangeNotifier {
   }
 
   void selectSymbol(String text) {
-    recent
+    final list = kind == KeyboardKind.emoji ? recentEmojis : recent;
+    list
       ..remove(text)
       ..insert(0, text);
-    if (recent.length > 50) recent.removeLast();
+    if (list.length > 50) list.removeLast();
     dispatch(symbolAction(text));
-    if (!symbolLocked && kind == KeyboardKind.symbol) {
+    if (!symbolLocked && (kind == KeyboardKind.symbol || kind == KeyboardKind.emoji)) {
       popLayout();
     }
   }
@@ -1074,7 +1528,11 @@ class KeyboardController extends ChangeNotifier {
         english = !english;
         switchLayout(baseLayout, preserveLanguage: true, pushHistory: false);
       case 'select_category':
-        category = action.value as int;
+        if (kind == KeyboardKind.emoji) {
+          emojiCategory = action.value as int;
+        } else {
+          category = action.value as int;
+        }
         notifyListeners();
       case 'shift':
         toggleShift();
@@ -1095,6 +1553,7 @@ class KeyboardController extends ChangeNotifier {
     _actionCandidateIndex = null;
     if (overlay == KeyboardOverlay.toolDrawer ||
         overlay == KeyboardOverlay.toolbarCustomize ||
+        overlay == KeyboardOverlay.themePicker ||
         overlay == KeyboardOverlay.clipboardPanel ||
         overlay == KeyboardOverlay.phrasePanel ||
         overlay == KeyboardOverlay.textEditPanel) {
@@ -1140,6 +1599,7 @@ class KeyboardController extends ChangeNotifier {
     if (frame.candidates.isEmpty || kindTag == 'select_candidate' || !isComposingLayout) {
       if (overlay == KeyboardOverlay.candidateGrid) {
         overlay = KeyboardOverlay.none;
+        candidateSingleOnly = false;
       }
     }
     notifyListeners();
@@ -1187,11 +1647,30 @@ class KeyboardController extends ChangeNotifier {
     notifyListeners();
   }
 
+  void onSessionHidden() {
+    _poll?.cancel();
+    _actionCandidateIndex = null;
+    _textEditSelecting = false;
+    if (overlay == KeyboardOverlay.voiceOverlay) {
+      unawaited(_voiceService.stopListening(commit: false));
+    }
+    if (overlay == KeyboardOverlay.resizeMode) {
+      _resizeBackupGeometry = null;
+      overlay = KeyboardOverlay.none;
+    }
+    if (_handwritingFullScreen) {
+      _handwritingFullScreen = kind == KeyboardKind.handwriting &&
+          settings.handwriting.fullScreenDefault;
+    }
+    _handwritingCandidates = const [];
+    _handwritingClearEpoch += 1;
+    notifyListeners();
+  }
+
   void resetSession({bool clearEditorComposing = false, String? leftContext}) {
     _poll?.cancel();
     _actionCandidateIndex = null;
     _textEditSelecting = false;
-    final wasResize = overlay == KeyboardOverlay.resizeMode;
     if (clearEditorComposing && snapshot.rawInput.isNotEmpty) {
       editor.setComposingText('');
     }
@@ -1201,13 +1680,16 @@ class KeyboardController extends ChangeNotifier {
     }
     snapshot = EngineSnapshot(mode: _mode);
     overlay = KeyboardOverlay.none;
+    candidateSingleOnly = false;
     shiftMode = ShiftMode.off;
     _lastShiftTap = null;
     symbolLocked = false;
+    _handwritingCandidates = const [];
+    _handwritingClearEpoch += 1;
     fastUs = 0;
-    if (wasResize) {
-      _syncNativeWindow();
-    }
+    // Always resync native window state when a new editor session starts so
+    // full-screen handwriting or resize state can never drift from Android IMS.
+    _syncNativeWindow();
     notifyListeners();
   }
 
@@ -1224,6 +1706,10 @@ class KeyboardController extends ChangeNotifier {
     if (_ownsClipboardStore) _clipboardStore.dispose();
     if (_ownsPhraseStore) _phraseStore.dispose();
     if (_ownsSmsCodeStore) _smsCodeStore.dispose();
+    _handwritingService.removeListener(_onAuxStoreChanged);
+    _voiceService.removeListener(_onAuxStoreChanged);
+    if (_ownsHandwritingService) _handwritingService.dispose();
+    if (_ownsVoiceService) _voiceService.dispose();
     bridge.dispose();
     super.dispose();
   }

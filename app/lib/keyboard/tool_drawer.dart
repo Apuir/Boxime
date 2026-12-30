@@ -1,31 +1,40 @@
 import 'package:flutter/material.dart';
 
+import '../ffi/boxime_ffi.dart';
+import '../models/custom_theme.dart';
 import '../models/layout.dart';
 import '../models/settings.dart';
 import 'keyboard_controller.dart';
 import 'tool_metadata.dart';
 
-/// Smooth vertically scrollable expanded tool panel occupying the key grid area.
-/// Preserves the active language and keyboard slot when opened and dismissed.
+/// Expanded tool drawer modeled on a clean 4-column card grid: exposes every
+/// keyboard tool and live toggle directly so users never need to pin an item
+/// first just to toggle it once.
 class ToolDrawerView extends StatelessWidget {
   final KeyboardController controller;
 
   const ToolDrawerView(this.controller, {super.key});
 
   static const _drawerTools = <BoximeToolId>[
+    BoximeToolId.emoji,
+    BoximeToolId.handwriting,
     BoximeToolId.resize,
     BoximeToolId.floating,
     BoximeToolId.oneHanded,
-    BoximeToolId.symbol,
-    BoximeToolId.number,
     BoximeToolId.theme,
+    BoximeToolId.emojiCandidates,
+    BoximeToolId.prediction,
+    BoximeToolId.candidateComment,
+    BoximeToolId.halfWidthPunct,
+    BoximeToolId.abbreviation,
     BoximeToolId.clipboard,
     BoximeToolId.phrases,
     BoximeToolId.textEdit,
     BoximeToolId.voice,
-    BoximeToolId.handwriting,
+    BoximeToolId.undo,
+    BoximeToolId.redo,
+    BoximeToolId.reloadEngine,
     BoximeToolId.settings,
-    BoximeToolId.dismiss,
   ];
 
   @override
@@ -33,52 +42,64 @@ class ToolDrawerView extends StatelessWidget {
     final p = controller.palette;
     return LayoutBuilder(
       builder: (_, box) {
-        final compact = box.maxHeight < 200;
-        final columns = box.maxWidth >= 420 ? 5 : 4;
-        final itemHeight = compact ? 54.0 : 64.0;
-        return SingleChildScrollView(
-          physics: const ClampingScrollPhysics(),
-          padding: EdgeInsets.fromLTRB(10, compact ? 4 : 8, 10, 10),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              _LayoutSlotStrip(controller: controller, compact: compact),
-              SizedBox(height: compact ? 8 : 10),
-              GridView.builder(
-                shrinkWrap: true,
-                physics: const NeverScrollableScrollPhysics(),
-                itemCount: _drawerTools.length,
-                gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                  crossAxisCount: columns,
-                  mainAxisExtent: itemHeight,
-                  mainAxisSpacing: 8,
-                  crossAxisSpacing: 8,
-                ),
-                itemBuilder: (_, index) {
-                  final tool = _drawerTools[index];
-                  final spec = describeTool(tool, controller);
-                  final bg = spec.active ? p.accent : p.keyBg;
-                  final fg = spec.active ? p.accentText : p.keyText;
-                  final muted = !tool.implemented && !spec.active;
-                  return Tooltip(
-                    message: spec.tooltip,
-                    child: Material(
-                      color: bg,
-                      borderRadius: BorderRadius.circular(p.cornerRadiusDp),
+        final compact = box.maxHeight < 210;
+        final columns = box.maxWidth >= 440 ? 5 : 4;
+        final gap = compact ? 8.0 : 10.0;
+        final hPad = compact ? 10.0 : 14.0;
+        final cardRadius = p.cornerRadiusDp.clamp(10.0, 16.0);
+        final itemHeight = compact ? 54.0 : 66.0;
+        return ScrollConfiguration(
+          behavior: ScrollConfiguration.of(context).copyWith(scrollbars: false),
+          child: SingleChildScrollView(
+            physics: const ClampingScrollPhysics(),
+            padding: EdgeInsets.fromLTRB(hPad, compact ? 4 : 8, hPad, 12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                _LayoutSlotStrip(controller: controller, compact: compact, radius: cardRadius),
+                SizedBox(height: gap),
+                GridView.builder(
+                  shrinkWrap: true,
+                  physics: const NeverScrollableScrollPhysics(),
+                  itemCount: _drawerTools.length,
+                  gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                    crossAxisCount: columns,
+                    mainAxisExtent: itemHeight,
+                    mainAxisSpacing: gap,
+                    crossAxisSpacing: gap,
+                  ),
+                  itemBuilder: (_, index) {
+                    final tool = _drawerTools[index];
+                    final spec = describeTool(tool, controller);
+                    final active = spec.active;
+                    final cardBg = active
+                        ? Color.alphaBlend(p.accent.withValues(alpha: 0.12), p.keyBg)
+                        : p.keyBg;
+                    final contentColor = active ? p.accent : p.keyText;
+                    final borderColor = active
+                        ? p.accent.withValues(alpha: 0.55)
+                        : p.keyShadow.withValues(alpha: 0.22);
+                    return Material(
+                      key: ValueKey('drawer_tool_${tool.wire}'),
+                      color: cardBg,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(cardRadius),
+                        side: BorderSide(color: borderColor, width: active ? 1.2 : 0.6),
+                      ),
                       child: InkWell(
                         onTap: () => controller.executeTool(tool),
-                        borderRadius: BorderRadius.circular(p.cornerRadiusDp),
+                        borderRadius: BorderRadius.circular(cardRadius),
                         child: Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
+                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
                           child: Column(
                             mainAxisAlignment: MainAxisAlignment.center,
                             children: [
                               Icon(
                                 spec.icon,
-                                size: compact ? 19 : 22,
-                                color: muted ? p.hintText.withValues(alpha: 0.72) : fg,
+                                size: compact ? 20 : 23,
+                                color: contentColor,
                               ),
-                              const SizedBox(height: 3),
+                              const SizedBox(height: 5),
                               FittedBox(
                                 fit: BoxFit.scaleDown,
                                 child: Text(
@@ -86,8 +107,8 @@ class ToolDrawerView extends StatelessWidget {
                                   maxLines: 1,
                                   style: TextStyle(
                                     fontSize: compact ? 11 : 12,
-                                    fontWeight: spec.active ? FontWeight.w700 : FontWeight.w500,
-                                    color: muted ? p.hintText.withValues(alpha: 0.72) : fg,
+                                    fontWeight: active ? FontWeight.w600 : FontWeight.w500,
+                                    color: contentColor,
                                   ),
                                 ),
                               ),
@@ -95,11 +116,11 @@ class ToolDrawerView extends StatelessWidget {
                           ),
                         ),
                       ),
-                    ),
-                  );
-                },
-              ),
-            ],
+                    );
+                  },
+                ),
+              ],
+            ),
           ),
         );
       },
@@ -110,14 +131,20 @@ class ToolDrawerView extends StatelessWidget {
 class _LayoutSlotStrip extends StatelessWidget {
   final KeyboardController controller;
   final bool compact;
+  final double radius;
 
-  const _LayoutSlotStrip({required this.controller, required this.compact});
+  const _LayoutSlotStrip({
+    required this.controller,
+    required this.compact,
+    required this.radius,
+  });
 
   @override
   Widget build(BuildContext context) {
     final p = controller.palette;
     final t9Active = !controller.english && controller.chineseSlot == KeyboardKind.t9;
     final qwertyActive = !controller.english && controller.chineseSlot == KeyboardKind.qwerty;
+    final hwActive = !controller.english && controller.chineseSlot == KeyboardKind.handwriting;
     final enActive = controller.english;
 
     Widget slotButton({
@@ -126,13 +153,25 @@ class _LayoutSlotStrip extends StatelessWidget {
       required bool selected,
       required VoidCallback onTap,
     }) {
+      final bg = selected
+          ? Color.alphaBlend(p.accent.withValues(alpha: 0.14), p.keyBg)
+          : p.functionKeyBg;
+      final fg = selected ? p.accent : p.keyText;
       return Expanded(
         child: Material(
-          color: selected ? p.accent : p.functionKeyBg,
-          borderRadius: BorderRadius.circular(p.cornerRadiusDp),
+          color: bg,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(radius.clamp(8.0, 12.0)),
+            side: BorderSide(
+              color: selected
+                  ? p.accent.withValues(alpha: 0.6)
+                  : p.keyShadow.withValues(alpha: 0.2),
+              width: selected ? 1.2 : 0.6,
+            ),
+          ),
           child: InkWell(
             onTap: onTap,
-            borderRadius: BorderRadius.circular(p.cornerRadiusDp),
+            borderRadius: BorderRadius.circular(radius.clamp(8.0, 12.0)),
             child: SizedBox(
               height: compact ? 34 : 38,
               child: Padding(
@@ -142,14 +181,14 @@ class _LayoutSlotStrip extends StatelessWidget {
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Icon(icon, size: 16, color: selected ? p.accentText : p.keyText),
+                      Icon(icon, size: 16, color: fg),
                       const SizedBox(width: 5),
                       Text(
                         label,
                         style: TextStyle(
                           fontSize: 13,
                           fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-                          color: selected ? p.accentText : p.keyText,
+                          color: fg,
                         ),
                       ),
                     ],
@@ -166,21 +205,28 @@ class _LayoutSlotStrip extends StatelessWidget {
       children: [
         slotButton(
           icon: Icons.dialpad_rounded,
-          label: '中文九键',
+          label: '九键',
           selected: t9Active,
           onTap: () => controller.selectChineseSlot(KeyboardKind.t9),
         ),
         const SizedBox(width: 8),
         slotButton(
           icon: Icons.keyboard_outlined,
-          label: '中文26键',
+          label: '26键',
           selected: qwertyActive,
           onTap: () => controller.selectChineseSlot(KeyboardKind.qwerty),
         ),
         const SizedBox(width: 8),
         slotButton(
+          icon: Icons.draw_outlined,
+          label: '手写',
+          selected: hwActive,
+          onTap: () => controller.selectChineseSlot(KeyboardKind.handwriting),
+        ),
+        const SizedBox(width: 8),
+        slotButton(
           icon: Icons.abc_rounded,
-          label: '英文键盘',
+          label: '英文',
           selected: enActive,
           onTap: controller.selectEnglishSlot,
         ),
@@ -196,18 +242,25 @@ class ToolbarCustomizeView extends StatelessWidget {
   const ToolbarCustomizeView(this.controller, {super.key});
 
   static const _customizablePool = <BoximeToolId>[
-    BoximeToolId.layoutSwitch,
+    BoximeToolId.undo,
+    BoximeToolId.redo,
+    BoximeToolId.textEdit,
     BoximeToolId.clipboard,
     BoximeToolId.phrases,
-    BoximeToolId.textEdit,
+    BoximeToolId.emoji,
+    BoximeToolId.emojiCandidates,
+    BoximeToolId.prediction,
+    BoximeToolId.candidateComment,
+    BoximeToolId.halfWidthPunct,
+    BoximeToolId.abbreviation,
+    BoximeToolId.handwriting,
+    BoximeToolId.voice,
+    BoximeToolId.layoutSwitch,
     BoximeToolId.resize,
     BoximeToolId.floating,
     BoximeToolId.oneHanded,
-    BoximeToolId.symbol,
-    BoximeToolId.number,
     BoximeToolId.theme,
-    BoximeToolId.voice,
-    BoximeToolId.handwriting,
+    BoximeToolId.reloadEngine,
     BoximeToolId.settings,
   ];
 
@@ -221,7 +274,7 @@ class ToolbarCustomizeView extends StatelessWidget {
     ];
 
     return Padding(
-      padding: const EdgeInsets.fromLTRB(10, 4, 10, 8),
+      padding: const EdgeInsets.fromLTRB(12, 4, 12, 10),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -231,7 +284,7 @@ class ToolbarCustomizeView extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  '已置顶（长按或拖动排序 · ${pinned.length}/${ToolbarSettings.maxPinnedCount}）',
+                  '已固定 (${pinned.length}/${ToolbarSettings.maxPinnedCount})',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: p.hintText),
@@ -305,7 +358,7 @@ class ToolbarCustomizeView extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  '可添加工具',
+                  '可添加',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: p.hintText),
@@ -384,6 +437,194 @@ class _AddToolChip extends StatelessWidget {
             ),
           ),
         ),
+      ),
+    );
+  }
+}
+
+/// Visual in-keyboard theme selector allowing direct preview and selection of
+/// all built-in and custom themes plus Light/Dark/System mode.
+class ThemePickerView extends StatelessWidget {
+  final KeyboardController controller;
+
+  const ThemePickerView(this.controller, {super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final p = controller.palette;
+    final s = controller.settings;
+    final allIds = [
+      ...BuiltinThemePresets.allIds,
+      for (final custom in s.customThemes) custom.id,
+    ];
+
+    return Padding(
+      key: const Key('theme_picker_panel'),
+      padding: const EdgeInsets.fromLTRB(12, 4, 12, 10),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              for (final mode in BoximeThemeMode.values) ...[
+                Expanded(
+                  child: Material(
+                    color: s.darkMode == mode
+                        ? Color.alphaBlend(p.accent.withValues(alpha: 0.14), p.keyBg)
+                        : p.functionKeyBg,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(10),
+                      side: BorderSide(
+                        color: s.darkMode == mode
+                            ? p.accent.withValues(alpha: 0.6)
+                            : Colors.transparent,
+                        width: 1.2,
+                      ),
+                    ),
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(10),
+                      onTap: () {
+                        controller.editor.performHaptic();
+                        controller.setThemeMode(mode);
+                      },
+                      child: SizedBox(
+                        height: 34,
+                        child: Center(
+                          child: Text(
+                            mode.label,
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight:
+                                  s.darkMode == mode ? FontWeight.w700 : FontWeight.w500,
+                              color: s.darkMode == mode ? p.accent : p.keyText,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                if (mode != BoximeThemeMode.dark) const SizedBox(width: 8),
+              ],
+            ],
+          ),
+          const SizedBox(height: 10),
+          Expanded(
+            child: LayoutBuilder(
+              builder: (_, box) {
+                final columns = box.maxWidth >= 420 ? 4 : 3;
+                return GridView.builder(
+                  padding: EdgeInsets.zero,
+                  physics: const ClampingScrollPhysics(),
+                  itemCount: allIds.length,
+                  gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                    crossAxisCount: columns,
+                    mainAxisExtent: 64,
+                    mainAxisSpacing: 8,
+                    crossAxisSpacing: 8,
+                  ),
+                  itemBuilder: (_, idx) {
+                    final id = allIds[idx];
+                    final selected = controller.selectedThemeId == id;
+                    final label = BuiltinThemePresets.labelFor(id, s.customThemes);
+                    final preview = BuiltinThemePresets.resolve(
+                      themeId: id,
+                      dark: controller.dark,
+                      seedArgb: controller.hostMetrics.dynamicSeedArgb,
+                      customThemes: s.customThemes,
+                      nativePalette: (st, d, {int seed = dynamicSeed}) =>
+                          controller.bridge.palette(st, d, seed: seed),
+                    );
+                    return Material(
+                      key: ValueKey('theme_pick_$id'),
+                      color: preview.keyboardBg,
+                      borderRadius: BorderRadius.circular(12),
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(12),
+                        onTap: () {
+                          controller.editor.performHaptic();
+                          controller.selectThemeById(id);
+                        },
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(
+                              color: selected
+                                  ? p.accent
+                                  : p.hintText.withValues(alpha: 0.28),
+                              width: selected ? 2.0 : 0.9,
+                            ),
+                          ),
+                          child: Column(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: Text(
+                                      label,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w600,
+                                        color: preview.keyText,
+                                      ),
+                                    ),
+                                  ),
+                                  if (selected)
+                                    Icon(Icons.check_circle_rounded, size: 15, color: p.accent),
+                                ],
+                              ),
+                              Row(
+                                children: [
+                                  Expanded(
+                                    flex: 3,
+                                    child: Container(
+                                      height: 14,
+                                      decoration: BoxDecoration(
+                                        color: preview.keyBg,
+                                        borderRadius: BorderRadius.circular(4),
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 4),
+                                  Expanded(
+                                    flex: 2,
+                                    child: Container(
+                                      height: 14,
+                                      decoration: BoxDecoration(
+                                        color: preview.functionKeyBg,
+                                        borderRadius: BorderRadius.circular(4),
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 4),
+                                  Expanded(
+                                    flex: 2,
+                                    child: Container(
+                                      height: 14,
+                                      decoration: BoxDecoration(
+                                        color: preview.accent,
+                                        borderRadius: BorderRadius.circular(4),
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    );
+                  },
+                );
+              },
+            ),
+          ),
+        ],
       ),
     );
   }

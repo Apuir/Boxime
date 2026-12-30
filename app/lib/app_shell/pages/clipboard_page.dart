@@ -131,7 +131,6 @@ class _ClipboardSettingsPageState extends State<ClipboardSettingsPage> {
                         children: [
                           SwitchListTile.adaptive(
                             title: const Text('记录剪贴板历史'),
-                            subtitle: const Text('自动过滤带系统密码/敏感标记的内容，不写入历史'),
                             value: clipCfg.enabled,
                             onChanged: (v) => widget.settingsStore.update(
                               (cur) => cur.copyWith(clipboard: cur.clipboard.copyWith(enabled: v)),
@@ -139,8 +138,7 @@ class _ClipboardSettingsPageState extends State<ClipboardSettingsPage> {
                           ),
                           const Divider(height: 1),
                           ListTile(
-                            title: const Text('普通记录条数上限'),
-                            subtitle: const Text('置顶收藏不占上限额度'),
+                            title: const Text('记录条数上限'),
                             trailing: DropdownButton<int>(
                               value: _closest(clipCfg.maxItems, const [30, 50, 100, 200]),
                               underline: const SizedBox.shrink(),

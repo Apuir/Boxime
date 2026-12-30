@@ -2,6 +2,7 @@
 //! Key widths and row insets are fractions of the full keyboard width.
 
 pub mod bottom_row;
+pub mod emojis;
 pub mod gesture;
 pub mod keyboards;
 mod symbols;

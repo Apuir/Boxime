@@ -28,16 +28,16 @@ class PreeditStrip extends StatelessWidget {
         alignment: Alignment.bottomLeft,
         child: Container(
           margin: const EdgeInsets.only(left: 8, bottom: 3, right: 8),
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+          padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 3),
           decoration: BoxDecoration(
             color: p.keyBg,
-            borderRadius: BorderRadius.circular(10),
-            border: Border.all(color: p.keyShadow.withValues(alpha: 0.45), width: 0.8),
+            borderRadius: BorderRadius.circular(11),
+            border: Border.all(color: p.keyShadow.withValues(alpha: 0.35), width: 0.7),
             boxShadow: [
               BoxShadow(
-                color: Colors.black.withValues(alpha: 0.10),
-                blurRadius: 4,
-                offset: const Offset(0, 1),
+                color: Colors.black.withValues(alpha: 0.14),
+                blurRadius: 6,
+                offset: const Offset(0, 1.5),
               ),
             ],
           ),
@@ -59,7 +59,7 @@ class PreeditStrip extends StatelessWidget {
             ),
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: const TextStyle(fontSize: 13.5, height: 1.15, letterSpacing: 0.2),
+            style: const TextStyle(fontSize: 14, height: 1.15, letterSpacing: 0.25),
           ),
         ),
       ),
@@ -108,53 +108,67 @@ class _CandidateBarState extends State<CandidateBar> {
         ? (candidate.comment?.isNotEmpty == true ? candidate.comment : candidate.pinyin)
         : null;
     final displayText = behavior.showCandidateIndex ? '${index + 1}. ${candidate.text}' : candidate.text;
-    return InkWell(
-      onTap: () => c.dispatch(KeyAction.input('select_candidate', {'index': index})),
-      onLongPress: () => c.openCandidateActions(index),
-      child: Container(
-        alignment: Alignment.center,
-        constraints: const BoxConstraints(minWidth: 44),
-        padding: EdgeInsets.symmetric(horizontal: c.expanded ? 5 : 10),
-        decoration: BoxDecoration(
-          color: index == 0 ? p.keyBg : null,
-          borderRadius: BorderRadius.circular(p.cornerRadiusDp),
-          border: behavior.showCandidateBorder
-              ? Border.all(color: p.keyShadow.withValues(alpha: 0.45), width: 0.8)
-              : null,
-        ),
-        child: FittedBox(
-          fit: BoxFit.scaleDown,
-          child: annotation != null && annotation.isNotEmpty
-              ? Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
+    final chipRadius = BorderRadius.circular(c.expanded ? p.cornerRadiusDp : 11);
+    final chipBg = c.expanded
+        ? p.keyBg
+        : (index == 0 ? p.keyBg : p.functionKeyBg.withValues(alpha: 0.85));
+    return Padding(
+      padding: EdgeInsets.symmetric(
+        horizontal: c.expanded ? 3 : 3,
+        vertical: c.expanded ? 3 : 2,
+      ),
+      child: Material(
+        color: chipBg,
+        borderRadius: chipRadius,
+        child: InkWell(
+          borderRadius: chipRadius,
+          onTap: () => c.dispatch(KeyAction.input('select_candidate', {'index': index})),
+          onLongPress: () => c.openCandidateActions(index),
+          child: Container(
+            alignment: Alignment.center,
+            constraints: BoxConstraints(minWidth: c.expanded ? 0 : 42),
+            padding: EdgeInsets.symmetric(horizontal: c.expanded ? 6 : 11),
+            decoration: BoxDecoration(
+              borderRadius: chipRadius,
+              border: behavior.showCandidateBorder
+                  ? Border.all(color: p.keyShadow.withValues(alpha: 0.45), width: 0.8)
+                  : null,
+            ),
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: annotation != null && annotation.isNotEmpty
+                  ? Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          displayText,
+                          style: TextStyle(
+                            fontSize: behavior.candidateFontSizeSp * 0.9,
+                            fontWeight: index == 0 ? FontWeight.w600 : FontWeight.w400,
+                            color: p.keyText,
+                            height: 1.05,
+                          ),
+                        ),
+                        Text(
+                          annotation,
+                          style: TextStyle(
+                            fontSize: 10,
+                            color: p.hintText,
+                            height: 1.0,
+                          ),
+                        ),
+                      ],
+                    )
+                  : Text(
                       displayText,
                       style: TextStyle(
-                        fontSize: behavior.candidateFontSizeSp * 0.9,
+                        fontSize: behavior.candidateFontSizeSp,
                         fontWeight: index == 0 ? FontWeight.w600 : FontWeight.w400,
                         color: p.keyText,
-                        height: 1.05,
                       ),
                     ),
-                    Text(
-                      annotation,
-                      style: TextStyle(
-                        fontSize: 10,
-                        color: p.hintText,
-                        height: 1.0,
-                      ),
-                    ),
-                  ],
-                )
-              : Text(
-                  displayText,
-                  style: TextStyle(
-                    fontSize: behavior.candidateFontSizeSp,
-                    fontWeight: index == 0 ? FontWeight.w600 : FontWeight.w400,
-                    color: p.keyText,
-                  ),
-                ),
+            ),
+          ),
         ),
       ),
     );
@@ -170,49 +184,143 @@ class _CandidateBarState extends State<CandidateBar> {
     if (c.overlay == KeyboardOverlay.toolbarCustomize) {
       return _ToolbarCustomizeHeader(c, barHeight: bh);
     }
+    if (c.overlay == KeyboardOverlay.themePicker) {
+      return _ThemePickerHeader(c, barHeight: bh);
+    }
     if (c.overlay == KeyboardOverlay.clipboardPanel || c.overlay == KeyboardOverlay.phrasePanel) {
       return _ClipboardPhraseHeader(c, barHeight: bh);
     }
     if (c.overlay == KeyboardOverlay.textEditPanel) {
       return _TextEditHeader(c, barHeight: bh);
     }
-    if (c.kind == KeyboardKind.symbol) {
-      return _SymbolToolbar(c, showTelemetry: widget.showTelemetry, barHeight: bh);
+    if (c.overlay == KeyboardOverlay.voiceOverlay) {
+      return _VoiceHeader(c, barHeight: bh);
     }
-    if (c.kind == KeyboardKind.number) {
-      return _NumberToolbar(c, showTelemetry: widget.showTelemetry, barHeight: bh);
+    if (c.kind == KeyboardKind.symbol || c.kind == KeyboardKind.emoji) {
+      return _SymbolToolbar(c, barHeight: bh);
     }
-    final s = c.snapshot;
-    final p = c.palette;
-    final count = s.candidates.length;
-    const physics = AlwaysScrollableScrollPhysics(parent: ClampingScrollPhysics());
-    return Column(children: [
-      SizedBox(
+    if (c.kind == KeyboardKind.handwriting && c.handwritingCandidates.isNotEmpty) {
+      return SizedBox(
         height: bh,
         child: Padding(
           padding: EdgeInsets.symmetric(vertical: vPad, horizontal: 7),
-          child: count > 0 ? _composingRow(count, physics) : _idleToolbar(p),
+          child: _handwritingCandidateRow(c.palette),
         ),
+      );
+    }
+    final s = c.snapshot;
+    final p = c.palette;
+    final count = c.isComposingLayout ? s.candidates.length : 0;
+    const physics = AlwaysScrollableScrollPhysics(parent: ClampingScrollPhysics());
+    if (c.expanded && count > 0) {
+      return _ExpandedCandidatePanel(
+        controller: c,
+        onLoadMore: () {
+          if (c.snapshot.hasMoreSingles) {
+            c.input({'kind': 'load_more_singles'});
+          }
+        },
+      );
+    }
+    return SizedBox(
+      height: bh,
+      child: Padding(
+        padding: EdgeInsets.symmetric(vertical: vPad, horizontal: 7),
+        child: count > 0 ? _composingRow(count, physics) : _idleToolbar(p),
       ),
-      if (c.expanded && count > 0)
+    );
+  }
+
+  Widget _handwritingCandidateRow(ThemePalette p) {
+    final items = c.handwritingCandidates;
+    final behavior = c.settings.inputBehavior;
+    return Row(
+      key: const Key('handwriting_candidate_row'),
+      children: [
         Expanded(
-          child: LayoutBuilder(
-            builder: (_, bounds) => NotificationListener<ScrollNotification>(
-              onNotification: _scroll,
-              child: GridView.builder(
-                physics: physics,
-                padding: EdgeInsets.zero,
-                gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                  crossAxisCount: 5,
-                  mainAxisExtent: bounds.maxHeight / 5,
+          child: ListView.separated(
+            scrollDirection: Axis.horizontal,
+            padding: EdgeInsets.zero,
+            itemCount: items.length,
+            separatorBuilder: (_, _) => const SizedBox(width: 4),
+            itemBuilder: (_, i) {
+              final item = items[i];
+              final hasPinyin = item.pinyin.isNotEmpty;
+              final chipRadius = BorderRadius.circular(11);
+              return Material(
+                color: i == 0 ? p.keyBg : p.functionKeyBg.withValues(alpha: 0.85),
+                borderRadius: chipRadius,
+                child: InkWell(
+                  key: Key('hw_cand_$i'),
+                  onTap: () => c.commitHandwritingCandidate(i),
+                  borderRadius: chipRadius,
+                  child: Container(
+                    alignment: Alignment.center,
+                    constraints: const BoxConstraints(minWidth: 48),
+                    padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 2),
+                    decoration: BoxDecoration(
+                      borderRadius: chipRadius,
+                      border: behavior.showCandidateBorder
+                          ? Border.all(color: p.keyShadow.withValues(alpha: 0.45), width: 0.8)
+                          : null,
+                    ),
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: hasPinyin
+                          ? Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Text(
+                                  item.pinyin,
+                                  style: TextStyle(
+                                    fontSize: 10.5,
+                                    color: i == 0 ? p.accent : p.hintText,
+                                    fontWeight: FontWeight.w600,
+                                    height: 1.0,
+                                  ),
+                                ),
+                                const SizedBox(height: 1),
+                                Text(
+                                  item.text,
+                                  style: TextStyle(
+                                    fontSize: behavior.candidateFontSizeSp * 0.94,
+                                    fontWeight: i == 0 ? FontWeight.w600 : FontWeight.w400,
+                                    color: p.keyText,
+                                    height: 1.08,
+                                  ),
+                                ),
+                              ],
+                            )
+                          : Text(
+                              item.text,
+                              style: TextStyle(
+                                fontSize: behavior.candidateFontSizeSp,
+                                fontWeight: i == 0 ? FontWeight.w600 : FontWeight.w400,
+                                color: p.keyText,
+                              ),
+                            ),
+                    ),
+                  ),
                 ),
-                itemCount: count,
-                itemBuilder: (_, i) => _candidate(i),
-              ),
-            ),
+              );
+            },
           ),
         ),
-    ]);
+        Container(
+          width: 1,
+          height: 20,
+          margin: const EdgeInsets.symmetric(horizontal: 5),
+          color: p.hintText.withValues(alpha: 0.22),
+        ),
+        _BarCircleButton(
+          key: const Key('hw_clear_candidates_btn'),
+          palette: p,
+          icon: Icons.close_rounded,
+          tooltip: '清空笔迹与候选',
+          onTap: c.clearHandwriting,
+        ),
+      ],
+    );
   }
 
   Widget _composingRow(int count, ScrollPhysics physics) {
@@ -259,6 +367,7 @@ class _CandidateBarState extends State<CandidateBar> {
         ],
       );
     }
+    final isPredictionBar = s.rawInput.isEmpty && count > 0;
     return Row(children: [
       Expanded(
         child: !c.expanded
@@ -301,12 +410,28 @@ class _CandidateBarState extends State<CandidateBar> {
             style: TextStyle(color: p.accentText, fontSize: 11, fontWeight: FontWeight.bold),
           ),
         ),
-      IconButton(
-        tooltip: c.expanded ? '收起候选词' : '展开全部候选词',
-        onPressed: () => c.expand(!c.expanded),
-        color: p.keyText,
-        icon: Icon(c.expanded ? Icons.expand_less : Icons.expand_more),
+      Container(
+        width: 1,
+        height: 20,
+        margin: const EdgeInsets.symmetric(horizontal: 5),
+        color: p.hintText.withValues(alpha: 0.22),
       ),
+      if (isPredictionBar && !c.expanded)
+        _BarCircleButton(
+          key: const Key('prediction_dismiss_btn'),
+          palette: p,
+          icon: Icons.close_rounded,
+          tooltip: '关闭联想并显示工具栏',
+          onTap: c.dismissPredictions,
+        )
+      else
+        _BarCircleButton(
+          key: const Key('candidate_expand_btn'),
+          palette: p,
+          icon: c.expanded ? Icons.expand_less : Icons.expand_more,
+          tooltip: c.expanded ? '收起候选词' : '展开全部候选词',
+          onTap: () => c.expand(!c.expanded),
+        ),
     ]);
   }
 
@@ -463,13 +588,13 @@ class _ToolDrawerHeader extends StatelessWidget {
             _ToolIcon(
               palette: p,
               icon: Icons.arrow_back_rounded,
-              tooltip: '返回键盘',
+              tooltip: '返回',
               onTap: () => controller.setOverlay(KeyboardOverlay.none),
             ),
-            const SizedBox(width: 4),
+            const SizedBox(width: 6),
             Expanded(
               child: Text(
-                notice ?? '更多工具',
+                notice ?? '工具',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
@@ -483,15 +608,8 @@ class _ToolDrawerHeader extends StatelessWidget {
               palette: p,
               icon: Icons.edit_outlined,
               label: '自定义',
-              tooltip: '自定义工具栏排序',
+              tooltip: '自定义工具栏',
               onTap: controller.openToolbarCustomize,
-            ),
-            const SizedBox(width: 6),
-            _ToolIcon(
-              palette: p,
-              icon: Icons.close_rounded,
-              tooltip: '关闭工具面板',
-              onTap: () => controller.setOverlay(KeyboardOverlay.none),
             ),
           ],
         ),
@@ -543,6 +661,57 @@ class _ToolbarCustomizeHeader extends StatelessWidget {
               tooltip: '完成自定义',
               active: true,
               onTap: () => controller.setOverlay(KeyboardOverlay.none),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _VoiceHeader extends StatelessWidget {
+  final KeyboardController controller;
+  final double barHeight;
+
+  const _VoiceHeader(this.controller, {this.barHeight = CandidateBar.height});
+
+  @override
+  Widget build(BuildContext context) {
+    final p = controller.palette;
+    return SizedBox(
+      height: barHeight,
+      child: Padding(
+        padding: EdgeInsets.symmetric(vertical: barHeight < 48 ? 3 : 6, horizontal: 8),
+        child: Row(
+          children: [
+            _ToolIcon(
+              palette: p,
+              icon: Icons.arrow_back_rounded,
+              tooltip: '返回键盘',
+              onTap: controller.cancelVoiceOverlay,
+            ),
+            const SizedBox(width: 6),
+            Icon(Icons.mic_rounded, size: 17, color: p.accent),
+            const SizedBox(width: 5),
+            Text(
+              '离线语音输入',
+              style: TextStyle(color: p.keyText, fontSize: 14, fontWeight: FontWeight.w700),
+            ),
+            const Spacer(),
+            _ToolIcon(
+              palette: p,
+              icon: Icons.tune_rounded,
+              tooltip: '语音设置',
+              onTap: () {
+                controller.cancelVoiceOverlay();
+                controller.editor.openSettingsApp();
+              },
+            ),
+            _ToolIcon(
+              palette: p,
+              icon: Icons.close_rounded,
+              tooltip: '关闭语音',
+              onTap: controller.cancelVoiceOverlay,
             ),
           ],
         ),
@@ -616,6 +785,567 @@ class _ClipboardPhraseHeader extends StatelessWidget {
   }
 }
 
+class _ThemePickerHeader extends StatelessWidget {
+  final KeyboardController controller;
+  final double barHeight;
+
+  const _ThemePickerHeader(this.controller, {this.barHeight = CandidateBar.height});
+
+  @override
+  Widget build(BuildContext context) {
+    final p = controller.palette;
+    return SizedBox(
+      height: barHeight,
+      child: Padding(
+        padding: EdgeInsets.symmetric(vertical: barHeight < 48 ? 3 : 6, horizontal: 8),
+        child: Row(
+          children: [
+            _ToolIcon(
+              palette: p,
+              icon: Icons.arrow_back_rounded,
+              tooltip: '返回工具箱',
+              onTap: () => controller.setOverlay(KeyboardOverlay.toolDrawer),
+            ),
+            const SizedBox(width: 4),
+            Expanded(
+              child: Text(
+                '选择主题',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(color: p.keyText, fontSize: 15, fontWeight: FontWeight.w600),
+              ),
+            ),
+            _ToolPill(
+              palette: p,
+              label: '编辑主题',
+              tooltip: '外观与主题设置',
+              onTap: () {
+                controller.setOverlay(KeyboardOverlay.none);
+                controller.editor.openSettingsApp();
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Expanded candidate grid modeled on the 3-column commercial layout:
+/// optional left syllable filter + hairline center grid (with inline 手写找字)
+/// + right vertical action rail (返回 / ⌫ / ↑ / ↓ / 单/全).
+class _ExpandedCandidatePanel extends StatefulWidget {
+  final KeyboardController controller;
+  final VoidCallback onLoadMore;
+
+  const _ExpandedCandidatePanel({
+    required this.controller,
+    required this.onLoadMore,
+  });
+
+  @override
+  State<_ExpandedCandidatePanel> createState() => _ExpandedCandidatePanelState();
+}
+
+sealed class _GridSlot {
+  const _GridSlot();
+}
+
+final class _CandidateSlot extends _GridSlot {
+  final int originalIndex;
+  final int span;
+  const _CandidateSlot(this.originalIndex, this.span);
+}
+
+final class _HandwritingLookupSlot extends _GridSlot {
+  final int span;
+  const _HandwritingLookupSlot(this.span);
+}
+
+class _ExpandedCandidatePanelState extends State<_ExpandedCandidatePanel> {
+  final ScrollController _gridScroll = ScrollController();
+  final ScrollController _syllableScroll = ScrollController();
+  Timer? _bsDelay;
+  Timer? _bsRepeat;
+  bool _bsInFlight = false;
+  bool _bsExhausted = false;
+  bool _requestedMore = false;
+
+  KeyboardController get c => widget.controller;
+
+  @override
+  void dispose() {
+    _stopBackspace();
+    _gridScroll.dispose();
+    _syllableScroll.dispose();
+    super.dispose();
+  }
+
+  void _stopBackspace() {
+    _bsDelay?.cancel();
+    _bsRepeat?.cancel();
+    _bsDelay = null;
+    _bsRepeat = null;
+    _bsInFlight = false;
+    _bsExhausted = false;
+  }
+
+  Future<void> _runBackspaceTick({required bool first}) async {
+    if (_bsInFlight || _bsExhausted) return;
+    _bsInFlight = true;
+    try {
+      final res = await c.backspaceStep(giveHapticOnEmpty: first);
+      if (!res.deleted || !res.hasMore) {
+        _bsExhausted = true;
+        _bsRepeat?.cancel();
+        _bsRepeat = null;
+      }
+    } finally {
+      _bsInFlight = false;
+    }
+  }
+
+  void _startBackspace() {
+    _stopBackspace();
+    unawaited(_runBackspaceTick(first: true));
+    _bsDelay = Timer(const Duration(milliseconds: 360), () {
+      if (!mounted || _bsExhausted) return;
+      _bsRepeat = Timer.periodic(const Duration(milliseconds: 65), (_) {
+        if (!mounted || _bsExhausted) {
+          _bsRepeat?.cancel();
+          return;
+        }
+        unawaited(_runBackspaceTick(first: false));
+      });
+    });
+  }
+
+  void _scrollPage(int direction) {
+    c.editor.performHaptic();
+    if (!_gridScroll.hasClients) return;
+    final pos = _gridScroll.position;
+    final step = (pos.viewportDimension * 0.85).clamp(60.0, 400.0);
+    final target = (pos.pixels + direction * step).clamp(0.0, pos.maxScrollExtent);
+    if (direction > 0 && target >= pos.maxScrollExtent - 24 && c.snapshot.hasMoreSingles) {
+      widget.onLoadMore();
+    }
+    unawaited(
+      _gridScroll.animateTo(
+        target,
+        duration: const Duration(milliseconds: 140),
+        curve: Curves.easeOut,
+      ),
+    );
+  }
+
+  List<List<_GridSlot>> _buildRows(int cols) {
+    final all = c.snapshot.candidates;
+    final filtered = <int>[];
+    for (var i = 0; i < all.length; i++) {
+      final item = all[i];
+      if (c.candidateSingleOnly) {
+        if (item.kind == 'emoji') continue;
+        if (item.text.characters.length != 1) continue;
+      }
+      filtered.add(i);
+    }
+
+    final rows = <List<_GridSlot>>[];
+    var current = <_GridSlot>[];
+    var used = 0;
+    var insertedLookup = false;
+
+    void flushRow() {
+      if (current.isNotEmpty) {
+        rows.add(current);
+        current = <_GridSlot>[];
+        used = 0;
+      }
+    }
+
+    void maybeInsertLookup() {
+      if (insertedLookup || rows.length < 5) return;
+      insertedLookup = true;
+      final span = cols >= 4 ? 2 : 1;
+      if (used + span > cols) flushRow();
+      current.add(_HandwritingLookupSlot(span));
+      used += span;
+      if (used >= cols) flushRow();
+    }
+
+    for (final origIdx in filtered) {
+      maybeInsertLookup();
+      final textLen = all[origIdx].text.characters.length;
+      final span = (textLen >= 4 && cols >= 4) ? 2 : 1;
+      if (used + span > cols) flushRow();
+      current.add(_CandidateSlot(origIdx, span));
+      used += span;
+      if (used >= cols) flushRow();
+    }
+    if (!insertedLookup) {
+      final span = cols >= 4 ? 2 : 1;
+      if (used + span > cols) flushRow();
+      current.add(_HandwritingLookupSlot(span));
+    }
+    flushRow();
+    return rows;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = c.palette;
+    final behavior = c.settings.inputBehavior;
+    final syllables = c.snapshot.possibleSyllables;
+    final showSyllables = c.kind == KeyboardKind.t9 && syllables.isNotEmpty;
+    final cols = showSyllables ? 4 : 5;
+    final rows = _buildRows(cols);
+    final dividerColor = p.hintText.withValues(alpha: 0.14);
+    final target = c.actionCandidate;
+
+    final body = Row(
+      key: const Key('expanded_candidate_panel'),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (showSyllables)
+          Container(
+            width: 60,
+            decoration: BoxDecoration(
+              color: p.functionKeyBg,
+              border: Border(right: BorderSide(color: dividerColor, width: 0.8)),
+            ),
+            child: RawScrollbar(
+              controller: _syllableScroll,
+              thumbVisibility: syllables.length > 6,
+              thickness: 2.0,
+              radius: const Radius.circular(2),
+              thumbColor: p.hintText.withValues(alpha: 0.4),
+              child: LayoutBuilder(
+                builder: (_, box) => ListView.builder(
+                  controller: _syllableScroll,
+                  padding: EdgeInsets.zero,
+                  physics: const ClampingScrollPhysics(),
+                  itemExtent: (box.maxHeight / 6).clamp(32.0, 52.0),
+                  itemCount: syllables.length,
+                  itemBuilder: (_, i) {
+                    final syl = syllables[i];
+                    return InkWell(
+                      onTap: () => c.dispatch(
+                        KeyAction.input('select_possible_syllable', {'index': i}),
+                      ),
+                      child: ColoredBox(
+                        color: syl.selected ? p.keyBg : Colors.transparent,
+                        child: Center(
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 4),
+                            child: FittedBox(
+                              fit: BoxFit.scaleDown,
+                              child: Text(
+                                syl.syllable,
+                                style: TextStyle(
+                                  color: syl.selected ? p.accent : p.keyText,
+                                  fontSize: 16,
+                                  fontWeight: syl.selected ? FontWeight.w700 : FontWeight.w400,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ),
+            ),
+          ),
+        Expanded(
+          child: LayoutBuilder(
+            builder: (_, box) {
+              final rowH = (box.maxHeight / 6).clamp(36.0, 56.0);
+              return NotificationListener<ScrollNotification>(
+                onNotification: (event) {
+                  if (event is ScrollStartNotification) _requestedMore = false;
+                  if (event is ScrollUpdateNotification &&
+                      !_requestedMore &&
+                      event.metrics.pixels >= event.metrics.maxScrollExtent - 40 &&
+                      c.snapshot.hasMoreSingles) {
+                    _requestedMore = true;
+                    widget.onLoadMore();
+                  }
+                  return false;
+                },
+                child: ListView.builder(
+                  controller: _gridScroll,
+                  padding: EdgeInsets.zero,
+                  physics: const AlwaysScrollableScrollPhysics(parent: ClampingScrollPhysics()),
+                  itemExtent: rowH,
+                  itemCount: rows.length,
+                  itemBuilder: (_, rIdx) {
+                    final row = rows[rIdx];
+                    var usedSpan = 0;
+                    for (final slot in row) {
+                      usedSpan += switch (slot) {
+                        _CandidateSlot(:final span) => span,
+                        _HandwritingLookupSlot(:final span) => span,
+                      };
+                    }
+                    return DecoratedBox(
+                      decoration: BoxDecoration(
+                        border: Border(bottom: BorderSide(color: dividerColor, width: 0.7)),
+                      ),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          for (final (sIdx, slot) in row.indexed)
+                            Expanded(
+                              flex: switch (slot) {
+                                _CandidateSlot(:final span) => span,
+                                _HandwritingLookupSlot(:final span) => span,
+                              },
+                              child: DecoratedBox(
+                                decoration: BoxDecoration(
+                                  border: sIdx > 0
+                                      ? Border(left: BorderSide(color: dividerColor, width: 0.7))
+                                      : null,
+                                ),
+                                child: switch (slot) {
+                                  _CandidateSlot(:final originalIndex) => _buildGridCandidateCell(
+                                      originalIndex,
+                                      p,
+                                      behavior,
+                                    ),
+                                  _HandwritingLookupSlot() => InkWell(
+                                      key: const Key('expanded_hw_lookup_btn'),
+                                      onTap: () {
+                                        c.editor.performHaptic();
+                                        c.openTemporaryHandwriting(clearComposing: true);
+                                      },
+                                      child: Center(
+                                        child: Padding(
+                                          padding: const EdgeInsets.symmetric(horizontal: 6),
+                                          child: FittedBox(
+                                            fit: BoxFit.scaleDown,
+                                            child: Row(
+                                              mainAxisSize: MainAxisSize.min,
+                                              children: [
+                                                Icon(
+                                                  Icons.draw_outlined,
+                                                  size: 16,
+                                                  color: p.keyText.withValues(alpha: 0.85),
+                                                ),
+                                                const SizedBox(width: 4),
+                                                Text(
+                                                  '手写找字',
+                                                  style: TextStyle(
+                                                    color: p.keyText,
+                                                    fontSize: 15,
+                                                    fontWeight: FontWeight.w500,
+                                                  ),
+                                                ),
+                                              ],
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                },
+                              ),
+                            ),
+                          if (usedSpan < cols) Expanded(flex: cols - usedSpan, child: const SizedBox()),
+                        ],
+                      ),
+                    );
+                  },
+                ),
+              );
+            },
+          ),
+        ),
+        Container(
+          width: 68,
+          decoration: BoxDecoration(
+            color: p.functionKeyBg,
+            border: Border(left: BorderSide(color: dividerColor, width: 0.8)),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Expanded(
+                child: InkWell(
+                  key: const Key('expanded_back_btn'),
+                  onTap: () {
+                    c.editor.performHaptic();
+                    c.expand(false);
+                  },
+                  child: Center(
+                    child: Text(
+                      '返回',
+                      style: TextStyle(color: p.keyText, fontSize: 15, fontWeight: FontWeight.w500),
+                    ),
+                  ),
+                ),
+              ),
+              Divider(height: 0.7, thickness: 0.7, color: dividerColor),
+              Expanded(
+                child: Semantics(
+                  button: true,
+                  label: '删除',
+                  child: Listener(
+                    key: const Key('expanded_backspace_btn'),
+                    behavior: HitTestBehavior.opaque,
+                    onPointerDown: (_) => _startBackspace(),
+                    onPointerUp: (_) => _stopBackspace(),
+                    onPointerCancel: (_) => _stopBackspace(),
+                    child: Center(
+                      child: Icon(Icons.backspace_outlined, size: 20, color: p.keyText),
+                    ),
+                  ),
+                ),
+              ),
+              Divider(height: 0.7, thickness: 0.7, color: dividerColor),
+              Expanded(
+                child: InkWell(
+                  key: const Key('expanded_page_up_btn'),
+                  onTap: () => _scrollPage(-1),
+                  child: Center(
+                    child: Icon(Icons.arrow_upward_rounded, size: 21, color: p.keyText),
+                  ),
+                ),
+              ),
+              Divider(height: 0.7, thickness: 0.7, color: dividerColor),
+              Expanded(
+                child: InkWell(
+                  key: const Key('expanded_page_down_btn'),
+                  onTap: () => _scrollPage(1),
+                  child: Center(
+                    child: Icon(Icons.arrow_downward_rounded, size: 21, color: p.keyText),
+                  ),
+                ),
+              ),
+              Divider(height: 0.7, thickness: 0.7, color: dividerColor),
+              Expanded(
+                child: InkWell(
+                  key: const Key('expanded_single_filter_btn'),
+                  onTap: () {
+                    c.editor.performHaptic();
+                    c.toggleCandidateSingleOnly();
+                  },
+                  child: Center(
+                    child: Text.rich(
+                      TextSpan(children: [
+                        TextSpan(
+                          text: '单',
+                          style: TextStyle(
+                            color: c.candidateSingleOnly ? p.accent : p.hintText,
+                            fontSize: c.candidateSingleOnly ? 16 : 12.5,
+                            fontWeight: c.candidateSingleOnly ? FontWeight.w700 : FontWeight.w400,
+                          ),
+                        ),
+                        TextSpan(
+                          text: '/',
+                          style: TextStyle(color: p.hintText, fontSize: 12.5),
+                        ),
+                        TextSpan(
+                          text: '全',
+                          style: TextStyle(
+                            color: c.candidateSingleOnly ? p.hintText : p.keyText,
+                            fontSize: c.candidateSingleOnly ? 12.5 : 16,
+                            fontWeight: c.candidateSingleOnly ? FontWeight.w400 : FontWeight.w700,
+                          ),
+                        ),
+                      ]),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+    if (target == null) return body;
+    return Column(
+      children: [
+        Container(
+          key: const Key('candidate_action_bar'),
+          height: 44,
+          padding: const EdgeInsets.symmetric(horizontal: 10),
+          decoration: BoxDecoration(
+            color: p.functionKeyBg,
+            border: Border(bottom: BorderSide(color: dividerColor, width: 0.8)),
+          ),
+          child: Row(
+            children: [
+              Expanded(
+                child: Text(
+                  '「${target.text}」',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(color: p.keyText, fontWeight: FontWeight.w700, fontSize: 14),
+                ),
+              ),
+              _ToolPill(
+                key: const Key('candidate_demote_btn'),
+                palette: p,
+                icon: Icons.arrow_downward_rounded,
+                label: '降权',
+                tooltip: '降低该词排序（忘记误选词）',
+                active: true,
+                onTap: c.demoteActionCandidate,
+              ),
+              const SizedBox(width: 6),
+              _ToolPill(
+                key: const Key('candidate_copy_btn'),
+                palette: p,
+                icon: Icons.copy_rounded,
+                label: '复制',
+                tooltip: '复制候选文本',
+                onTap: c.copyActionCandidate,
+              ),
+              const SizedBox(width: 4),
+              _ToolIcon(
+                palette: p,
+                icon: Icons.close_rounded,
+                tooltip: '取消',
+                onTap: c.closeCandidateActions,
+              ),
+            ],
+          ),
+        ),
+        Expanded(child: body),
+      ],
+    );
+  }
+
+  Widget _buildGridCandidateCell(
+    int originalIndex,
+    ThemePalette p,
+    InputBehaviorSettings behavior,
+  ) {
+    final item = c.snapshot.candidates[originalIndex];
+    final isEmoji = item.kind == 'emoji';
+    return InkWell(
+      onTap: () => c.dispatch(KeyAction.input('select_candidate', {'index': originalIndex})),
+      onLongPress: () => c.openCandidateActions(originalIndex),
+      child: Center(
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 6),
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(
+              item.text,
+              style: TextStyle(
+                fontSize: isEmoji ? 22 : behavior.candidateFontSizeSp,
+                fontWeight: originalIndex == 0 ? FontWeight.w600 : FontWeight.w400,
+                color: p.keyText,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _TextEditHeader extends StatelessWidget {
   final KeyboardController controller;
   final double barHeight;
@@ -665,12 +1395,10 @@ class _TextEditHeader extends StatelessWidget {
 
 class _SymbolToolbar extends StatefulWidget {
   final KeyboardController controller;
-  final bool showTelemetry;
   final double barHeight;
 
   const _SymbolToolbar(
     this.controller, {
-    this.showTelemetry = false,
     this.barHeight = CandidateBar.height,
   });
 
@@ -681,14 +1409,35 @@ class _SymbolToolbar extends StatefulWidget {
 class _SymbolToolbarState extends State<_SymbolToolbar> {
   Timer? _delay;
   Timer? _repeat;
+  bool _inFlight = false;
+  bool _exhausted = false;
+
+  Future<void> _step({required bool first}) async {
+    if (_inFlight || _exhausted) return;
+    _inFlight = true;
+    try {
+      final res = await widget.controller.backspaceStep(giveHapticOnEmpty: first);
+      if (!res.deleted || !res.hasMore) {
+        _exhausted = true;
+        _repeat?.cancel();
+        _repeat = null;
+      }
+    } finally {
+      _inFlight = false;
+    }
+  }
 
   void _startDelete() {
-    widget.controller.dispatch(KeyAction.input('backspace'));
-    _delay?.cancel();
-    _repeat?.cancel();
+    _stopDelete();
+    unawaited(_step(first: true));
     _delay = Timer(const Duration(milliseconds: 360), () {
+      if (!mounted || _exhausted) return;
       _repeat = Timer.periodic(const Duration(milliseconds: 65), (_) {
-        widget.controller.dispatch(KeyAction.input('backspace'));
+        if (!mounted || _exhausted) {
+          _repeat?.cancel();
+          return;
+        }
+        unawaited(_step(first: false));
       });
     });
   }
@@ -698,6 +1447,8 @@ class _SymbolToolbarState extends State<_SymbolToolbar> {
     _repeat?.cancel();
     _delay = null;
     _repeat = null;
+    _inFlight = false;
+    _exhausted = false;
   }
 
   @override
@@ -716,99 +1467,35 @@ class _SymbolToolbarState extends State<_SymbolToolbar> {
       child: Padding(
         padding: EdgeInsets.symmetric(vertical: bh < 48 ? 3 : 6, horizontal: 10),
         child: Row(children: [
-          Text(
-            c.currentSymbolCategoryName,
-            style: TextStyle(color: p.keyText, fontSize: 15, fontWeight: FontWeight.w600),
-          ),
-          const SizedBox(width: 8),
-          Flexible(
-            child: Text(
-              c.symbolLocked ? '连续输入' : '点击自动返回',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(color: p.hintText, fontSize: 12),
-            ),
-          ),
           const Spacer(),
-          _ToolPill(
+          _ToolIcon(
+            key: const Key('symbol_lock_btn'),
             palette: p,
             icon: c.symbolLocked ? Icons.lock_rounded : Icons.lock_open_rounded,
-            label: c.symbolLocked ? '已锁定' : '锁定',
-            tooltip: c.symbolLocked ? '取消锁定（单次输入后自动返回）' : '锁定符号面板（连续输入）',
+            tooltip: c.symbolLocked ? '取消锁定' : '锁定连续输入',
             active: c.symbolLocked,
             onTap: c.toggleSymbolLock,
           ),
-          const SizedBox(width: 6),
+          const SizedBox(width: 8),
           Semantics(
             button: true,
             label: '删除',
             child: Listener(
+              key: const Key('symbol_backspace_btn'),
               behavior: HitTestBehavior.opaque,
               onPointerDown: (_) => _startDelete(),
               onPointerUp: (_) => _stopDelete(),
               onPointerCancel: (_) => _stopDelete(),
               child: Container(
-                height: 34,
-                width: 38,
+                height: 36,
+                width: 40,
                 decoration: BoxDecoration(
                   color: p.functionKeyBg,
-                  borderRadius: BorderRadius.circular(10),
+                  borderRadius: BorderRadius.circular(11),
                 ),
-                child: Icon(Icons.backspace_outlined, size: 18, color: p.keyText),
+                child: Icon(Icons.backspace_outlined, size: 19, color: p.keyText),
               ),
             ),
-          ),
-          const SizedBox(width: 4),
-          _ToolIcon(
-            palette: p,
-            icon: Icons.close_rounded,
-            tooltip: '返回上一层键盘',
-            onTap: c.popLayout,
-          ),
-        ]),
-      ),
-    );
-  }
-}
-
-class _NumberToolbar extends StatelessWidget {
-  final KeyboardController controller;
-  final bool showTelemetry;
-  final double barHeight;
-
-  const _NumberToolbar(
-    this.controller, {
-    this.showTelemetry = false,
-    this.barHeight = CandidateBar.height,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final p = controller.palette;
-    return SizedBox(
-      height: barHeight,
-      child: Padding(
-        padding: EdgeInsets.symmetric(vertical: barHeight < 48 ? 3 : 6, horizontal: 10),
-        child: Row(children: [
-          Text(
-            '数字键盘',
-            style: TextStyle(color: p.keyText, fontSize: 15, fontWeight: FontWeight.w600),
-          ),
-          const Spacer(),
-          if (showTelemetry)
-            Padding(
-              padding: const EdgeInsets.only(right: 8),
-              child: Text(
-                'F0 ${controller.fastUs} µs',
-                style: TextStyle(fontSize: 11, color: p.hintText),
-              ),
-            ),
-          _ToolPill(
-            palette: p,
-            icon: Icons.keyboard_return_rounded,
-            label: '返回',
-            tooltip: '返回上一层键盘',
-            onTap: controller.popLayout,
           ),
         ]),
       ),
@@ -884,19 +1571,54 @@ class _ToolIcon extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final bg = active ? palette.accent : Colors.transparent;
-    final fg = active ? palette.accentText : palette.hintText;
+    final fg = active ? palette.accentText : palette.keyText.withValues(alpha: 0.84);
     return Tooltip(
       message: tooltip,
       child: Material(
         color: bg,
-        borderRadius: BorderRadius.circular(10),
+        borderRadius: BorderRadius.circular(11),
         child: InkWell(
           onTap: onTap,
-          borderRadius: BorderRadius.circular(10),
+          borderRadius: BorderRadius.circular(11),
           child: SizedBox(
             height: 36,
             width: 36,
-            child: Icon(icon, size: 20, color: fg),
+            child: Icon(icon, size: 21, color: fg),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _BarCircleButton extends StatelessWidget {
+  final ThemePalette palette;
+  final IconData icon;
+  final String tooltip;
+  final VoidCallback onTap;
+
+  const _BarCircleButton({
+    super.key,
+    required this.palette,
+    required this.icon,
+    required this.tooltip,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Tooltip(
+      message: tooltip,
+      child: Material(
+        color: palette.functionKeyBg,
+        shape: const CircleBorder(),
+        child: InkWell(
+          customBorder: const CircleBorder(),
+          onTap: onTap,
+          child: SizedBox(
+            height: 34,
+            width: 34,
+            child: Icon(icon, size: 20, color: palette.keyText),
           ),
         ),
       ),

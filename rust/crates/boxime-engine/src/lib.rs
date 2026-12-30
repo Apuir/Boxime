@@ -1,9 +1,10 @@
 //! Frame 0 owns composition. Workers only see immutable requests.
+mod emoji;
 mod layout;
 mod learning;
 mod native;
 
-use boxime_ai::{AiTask, AiWorker};
+use boxime_ai::{AiBackend, AiTask, AiWorker, BoximeLmBackend, QnnHtpConfig};
 use boxime_core::{
     BoximeResult, Candidate, CandidateKind, CandidateSource, EngineConfig, EngineSnapshot,
     FrameStage, GenerationId, InputMode, KeyInput, PinnedSyllable,
@@ -12,14 +13,31 @@ use boxime_decoder::{DecodeResult, decode_english, decode_qwerty, decode_t9};
 use boxime_lexicon::MmapLexicon;
 use boxime_ranker::{CandidateRanker, RankContext, StaticLm, apply_batching};
 use boxime_rime::RimeWorker;
+use emoji::EmojiMap;
 pub use layout::{layout_spec, theme_palette};
 use learning::Learning;
+use parking_lot::Mutex as FastMutex;
+use serde::Serialize;
 use std::{
     collections::HashSet,
-    path::Path,
+    path::{Path, PathBuf},
     sync::Arc,
-    time::{Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AiStatus {
+    pub state: String,
+    pub backend: String,
+    pub model_dir: String,
+    pub has_static_lm: bool,
+    pub error: Option<String>,
+}
+
+struct AiLoadSlot {
+    status: AiStatus,
+    pending_worker: Option<AiWorker>,
+}
 
 fn is_cjk_ideograph(ch: char) -> bool {
     matches!(
@@ -45,6 +63,7 @@ pub struct BoximeEngine {
     cfg: EngineConfig,
     mode: InputMode,
     lexicon: Option<Arc<MmapLexicon>>,
+    emoji_map: EmojiMap,
     static_lm: Option<Arc<StaticLm>>,
     user_lm: Learning,
     rime: Option<RimeWorker>,
@@ -52,6 +71,7 @@ pub struct BoximeEngine {
     native_generation: GenerationId,
     native_replies: std::collections::VecDeque<crossbeam_channel::Receiver<boxime_rime::Reply>>,
     ai: Option<AiWorker>,
+    ai_slot: Arc<FastMutex<AiLoadSlot>>,
     custom_ai: bool,
     raw_input: String,
     pinned: Vec<PinnedSyllable>,
@@ -94,13 +114,25 @@ impl BoximeEngine {
     ) -> BoximeResult<Self> {
         let mode = InputMode::PinyinQwerty;
         let generation = GenerationId::default();
+        let has_static_lm = static_lm.is_some();
         Ok(Self {
             ai: Self::default_ai(&cfg)?,
+            ai_slot: Arc::new(FastMutex::new(AiLoadSlot {
+                status: AiStatus {
+                    state: "idle".into(),
+                    backend: String::new(),
+                    model_dir: String::new(),
+                    has_static_lm,
+                    error: None,
+                },
+                pending_worker: None,
+            })),
             custom_ai: false,
             cfg,
             last_snapshot: EngineSnapshot::empty(generation, mode.clone()),
             mode,
             lexicon,
+            emoji_map: EmojiMap::builtin(),
             static_lm,
             user_lm: Learning::open(user_db)?,
             rime: None,
@@ -127,6 +159,7 @@ impl BoximeEngine {
 
     fn can_predict_next_word(&self, allow_nwp: bool) -> bool {
         allow_nwp
+            && self.cfg.enable_prediction
             && self.raw_input.is_empty()
             && matches!(self.mode, InputMode::PinyinQwerty | InputMode::PinyinT9)
             && self.left_context.chars().last().is_some_and(is_cjk_ideograph)
@@ -136,7 +169,88 @@ impl BoximeEngine {
     pub fn with_ai_worker(mut self, worker: AiWorker) -> Self {
         self.ai = Some(worker);
         self.custom_ai = true;
+        {
+            let mut slot = self.ai_slot.lock();
+            slot.status.state = "ready".into();
+            slot.status.backend = "custom".into();
+            slot.status.error = None;
+        }
         self
+    }
+
+    /// Asynchronously verifies and loads an external BoximeLM directory (`manifest.json` +
+    /// `vocab.json` + ONNX buckets) on a background thread so Frame 0 never blocks.
+    pub fn attach_ai_model_async(&mut self, model_dir: PathBuf, ort_library: Option<PathBuf>) {
+        // Also opportunistically mmap `daily.bxlm` in the same model directory if not yet loaded.
+        if self.static_lm.is_none() {
+            let candidate_lm = model_dir.join("daily.bxlm");
+            if candidate_lm.is_file()
+                && let Ok(lm) = StaticLm::open(&candidate_lm)
+            {
+                self.static_lm = Some(Arc::new(lm));
+            }
+        }
+        let has_static_lm = self.static_lm.is_some();
+        let dir_str = model_dir.to_string_lossy().into_owned();
+        {
+            let mut slot = self.ai_slot.lock();
+            slot.pending_worker = None;
+            slot.status = AiStatus {
+                state: "loading".into(),
+                backend: String::new(),
+                model_dir: dir_str.clone(),
+                has_static_lm,
+                error: None,
+            };
+        }
+        let slot = self.ai_slot.clone();
+        let timeout_ms = self.cfg.npu_timeout_ms.max(80);
+        let _ = std::thread::Builder::new()
+            .name("boxime-ai-loader".into())
+            .spawn(move || {
+                let outcome = BoximeLmBackend::open(
+                    &model_dir,
+                    ort_library.as_deref(),
+                    QnnHtpConfig::default(),
+                )
+                .and_then(|backend| {
+                    let name = backend.backend_info().name;
+                    let worker = AiWorker::spawn(backend, Duration::from_millis(timeout_ms))?;
+                    Ok((name, worker))
+                });
+                let mut guard = slot.lock();
+                match outcome {
+                    Ok((backend_name, worker)) => {
+                        guard.status.state = "ready".into();
+                        guard.status.backend = backend_name;
+                        guard.status.error = None;
+                        guard.pending_worker = Some(worker);
+                    }
+                    Err(e) => {
+                        tracing::warn!(%e, "external BoximeLM load failed");
+                        guard.status.state = "error".into();
+                        guard.status.backend.clear();
+                        guard.status.error = Some(e.to_string());
+                        guard.pending_worker = None;
+                    }
+                }
+            });
+    }
+
+    fn sync_loaded_ai(&mut self) {
+        if let Some(mut slot) = self.ai_slot.try_lock()
+            && let Some(worker) = slot.pending_worker.take()
+        {
+            self.ai = Some(worker);
+            self.custom_ai = true;
+        }
+    }
+
+    pub fn ai_status(&mut self) -> AiStatus {
+        self.sync_loaded_ai();
+        let mut status = self.ai_slot.lock().status.clone();
+        status.has_static_lm = self.static_lm.is_some();
+        status
     }
 
     pub fn snapshot(&self) -> &EngineSnapshot {
@@ -193,6 +307,24 @@ impl BoximeEngine {
         self.user_lm.reset()?;
         self.advance();
         self.single_batch = 0;
+        self.fast(None, false, Instant::now());
+        Ok(())
+    }
+
+    /// Hot-reloads the compiled `.bxlex` dictionary and optional OpenCC emoji
+    /// mapping (`opencc/emoji_word.txt`) on the live engine without restarting.
+    pub fn reload_lexicon(
+        &mut self,
+        lexicon: Option<&Path>,
+        emoji_file: Option<&Path>,
+    ) -> BoximeResult<()> {
+        if let Some(path) = lexicon {
+            let loaded = MmapLexicon::open(path)?;
+            self.lexicon = Some(Arc::new(loaded));
+        }
+        self.emoji_map = EmojiMap::load_with_opencc(emoji_file);
+        self.advance();
+        self.clear();
         self.fast(None, false, Instant::now());
         Ok(())
     }
@@ -270,7 +402,19 @@ impl BoximeEngine {
                 }
             }
             Backspace => {
-                if self.raw_input.pop().is_some() {
+                let all_pinned = !self.pinned.is_empty()
+                    && !self.raw_input.is_empty()
+                    && !self.raw_input.ends_with('\'')
+                    && self.raw_input.bytes().enumerate().all(|(idx, b)| {
+                        b == b'\''
+                            || self
+                                .pinned
+                                .iter()
+                                .any(|p| idx >= p.raw_start && idx < p.raw_end)
+                    });
+                if all_pinned {
+                    self.pinned.pop();
+                } else if self.raw_input.pop().is_some() {
                     self.pinned.retain(|p| p.raw_end <= self.raw_input.len());
                 } else {
                     self.user_lm.undo(now_ms(), self.cfg.undo_window_ms);
@@ -299,6 +443,7 @@ impl BoximeEngine {
                         raw_end: s.raw_end,
                         syllable: s.syllable,
                     });
+                    self.pinned.sort_by_key(|p| p.raw_start);
                 }
             }
             LoadMoreSingles => {
@@ -438,7 +583,7 @@ impl BoximeEngine {
         let full = candidates.partition_point(|c| c.consumed_len == self.raw_input.len());
         let mut ctx = RankContext {
             context_words: &words,
-            static_lm: self.static_lm.as_deref(),
+            static_lm: (!words.is_empty()).then_some(self.static_lm.as_deref()).flatten(),
             now_ms: now,
             ai_scores: scores,
             has_full_parse: candidates[..full].iter().any(|c| !c.is_abbreviation),
@@ -457,10 +602,101 @@ impl BoximeEngine {
             candidates.retain(|c| !shown.contains(&c.id));
             candidates.splice(..0, prefix.iter().cloned());
         }
-        apply_batching(&candidates, &self.cfg, self.single_batch + 1)
+        let (mut shown, more) = apply_batching(&candidates, &self.cfg, self.single_batch + 1);
+        if self.cfg.enable_emoji_candidates
+            && matches!(self.mode, InputMode::PinyinQwerty | InputMode::PinyinT9)
+            && !self.raw_input.is_empty()
+            && self.page_prefix == 0
+        {
+            shown = self.inject_emoji_candidates(shown);
+        }
+        (shown, more)
+    }
+
+    fn inject_emoji_candidates(&self, candidates: Vec<Candidate>) -> Vec<Candidate> {
+        let total = candidates.len();
+        let mut out = Vec::with_capacity(total + 10);
+        let mut seen_emojis: HashSet<String> = candidates
+            .iter()
+            .filter(|c| c.kind == CandidateKind::Emoji)
+            .map(|c| c.text.clone())
+            .collect();
+        let mut injected = 0usize;
+        let mut next_id = candidates
+            .iter()
+            .map(|c| c.id)
+            .max()
+            .unwrap_or(0)
+            .saturating_add(10_000);
+        // Defer a single-char head candidate's emoji by one slot so the runner-up
+        // homophone keeps slot #2 while the emoji stays immediately visible at #3.
+        let mut deferred_head: Vec<Candidate> = Vec::new();
+        for (idx, c) in candidates.into_iter().enumerate() {
+            let max_for_word = if idx == 0 && c.text.chars().count() >= 2 {
+                2
+            } else {
+                1
+            };
+            let matched: Vec<String> = if idx < 32
+                && injected < 10
+                && c.kind != CandidateKind::Emoji
+                && c.user_preference >= 0.0
+            {
+                self.emoji_map
+                    .lookup(&c.text)
+                    .map(|list| {
+                        list.iter()
+                            .filter(|e| !seen_emojis.contains(*e))
+                            .take(max_for_word.min(10 - injected))
+                            .cloned()
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            let is_single_head = idx == 0 && c.text.chars().count() == 1 && total > 1;
+            let consumed = c.consumed_len;
+            let syllables = c.syllable_count;
+            let score = c.score - 0.05;
+            let pinyin = c.pinyin.clone();
+            out.push(c);
+            for emoji in matched {
+                seen_emojis.insert(emoji.clone());
+                let cand = Candidate {
+                    id: next_id,
+                    text: emoji,
+                    comment: None,
+                    pinyin: pinyin.clone(),
+                    consumed_len: consumed,
+                    syllable_count: syllables,
+                    score,
+                    kind: CandidateKind::Emoji,
+                    source: CandidateSource::PhraseIndex,
+                    is_abbreviation: false,
+                    is_pinned_emoji: false,
+                    user_preference: 0.0,
+                };
+                next_id += 1;
+                injected += 1;
+                if is_single_head {
+                    deferred_head.push(cand);
+                } else {
+                    out.push(cand);
+                }
+            }
+            if idx == 1 && !deferred_head.is_empty() {
+                out.append(&mut deferred_head);
+            }
+        }
+        if !deferred_head.is_empty() {
+            out.append(&mut deferred_head);
+        }
+        out
     }
 
     fn fast(&mut self, committed: Option<String>, allow_nwp: bool, start: Instant) -> EngineSnapshot {
+        self.sync_loaded_ai();
         if matches!(self.mode, InputMode::RimeNative { .. }) {
             return self.native_snapshot(None, committed, start);
         }
@@ -507,6 +743,7 @@ impl BoximeEngine {
     }
 
     pub fn poll_ai_frame(&mut self) -> Option<EngineSnapshot> {
+        self.sync_loaded_ai();
         let result = self.ai.as_ref()?.try_recv()?;
         if result.generation != self.generation || !self.cfg.npu_enabled {
             return None;

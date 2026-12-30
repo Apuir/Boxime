@@ -2,17 +2,36 @@ import 'package:flutter/material.dart';
 
 import '../../ffi/boxime_ffi.dart';
 import '../../models/settings.dart';
+import '../../settings/scheme_store.dart';
 import '../../settings/settings_store.dart';
+import 'scheme_manager_page.dart';
 
 class InputEngineSettingsPage extends StatelessWidget {
   final BoximeSettingsStore store;
   final BoximeBridge bridge;
+  final BoximeSchemeStore? schemeStore;
+  final bool nwpInstalled;
+  final String nwpDir;
+  final int nwpBytes;
+  final bool lmInstalled;
+  final int lmBytes;
+  final Future<void> Function()? onRefreshStatus;
 
   const InputEngineSettingsPage({
     super.key,
     required this.store,
     required this.bridge,
+    this.schemeStore,
+    this.nwpInstalled = false,
+    this.nwpDir = '',
+    this.nwpBytes = 0,
+    this.lmInstalled = false,
+    this.lmBytes = 0,
+    this.onRefreshStatus,
   });
+
+  String _mb(int bytes) =>
+      bytes <= 0 ? '0 MB' : '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
 
   @override
   Widget build(BuildContext context) {
@@ -34,11 +53,11 @@ class InputEngineSettingsPage extends StatelessWidget {
             b.fuzzyNL;
 
         return Scaffold(
-          appBar: AppBar(title: const Text('上屏、候选与引擎')),
+          appBar: AppBar(title: const Text('输入与引擎')),
           body: ListView(
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
             children: [
-              _Title('上屏与回车行为'),
+              _Title('输入行为'),
               Card(
                 child: Column(
                   children: [
@@ -47,7 +66,7 @@ class InputEngineSettingsPage extends StatelessWidget {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          const Text('输入框实时上屏模式', style: TextStyle(fontWeight: FontWeight.w600)),
+                          const Text('上屏预览', style: TextStyle(fontWeight: FontWeight.w600)),
                           const SizedBox(height: 8),
                           DropdownButtonFormField<ComposingPreviewMode>(
                             initialValue: b.previewMode,
@@ -68,23 +87,20 @@ class InputEngineSettingsPage extends StatelessWidget {
                     ),
                     const Divider(height: 1),
                     SwitchListTile.adaptive(
-                      title: const Text('切换中英或键盘时保留未上屏内容'),
-                      subtitle: const Text('关闭时切走会直接清空未完成的拼音串'),
+                      title: const Text('切换时保留未上屏内容'),
                       value: b.commitOnSwitch,
                       onChanged: (v) => updateBehavior((c) => c.copyWith(commitOnSwitch: v)),
                     ),
                     const Divider(height: 1),
                     SwitchListTile.adaptive(
-                      title: const Text('回车按输入框语义执行'),
-                      subtitle: const Text('根据输入框自动切换为搜索、发送、下一步或换行'),
+                      title: const Text('回车跟随输入框动作'),
                       value: b.enterFollowsEditorAction,
                       onChanged: (v) =>
                           updateBehavior((c) => c.copyWith(enterFollowsEditorAction: v)),
                     ),
                     const Divider(height: 1),
                     SwitchListTile.adaptive(
-                      title: const Text('中文模式下使用半角标点'),
-                      subtitle: const Text('开启后中文键位上的句号/逗号输出 . / , 而非 。 / ，'),
+                      title: const Text('半角标点'),
                       value: b.halfWidthPunctuation,
                       onChanged: (v) =>
                           updateBehavior((c) => c.copyWith(halfWidthPunctuation: v)),
@@ -93,7 +109,7 @@ class InputEngineSettingsPage extends StatelessWidget {
                 ),
               ),
               const SizedBox(height: 16),
-              _Title('候选词显示'),
+              _Title('候选词'),
               Card(
                 child: Padding(
                   padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
@@ -101,7 +117,7 @@ class InputEngineSettingsPage extends StatelessWidget {
                     children: [
                       Row(
                         children: [
-                          const Text('候选词字号', style: TextStyle(fontWeight: FontWeight.w600)),
+                          const Text('字号', style: TextStyle(fontWeight: FontWeight.w600)),
                           const Spacer(),
                           Text('${b.candidateFontSizeSp.round()} sp'),
                         ],
@@ -116,21 +132,34 @@ class InputEngineSettingsPage extends StatelessWidget {
                       ),
                       SwitchListTile.adaptive(
                         contentPadding: EdgeInsets.zero,
-                        title: const Text('显示候选拼音注释'),
-                        subtitle: const Text('在候选下方展示对应全拼注释'),
+                        title: const Text('表情输入'),
+                        value: b.enableEmojiCandidates,
+                        onChanged: (v) =>
+                            updateBehavior((c) => c.copyWith(enableEmojiCandidates: v)),
+                      ),
+                      SwitchListTile.adaptive(
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text('候选预测'),
+                        value: b.enablePrediction,
+                        onChanged: (v) =>
+                            updateBehavior((c) => c.copyWith(enablePrediction: v)),
+                      ),
+                      SwitchListTile.adaptive(
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text('候选注释'),
                         value: b.showCandidateComment,
                         onChanged: (v) =>
                             updateBehavior((c) => c.copyWith(showCandidateComment: v)),
                       ),
                       SwitchListTile.adaptive(
                         contentPadding: EdgeInsets.zero,
-                        title: const Text('显示候选序号'),
+                        title: const Text('候选序号'),
                         value: b.showCandidateIndex,
                         onChanged: (v) => updateBehavior((c) => c.copyWith(showCandidateIndex: v)),
                       ),
                       SwitchListTile.adaptive(
                         contentPadding: EdgeInsets.zero,
-                        title: const Text('显示候选分隔边框'),
+                        title: const Text('候选边框'),
                         value: b.showCandidateBorder,
                         onChanged: (v) =>
                             updateBehavior((c) => c.copyWith(showCandidateBorder: v)),
@@ -140,28 +169,25 @@ class InputEngineSettingsPage extends StatelessWidget {
                 ),
               ),
               const SizedBox(height: 16),
-              _Title('拼音方案、简拼与模糊音'),
+              _Title('拼音与模糊音'),
               Card(
                 child: Column(
                   children: [
                     SwitchListTile.adaptive(
-                      title: const Text('首字母简拼总开关'),
-                      subtitle: const Text('开启后 26 键与九键均支持首字母简拼'),
+                      title: const Text('首字母简拼'),
                       value: b.enableAbbreviation,
                       onChanged: (v) => updateBehavior((c) => c.copyWith(enableAbbreviation: v)),
                     ),
                     const Divider(height: 1),
                     SwitchListTile.adaptive(
-                      title: const Text('26 键多音节邻键纠错'),
-                      subtitle: const Text('仅对无精确拼音的多音节误触生效，单音节有效拼音绝不篡改'),
+                      title: const Text('26 键纠错'),
                       value: b.enableTypoCorrection,
                       onChanged: (v) =>
                           updateBehavior((c) => c.copyWith(enableTypoCorrection: v)),
                     ),
                     const Divider(height: 1),
                     SwitchListTile.adaptive(
-                      title: const Text('6 组常用模糊音总开关'),
-                      subtitle: const Text('平翘舌 / 前后鼻音 / n-l，默认全开'),
+                      title: const Text('模糊音'),
                       value: allFuzzyOn,
                       onChanged: (v) => updateBehavior(
                         (c) => c.copyWith(
@@ -182,37 +208,37 @@ class InputEngineSettingsPage extends StatelessWidget {
                         runSpacing: 8,
                         children: [
                           FilterChip(
-                            label: const Text('zh ↔ z'),
+                            label: const Text('zh / z'),
                             selected: b.fuzzyZhZ,
                             onSelected: (v) => updateBehavior((c) => c.copyWith(fuzzyZhZ: v)),
                           ),
                           FilterChip(
-                            label: const Text('ch ↔ c'),
+                            label: const Text('ch / c'),
                             selected: b.fuzzyChC,
                             onSelected: (v) => updateBehavior((c) => c.copyWith(fuzzyChC: v)),
                           ),
                           FilterChip(
-                            label: const Text('sh ↔ s'),
+                            label: const Text('sh / s'),
                             selected: b.fuzzyShS,
                             onSelected: (v) => updateBehavior((c) => c.copyWith(fuzzyShS: v)),
                           ),
                           FilterChip(
-                            label: const Text('an ↔ ang'),
+                            label: const Text('an / ang'),
                             selected: b.fuzzyAnAng,
                             onSelected: (v) => updateBehavior((c) => c.copyWith(fuzzyAnAng: v)),
                           ),
                           FilterChip(
-                            label: const Text('en ↔ eng'),
+                            label: const Text('en / eng'),
                             selected: b.fuzzyEnEng,
                             onSelected: (v) => updateBehavior((c) => c.copyWith(fuzzyEnEng: v)),
                           ),
                           FilterChip(
-                            label: const Text('in ↔ ing'),
+                            label: const Text('in / ing'),
                             selected: b.fuzzyInIng,
                             onSelected: (v) => updateBehavior((c) => c.copyWith(fuzzyInIng: v)),
                           ),
                           FilterChip(
-                            label: const Text('n ↔ l'),
+                            label: const Text('n / l'),
                             selected: b.fuzzyNL,
                             onSelected: (v) => updateBehavior((c) => c.copyWith(fuzzyNL: v)),
                           ),
@@ -223,32 +249,73 @@ class InputEngineSettingsPage extends StatelessWidget {
                 ),
               ),
               const SizedBox(height: 16),
-              _Title('词库与学习数据'),
+              _Title('语言模型'),
               Card(
                 child: Column(
                   children: [
-                    const ListTile(
-                      leading: Icon(Icons.library_books_outlined),
-                      title: Text('内置方案与词库'),
-                      subtitle: Text('万象拼音 18.4.2 词库 mmap 解码 + Rust 联合词格 Viterbi'),
+                    ListTile(
+                      leading: Icon(
+                        nwpInstalled ? Icons.memory_rounded : Icons.memory_outlined,
+                        color: nwpInstalled ? Theme.of(context).colorScheme.primary : null,
+                      ),
+                      title: Text(nwpInstalled ? '神经模型 (${_mb(nwpBytes)})' : '神经模型未安装'),
+                      subtitle: Text(nwpDir.isEmpty ? 'model/nwp/' : nwpDir),
+                      trailing: onRefreshStatus == null
+                          ? null
+                          : IconButton(
+                              tooltip: '刷新',
+                              onPressed: onRefreshStatus,
+                              icon: const Icon(Icons.refresh_rounded),
+                            ),
+                    ),
+                    const Divider(height: 1),
+                    ListTile(
+                      leading: Icon(
+                        lmInstalled ? Icons.auto_stories_rounded : Icons.auto_stories_outlined,
+                        color: lmInstalled ? Theme.of(context).colorScheme.primary : null,
+                      ),
+                      title: Text(lmInstalled ? '统计模型 (${_mb(lmBytes)})' : '统计模型未安装'),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 16),
+              _Title('方案与学习'),
+              Card(
+                child: Column(
+                  children: [
+                    ListTile(
+                      key: const Key('engine_manage_schemes_tile'),
+                      leading: const Icon(Icons.folder_special_outlined),
+                      title: const Text('Rime 方案管理'),
+                      subtitle: schemeStore != null
+                          ? Text(schemeStore!.status.activeSchemeName)
+                          : null,
+                      trailing: const Icon(Icons.chevron_right_rounded),
+                      onTap: () {
+                        final st = schemeStore ?? BoximeSchemeStore(bindPlatform: false);
+                        Navigator.of(context).push(
+                          MaterialPageRoute<void>(
+                            builder: (_) => SchemeManagerPage(schemeStore: st),
+                          ),
+                        );
+                      },
                     ),
                     const Divider(height: 1),
                     ListTile(
                       leading: Icon(Icons.cleaning_services_outlined, color: Theme.of(context).colorScheme.error),
                       title: Text(
-                        '重置本地用户学习词库',
+                        '重置用户词频',
                         style: TextStyle(color: Theme.of(context).colorScheme.error),
                       ),
-                      subtitle: const Text('清空个人调频与误选降权记录，恢复出厂排序'),
                       onTap: () async {
                         final ok = await showDialog<bool>(
                           context: context,
                           builder: (ctx) => AlertDialog(
-                            title: const Text('确认重置用户学习数据？'),
-                            content: const Text('将清空本地动态词频和误选惩罚记录，此操作不可撤销。'),
+                            title: const Text('重置用户词频？'),
                             actions: [
                               TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
-                              FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('确认重置')),
+                              FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('重置')),
                             ],
                           ),
                         );
@@ -256,7 +323,7 @@ class InputEngineSettingsPage extends StatelessWidget {
                           bridge.resetLearning();
                           if (context.mounted) {
                             ScaffoldMessenger.of(context).showSnackBar(
-                              const SnackBar(content: Text('已重置本地学习词库')),
+                              const SnackBar(content: Text('已重置')),
                             );
                           }
                         }

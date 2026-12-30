@@ -11,5 +11,6 @@ crate-type = ["rlib", "cdylib", "staticlib"]
 boxime-core = { path = "../boxime-core" }
 boxime-engine = { path = "../boxime-engine" }
 boxime-layout = { path = "../boxime-layout" }
+boxime-lexicon = { path = "../boxime-lexicon" }
 serde.workspace = true
 serde_json.workspace = true

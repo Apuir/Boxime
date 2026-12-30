@@ -143,6 +143,7 @@ struct Lattice {
     nodes: Vec<Node>,
     start: usize,
     t9: bool,
+    allow_trailing_initial: bool,
 }
 
 impl Lattice {
@@ -262,7 +263,12 @@ impl Lattice {
             node.edges
                 .sort_by(|a, b| b.cost.total_cmp(&a.cost).then(b.end.cmp(&a.end)));
         }
-        Some(Self { nodes, start, t9 })
+        Some(Self {
+            nodes,
+            start,
+            t9,
+            allow_trailing_initial: t9 && cfg.enable_abbreviation,
+        })
     }
 
     fn end(&self) -> usize {
@@ -295,9 +301,15 @@ impl Lattice {
         reachable[self.end()]
     }
 
-    fn sidebar(&self, lex: &Lexicon, preferred_first: Option<&str>) -> Vec<PossibleSyllable> {
+    fn sidebar(
+        &self,
+        lex: &Lexicon,
+        raw: &str,
+        pins: &[PinnedSyllable],
+        preferred_first: Option<&str>,
+    ) -> Vec<PossibleSyllable> {
         let mut i = self.start;
-        while self.nodes[i].pinned {
+        while i < self.end() && self.nodes[i].pinned {
             if let Some(edge) = self.nodes[i].edges.first() {
                 i = edge.end;
             } else if let Some((_, end)) = self.nodes[i].pinned_initial {
@@ -305,6 +317,12 @@ impl Lattice {
             } else {
                 break;
             }
+        }
+        // When every typed T9 digit has been manually pinned (e.g. "wo" + "de" on "9633"),
+        // keep the sidebar anchored on the last pinned segment with that syllable highlighted
+        // so the user can adjust the final syllable instead of watching the sidebar vanish.
+        if i == self.end() && self.t9 && !pins.is_empty() {
+            return self.pinned_tail_sidebar(lex, raw, pins);
         }
         let remaining = self.end().saturating_sub(i);
         let mut choices = Vec::new();
@@ -333,6 +351,7 @@ impl Lattice {
                 raw_end: edge.end,
                 syllable: syllable.into(),
                 score,
+                selected: false,
             });
         }
         if self.t9
@@ -368,6 +387,98 @@ impl Lattice {
                     raw_end: end,
                     syllable: sym.into(),
                     score,
+                    selected: false,
+                });
+            }
+        }
+        choices.sort_by(|a, b| b.score.total_cmp(&a.score));
+        choices
+    }
+
+    fn pinned_tail_sidebar(&self, lex: &Lexicon, raw: &str, pins: &[PinnedSyllable]) -> Vec<PossibleSyllable> {
+        let Some(last_pin) = pins.iter().max_by_key(|p| p.raw_start) else {
+            return Vec::new();
+        };
+        let slot_start = last_pin.raw_start;
+        let bytes = raw.as_bytes();
+        if slot_start >= bytes.len() {
+            return Vec::new();
+        }
+        let skip = |mut pos: usize| {
+            while bytes.get(pos) == Some(&b'\'') {
+                pos += 1;
+            }
+            pos
+        };
+        let boundary = bytes[slot_start..]
+            .iter()
+            .position(|&b| b == b'\'')
+            .map_or(bytes.len(), |offset| slot_start + offset);
+        let segment = &raw[slot_start..boundary.min(slot_start + MAX_SYLLABLE_LEN)];
+        let remaining = boundary.saturating_sub(slot_start);
+        let active = last_pin.syllable.to_ascii_lowercase();
+        let mut choices = Vec::new();
+        for (len, ids) in t9_prefixes(segment) {
+            let end = skip(slot_start + len);
+            for &id in ids {
+                let syllable = SYLLABLES[id as usize];
+                if len == 1 && remaining > 1 && matches!(syllable, "m" | "n") {
+                    continue;
+                }
+                let word = lex
+                    .lookup_single_chars(id, 0, 1)
+                    .first()
+                    .or_else(|| lex.lookup_exact_syllables(&[id], 1).first());
+                let is_selected = syllable == active;
+                let mut score = log_freq(word.map_or(0.0, |w| w.weight))
+                    + len as f32 * 2.2
+                    + if end == self.end() { 1.5 } else { 0.0 };
+                if remaining > 1 && matches!(syllable, "m" | "n" | "ng") {
+                    score -= 4.5;
+                }
+                if is_selected {
+                    score += 200.0;
+                }
+                choices.push(PossibleSyllable {
+                    raw_start: slot_start,
+                    raw_end: end,
+                    syllable: syllable.into(),
+                    score,
+                    selected: is_selected,
+                });
+            }
+        }
+        let digit = bytes[slot_start];
+        if (b'2'..=b'9').contains(&digit) {
+            let letters: &[&str] = match digit {
+                b'2' => &["a", "b", "c"],
+                b'3' => &["d", "e", "f"],
+                b'4' => &["g", "h"],
+                b'5' => &["j", "k", "l"],
+                b'6' => &["m", "n", "o"],
+                b'7' => &["p", "q", "r", "s"],
+                b'8' => &["t"],
+                b'9' => &["w", "x", "y", "z"],
+                _ => &[],
+            };
+            let single_end = skip(slot_start + 1);
+            let base = if choices.is_empty() { 0.0 } else { -12.0 };
+            for (rank, &sym) in letters.iter().enumerate() {
+                if choices.iter().any(|c| c.syllable == sym) {
+                    continue;
+                }
+                let is_selected = sym == active;
+                let score = if is_selected {
+                    200.0
+                } else {
+                    base - (rank as f32) * 0.1
+                };
+                choices.push(PossibleSyllable {
+                    raw_start: slot_start,
+                    raw_end: single_end,
+                    syllable: sym.into(),
+                    score,
+                    selected: is_selected,
                 });
             }
         }
@@ -653,17 +764,27 @@ impl Lattice {
                     }
                     extend(edge, false);
                 }
-                // Mixed shorthand such as "nhao" uses one wildcard syllable.
+                // Mixed shorthand such as "nhao" or trailing-initial completion such as
+                // "zhe'y" ("这样") / "na'me'zhe'y" ("那么这样") uses one wildcard syllable.
                 // Pure shorthand is already resolved by the dedicated indexes.
+                let trailing_initial = self.allow_trailing_initial
+                    && state.syllables.len > 0
+                    && state.typing == Typing::Full
+                    && node.initial.is_some_and(|(_, end)| end == self.end());
+                let wildcard_cost =
+                    initial_cost.or_else(|| trailing_initial.then_some(INITIAL_COST));
                 if state.typing == Typing::Full
-                    && let (Some(cost), Some((letter, end))) = (initial_cost, node.initial)
+                    && let (Some(cost), Some((letter, end))) = (wildcard_cost, node.initial)
                 {
-                    // Skip expanding a T9 single-letter wildcard when the remaining tail
-                    // cannot form any multi-digit full syllable.
-                    let has_multi_digit_tail = !self.t9
+                    // Leading T9 wildcards (state.syllables.len == 0) must be followed by a
+                    // real multi-digit full syllable so they never pair with 1-digit vowels
+                    // ("you'o"). Trailing T9 wildcards (state.syllables.len > 0) extend an
+                    // already-matched full syllable into a partial phrase ("zhe" + '9' -> "这样").
+                    let allow_wildcard = !self.t9
+                        || state.syllables.len > 0
                         || (end < self.end()
                             && self.nodes[end].edges.iter().any(|e| e.end - end >= 2));
-                    if has_multi_digit_tail {
+                    if allow_wildcard {
                         let (lo, hi) = if self.t9 && node.pinned_initial.is_none() {
                             let d = (letter - b'2') as usize;
                             (b"adgjmptw"[d], b"cfilosvz"[d])
@@ -1163,7 +1284,7 @@ fn decode(
         .split('\'')
         .nth(pinned.len())
         .filter(|s| !s.is_empty());
-    let possible_syllables = graph.sidebar(lex, preferred_first);
+    let possible_syllables = graph.sidebar(lex, raw, pinned, preferred_first);
     let mut preedit = if let Some(head) = candidates.first()
         && let Some(py) = head.pinyin.as_deref()
         && !py.is_empty()

@@ -32,7 +32,7 @@ class ClipboardPanelView extends StatelessWidget {
               ),
               const SizedBox(height: 4),
               Text(
-                '可在「设置 → 剪贴板与常用语」中重新开启',
+                '在设置中开启剪贴板历史',
                 style: TextStyle(fontSize: 12, color: p.hintText),
               ),
             ],

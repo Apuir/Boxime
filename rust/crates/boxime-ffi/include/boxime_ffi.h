@@ -26,6 +26,13 @@ char *boxime_engine_handle_input(BoximeHandle *handle, const char *input_json);
 char *boxime_engine_poll_ai(BoximeHandle *handle);
 bool boxime_engine_reset_learning(BoximeHandle *handle);
 bool boxime_engine_update_config(BoximeHandle *handle, const char *config_json);
+bool boxime_engine_reload_lexicon(BoximeHandle *handle, const char *lexicon_path,
+    const char *emoji_map_path);
+char *boxime_lexicon_compile_dir(const char *source_dir, const char *out_bxlex_path);
+char *boxime_lexicon_compile_schema(const char *source_dir, const char *schema_id,
+    const char *out_bxlex_path);
+bool boxime_engine_attach_ai(BoximeHandle *handle, const char *model_dir, const char *ort_lib_path);
+char *boxime_engine_ai_status(BoximeHandle *handle);
 char *boxime_layout_build(const char *kind_json, const char *prefs_json, const char *punct_json);
 char *boxime_theme_palette(const char *style_json, bool dark, uint32_t seed_argb);
 /* Coordinates and sizes are in pixels. Positive dy points upwards. */

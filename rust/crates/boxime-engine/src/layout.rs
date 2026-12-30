@@ -11,16 +11,7 @@ pub fn layout_spec(
         KeyboardKind::T9 => layout::build_t9(prefs, punct),
         KeyboardKind::Number => layout::build_number(prefs),
         KeyboardKind::Symbol => layout::build_symbol(&[]),
-        KeyboardKind::Emoji => {
-            let recent = [
-                "😀", "😂", "🥹", "😊", "😍", "😘", "😎", "😭", "🤔", "😅", "👍", "👏", "🙏", "❤️",
-                "🎉", "🔥", "🌹", "✨", "💪", "👌",
-            ]
-            .map(String::from);
-            let mut spec = layout::build_symbol(&recent);
-            spec.kind = kind;
-            spec
-        }
+        KeyboardKind::Emoji => layout::build_emoji(&[]),
     }
 }
 

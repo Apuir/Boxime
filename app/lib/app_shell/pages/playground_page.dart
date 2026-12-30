@@ -98,7 +98,7 @@ class _InputPlaygroundPageState extends State<InputPlaygroundPage> {
     if (_showEmbeddedPreview) _ensureSimulator();
     return Scaffold(
       appBar: AppBar(
-        title: const Text('输入测试台'),
+        title: const Text('输入测试'),
         actions: [
           TextButton(
             onPressed: () {
@@ -107,7 +107,7 @@ class _InputPlaygroundPageState extends State<InputPlaygroundPage> {
                 if (_showEmbeddedPreview) _ensureSimulator();
               });
             },
-            child: Text(_showEmbeddedPreview ? '隐藏内置预览' : '内置预览'),
+            child: Text(_showEmbeddedPreview ? '隐藏预览' : '内置预览'),
           ),
         ],
       ),
@@ -120,8 +120,7 @@ class _InputPlaygroundPageState extends State<InputPlaygroundPage> {
             minLines: 3,
             maxLines: 5,
             decoration: InputDecoration(
-              labelText: '系统输入法实测输入框',
-              hintText: '点这里直接唤起系统纸箱输入法，实测打字、调大小、悬浮与剪贴板',
+              hintText: '在此输入测试',
               filled: true,
               border: OutlineInputBorder(borderRadius: BorderRadius.circular(16)),
               suffixIcon: IconButton(

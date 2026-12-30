@@ -9,19 +9,25 @@ import '../models/custom_theme.dart';
 import '../models/layout.dart';
 import '../models/settings.dart';
 import '../settings/clipboard_store.dart';
+import '../settings/handwriting_service.dart';
 import '../settings/phrase_store.dart';
+import '../settings/scheme_store.dart';
 import '../settings/settings_store.dart';
 import '../settings/sms_code_store.dart';
+import '../settings/voice_service.dart';
 import 'pages/appearance_page.dart';
 import 'pages/backup_diagnostics_page.dart';
 import 'pages/clipboard_page.dart';
 import 'pages/feedback_gesture_page.dart';
+import 'pages/handwriting_page.dart';
 import 'pages/input_engine_page.dart';
 import 'pages/key_mapping_page.dart';
 import 'pages/layout_size_page.dart';
 import 'pages/playground_page.dart';
+import 'pages/scheme_manager_page.dart';
 import 'pages/sms_code_page.dart';
 import 'pages/toolbar_nav_page.dart';
+import 'pages/voice_page.dart';
 
 const _setupChannel = MethodChannel('com.boxime.ime/setup');
 
@@ -54,6 +60,9 @@ class _BoximeAppState extends State<BoximeApp> with WidgetsBindingObserver {
   late final bool _ownsPhraseStore;
   late final BoximeSmsCodeStore _smsCodeStore;
   late final bool _ownsSmsCodeStore;
+  late final BoximeHandwritingService _handwritingService;
+  late final BoximeVoiceService _voiceService;
+  late final BoximeSchemeStore _schemeStore;
   late final BoximeBridge _bridge;
   late final bool _ownsBridge;
 
@@ -61,6 +70,11 @@ class _BoximeAppState extends State<BoximeApp> with WidgetsBindingObserver {
   bool _imeEnabled = !Platform.isAndroid;
   bool _imeSelected = !Platform.isAndroid;
   bool _smsPermissionGranted = false;
+  bool _nwpInstalled = false;
+  String _nwpDir = '';
+  int _nwpBytes = 0;
+  bool _lmInstalled = false;
+  int _lmBytes = 0;
   int _dynamicSeedArgb = dynamicSeed;
 
   @override
@@ -76,6 +90,9 @@ class _BoximeAppState extends State<BoximeApp> with WidgetsBindingObserver {
     _phraseStore = widget.phraseStore ?? BoximePhraseStore();
     _ownsSmsCodeStore = widget.smsCodeStore == null;
     _smsCodeStore = widget.smsCodeStore ?? BoximeSmsCodeStore();
+    _handwritingService = BoximeHandwritingService(bindPlatform: Platform.isAndroid);
+    _voiceService = BoximeVoiceService(bindPlatform: Platform.isAndroid);
+    _schemeStore = BoximeSchemeStore(bindPlatform: Platform.isAndroid);
     _ownsBridge = widget.bridge == null;
     _bridge = widget.bridge ?? MockBoximeBridge();
 
@@ -83,6 +100,9 @@ class _BoximeAppState extends State<BoximeApp> with WidgetsBindingObserver {
     unawaited(_clipboardStore.initialize());
     unawaited(_phraseStore.initialize());
     unawaited(_smsCodeStore.initialize());
+    unawaited(_handwritingService.refreshStatus());
+    unawaited(_voiceService.refreshStatus());
+    unawaited(_schemeStore.ensureDeployedIfNeeded());
     unawaited(_refreshImeStatus());
   }
 
@@ -95,6 +115,11 @@ class _BoximeAppState extends State<BoximeApp> with WidgetsBindingObserver {
         _imeEnabled = map['enabled'] as bool? ?? false;
         _imeSelected = map['selected'] as bool? ?? false;
         _smsPermissionGranted = map['smsPermissionGranted'] as bool? ?? false;
+        _nwpInstalled = map['nwpInstalled'] as bool? ?? false;
+        _nwpDir = map['nwpDir']?.toString() ?? '';
+        _nwpBytes = (map['nwpBytes'] as num?)?.toInt() ?? 0;
+        _lmInstalled = map['lmInstalled'] as bool? ?? false;
+        _lmBytes = (map['lmBytes'] as num?)?.toInt() ?? 0;
         _dynamicSeedArgb = (map['dynamicSeedArgb'] as num?)?.toInt() ?? dynamicSeed;
       });
     } on MissingPluginException {
@@ -108,6 +133,9 @@ class _BoximeAppState extends State<BoximeApp> with WidgetsBindingObserver {
       unawaited(_refreshImeStatus());
       unawaited(_clipboardStore.refresh());
       unawaited(_phraseStore.refresh());
+      unawaited(_handwritingService.refreshStatus());
+      unawaited(_voiceService.refreshStatus());
+      unawaited(_schemeStore.refresh());
     }
   }
 
@@ -127,13 +155,24 @@ class _BoximeAppState extends State<BoximeApp> with WidgetsBindingObserver {
     if (_ownsClipboardStore) _clipboardStore.dispose();
     if (_ownsPhraseStore) _phraseStore.dispose();
     if (_ownsSmsCodeStore) _smsCodeStore.dispose();
+    _handwritingService.dispose();
+    _voiceService.dispose();
+    _schemeStore.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
-      listenable: Listenable.merge([_store, _clipboardStore, _phraseStore, _smsCodeStore]),
+      listenable: Listenable.merge([
+        _store,
+        _clipboardStore,
+        _phraseStore,
+        _smsCodeStore,
+        _handwritingService,
+        _voiceService,
+        _schemeStore,
+      ]),
       builder: (_, _) {
         final s = _store.settings;
         final isDark = s.resolveDark(_platformDark);
@@ -161,11 +200,19 @@ class _BoximeAppState extends State<BoximeApp> with WidgetsBindingObserver {
             clipboardStore: _clipboardStore,
             phraseStore: _phraseStore,
             smsCodeStore: _smsCodeStore,
+            handwritingService: _handwritingService,
+            voiceService: _voiceService,
+            schemeStore: _schemeStore,
             bridge: _bridge,
             dynamicSeedArgb: _dynamicSeedArgb,
             imeEnabled: _imeEnabled,
             imeSelected: _imeSelected,
             smsPermissionGranted: _smsPermissionGranted,
+            nwpInstalled: _nwpInstalled,
+            nwpDir: _nwpDir,
+            nwpBytes: _nwpBytes,
+            lmInstalled: _lmInstalled,
+            lmBytes: _lmBytes,
             onRefreshImeStatus: _refreshImeStatus,
           ),
         );
@@ -179,11 +226,19 @@ class _SettingsHomeScreen extends StatelessWidget {
   final BoximeClipboardStore clipboardStore;
   final BoximePhraseStore phraseStore;
   final BoximeSmsCodeStore smsCodeStore;
+  final BoximeHandwritingService handwritingService;
+  final BoximeVoiceService voiceService;
+  final BoximeSchemeStore schemeStore;
   final BoximeBridge bridge;
   final int dynamicSeedArgb;
   final bool imeEnabled;
   final bool imeSelected;
   final bool smsPermissionGranted;
+  final bool nwpInstalled;
+  final String nwpDir;
+  final int nwpBytes;
+  final bool lmInstalled;
+  final int lmBytes;
   final Future<void> Function() onRefreshImeStatus;
 
   const _SettingsHomeScreen({
@@ -191,59 +246,64 @@ class _SettingsHomeScreen extends StatelessWidget {
     required this.clipboardStore,
     required this.phraseStore,
     required this.smsCodeStore,
+    required this.handwritingService,
+    required this.voiceService,
+    required this.schemeStore,
     required this.bridge,
     required this.dynamicSeedArgb,
     required this.imeEnabled,
     required this.imeSelected,
     required this.smsPermissionGranted,
+    required this.nwpInstalled,
+    required this.nwpDir,
+    required this.nwpBytes,
+    required this.lmInstalled,
+    required this.lmBytes,
     required this.onRefreshImeStatus,
   });
 
   String _themeSummary(BoximeSettings s) {
     final name = BuiltinThemePresets.labelFor(s.selectedThemeId, s.customThemes);
-    final customSuffix = s.customThemes.isEmpty ? '' : ' · ${s.customThemes.length} 套自定义';
-    return '$name · ${s.darkMode.label}$customSuffix';
+    return '$name / ${s.darkMode.label}';
   }
 
   String _layoutSummary(BoximeSettings s) {
-    final slot = s.chineseSlot == KeyboardKind.t9 ? '九键' : '26 键';
-    final pH = s.geometry.portrait.heightDp.round();
-    final lMode = s.geometry.landscape.floatingAutoLandscape ? '横屏悬浮' : '横屏停靠';
-    return '$slot · 竖屏 ${pH}dp · $lMode';
+    final slot = switch (s.chineseSlot) {
+      KeyboardKind.qwerty => '26 键',
+      KeyboardKind.handwriting => '手写',
+      _ => '九键',
+    };
+    return '$slot / ${s.geometry.portrait.heightDp.round()} dp';
   }
 
   String _toolbarSummary(BoximeSettings s) {
-    return '${s.toolbar.pinnedTools.length} 项置顶 · 左:${s.navBar.leftAction.label} / 右:${s.navBar.rightAction.label}';
+    return '${s.toolbar.pinnedTools.length} 项固定';
   }
 
   String _feedbackSummary(BoximeSettings s) {
     final vib = s.feedback.vibrationMode == VibrationMode.custom
         ? '振动 ${s.feedback.vibrationLevel} 档'
         : s.feedback.vibrationMode.label;
-    final sound = s.feedback.soundEnabled ? '按键音开' : '静音';
-    return '$vib · $sound · ${s.gesture.symbolGestureMode.label}';
+    final sound = s.feedback.soundEnabled ? '音效开' : '静音';
+    return '$vib / $sound';
   }
 
   String _engineSummary(BoximeSettings s) {
-    final b = s.inputBehavior;
-    final abbrev = b.enableAbbreviation ? '简拼开' : '简拼关';
-    return '${b.previewMode.label} · 候选 ${b.candidateFontSizeSp.round()}sp · $abbrev';
+    return s.inputBehavior.previewMode.label;
   }
 
   String _clipboardSummary(BoximeSettings s) {
-    final clip = s.clipboard.enabled ? '${clipboardStore.items.length} 条剪贴' : '剪贴板已关';
-    return '$clip · ${phraseStore.items.length} 条常用语';
+    return '${clipboardStore.items.length} 条记录 / ${phraseStore.items.length} 条常用语';
   }
 
   Future<void> _confirmReset(BuildContext context) async {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('恢复全部默认设置？'),
-        content: const Text('将重置外观、尺寸、键位映射、振动手势、工具栏与底栏设置，并立即同步到系统键盘。'),
+        title: const Text('恢复默认设置？'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
-          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('确认重置')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('重置')),
         ],
       ),
     );
@@ -251,7 +311,7 @@ class _SettingsHomeScreen extends StatelessWidget {
       await store.resetAll();
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('全部设置已恢复默认并同步')),
+          const SnackBar(content: Text('已恢复默认设置')),
         );
       }
     }
@@ -311,7 +371,7 @@ class _SettingsHomeScreen extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 18),
-          _GroupHeader('键盘外观与定制'),
+          _GroupHeader('键盘'),
           Card(
             color: cs.surfaceContainerLow,
             clipBehavior: Clip.antiAlias,
@@ -320,7 +380,7 @@ class _SettingsHomeScreen extends StatelessWidget {
                 ListTile(
                   key: const Key('settings_tile_appearance'),
                   leading: const Icon(Icons.palette_outlined),
-                  title: const Text('外观与 GUI 主题编辑器'),
+                  title: const Text('外观与主题'),
                   subtitle: Text(_themeSummary(s)),
                   trailing: const Icon(Icons.chevron_right_rounded),
                   onTap: () => push(
@@ -335,7 +395,7 @@ class _SettingsHomeScreen extends StatelessWidget {
                 ListTile(
                   key: const Key('settings_tile_layout'),
                   leading: const Icon(Icons.aspect_ratio_rounded),
-                  title: const Text('键盘布局、尺寸与悬浮'),
+                  title: const Text('布局与尺寸'),
                   subtitle: Text(_layoutSummary(s)),
                   trailing: const Icon(Icons.chevron_right_rounded),
                   onTap: () => push(LayoutSizeSettingsPage(store: store)),
@@ -344,8 +404,7 @@ class _SettingsHomeScreen extends StatelessWidget {
                 ListTile(
                   key: const Key('settings_tile_key_mapping'),
                   leading: const Icon(Icons.keyboard_command_key_rounded),
-                  title: const Text('键位映射与侧栏符号'),
-                  subtitle: const Text('26 键上滑符号 · 九键字母组 · 九键/数字侧栏符号'),
+                  title: const Text('键位映射'),
                   trailing: const Icon(Icons.chevron_right_rounded),
                   onTap: () => push(KeyMappingSettingsPage(store: store)),
                 ),
@@ -353,7 +412,7 @@ class _SettingsHomeScreen extends StatelessWidget {
                 ListTile(
                   key: const Key('settings_tile_toolbar'),
                   leading: const Icon(Icons.tune_rounded),
-                  title: const Text('工具栏与全面屏快捷栏'),
+                  title: const Text('工具栏与底栏'),
                   subtitle: Text(_toolbarSummary(s)),
                   trailing: const Icon(Icons.chevron_right_rounded),
                   onTap: () => push(ToolbarNavSettingsPage(store: store)),
@@ -362,7 +421,7 @@ class _SettingsHomeScreen extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 18),
-          _GroupHeader('手感与输入引擎'),
+          _GroupHeader('输入'),
           Card(
             color: cs.surfaceContainerLow,
             clipBehavior: Clip.antiAlias,
@@ -371,19 +430,77 @@ class _SettingsHomeScreen extends StatelessWidget {
                 ListTile(
                   key: const Key('settings_tile_feedback'),
                   leading: const Icon(Icons.vibration_rounded),
-                  title: const Text('振动反馈、音效与手势'),
+                  title: const Text('反馈与手势'),
                   subtitle: Text(_feedbackSummary(s)),
                   trailing: const Icon(Icons.chevron_right_rounded),
                   onTap: () => push(FeedbackGestureSettingsPage(store: store)),
                 ),
                 const Divider(height: 1, indent: 56),
                 ListTile(
+                  key: const Key('settings_tile_schemes'),
+                  leading: const Icon(Icons.folder_special_outlined),
+                  title: const Text('Rime 方案管理'),
+                  subtitle: Text(schemeStore.status.activeSchemeName),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: () => push(SchemeManagerPage(schemeStore: schemeStore)),
+                ),
+                const Divider(height: 1, indent: 56),
+                ListTile(
                   key: const Key('settings_tile_engine'),
                   leading: const Icon(Icons.translate_rounded),
-                  title: const Text('上屏、候选显示与模糊音'),
+                  title: const Text('输入与引擎'),
                   subtitle: Text(_engineSummary(s)),
                   trailing: const Icon(Icons.chevron_right_rounded),
-                  onTap: () => push(InputEngineSettingsPage(store: store, bridge: bridge)),
+                  onTap: () => push(
+                    InputEngineSettingsPage(
+                      store: store,
+                      bridge: bridge,
+                      schemeStore: schemeStore,
+                      nwpInstalled: nwpInstalled,
+                      nwpDir: nwpDir,
+                      nwpBytes: nwpBytes,
+                      lmInstalled: lmInstalled,
+                      lmBytes: lmBytes,
+                      onRefreshStatus: onRefreshImeStatus,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 18),
+          _GroupHeader('手写与语音'),
+          Card(
+            color: cs.surfaceContainerLow,
+            clipBehavior: Clip.antiAlias,
+            child: Column(
+              children: [
+                ListTile(
+                  key: const Key('settings_tile_handwriting'),
+                  leading: const Icon(Icons.draw_outlined),
+                  title: const Text('手写输入'),
+                  subtitle: Text(handwritingService.status.ready ? '已就绪' : '未下载'),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: () => push(
+                    HandwritingSettingsPage(
+                      store: store,
+                      service: handwritingService,
+                    ),
+                  ),
+                ),
+                const Divider(height: 1, indent: 56),
+                ListTile(
+                  key: const Key('settings_tile_voice'),
+                  leading: const Icon(Icons.mic_none_rounded),
+                  title: const Text('离线语音'),
+                  subtitle: Text(voiceService.status.modelReady ? '已就绪' : '未安装'),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: () => push(
+                    VoiceSettingsPage(
+                      store: store,
+                      service: voiceService,
+                    ),
+                  ),
                 ),
               ],
             ),
@@ -398,7 +515,7 @@ class _SettingsHomeScreen extends StatelessWidget {
                 ListTile(
                   key: const Key('settings_tile_clipboard'),
                   leading: const Icon(Icons.content_paste_rounded),
-                  title: const Text('剪贴板历史与常用语'),
+                  title: const Text('剪贴板与常用语'),
                   subtitle: Text(_clipboardSummary(s)),
                   trailing: const Icon(Icons.chevron_right_rounded),
                   onTap: () => push(
@@ -413,8 +530,8 @@ class _SettingsHomeScreen extends StatelessWidget {
                 ListTile(
                   key: const Key('settings_tile_sms_code'),
                   leading: const Icon(Icons.sms_outlined),
-                  title: const Text('短信验证码快捷填入'),
-                  subtitle: Text(s.smsCode.enabled ? '已开启 · 临时浮现不写入剪贴板' : '已关闭 · 按需授权使用'),
+                  title: const Text('短信验证码'),
+                  subtitle: Text(s.smsCode.enabled ? '已开启' : '已关闭'),
                   trailing: const Icon(Icons.chevron_right_rounded),
                   onTap: () => push(
                     SmsCodeSettingsPage(
@@ -428,7 +545,7 @@ class _SettingsHomeScreen extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 18),
-          _GroupHeader('备份、测试与维护'),
+          _GroupHeader('其他'),
           Card(
             color: cs.surfaceContainerLow,
             clipBehavior: Clip.antiAlias,
@@ -437,8 +554,7 @@ class _SettingsHomeScreen extends StatelessWidget {
                 ListTile(
                   key: const Key('settings_tile_backup'),
                   leading: const Icon(Icons.import_export_rounded),
-                  title: const Text('设置分享备份、日志与关于'),
-                  subtitle: const Text('一键导出/导入全部设置与自定义主题 · 诊断日志'),
+                  title: const Text('备份与日志'),
                   trailing: const Icon(Icons.chevron_right_rounded),
                   onTap: () => push(BackupDiagnosticsPage(store: store)),
                 ),
@@ -446,25 +562,23 @@ class _SettingsHomeScreen extends StatelessWidget {
                 ListTile(
                   key: const Key('settings_tile_playground'),
                   leading: const Icon(Icons.edit_note_rounded),
-                  title: const Text('输入测试台'),
-                  subtitle: const Text('唤起系统纸箱键盘直接体验打字、调大小、悬浮与剪贴板'),
+                  title: const Text('输入测试'),
                   trailing: const Icon(Icons.chevron_right_rounded),
                   onTap: () => push(
                     InputPlaygroundPage(
-                settingsStore: store,
-                clipboardStore: clipboardStore,
-                phraseStore: phraseStore,
-                smsCodeStore: smsCodeStore,
-                bridge: bridge,
-              ),
+                      settingsStore: store,
+                      clipboardStore: clipboardStore,
+                      phraseStore: phraseStore,
+                      smsCodeStore: smsCodeStore,
+                      bridge: bridge,
+                    ),
                   ),
                 ),
                 const Divider(height: 1, indent: 56),
                 ListTile(
                   key: const Key('settings_tile_reset'),
                   leading: Icon(Icons.restart_alt_rounded, color: cs.error),
-                  title: Text('恢复全部默认设置', style: TextStyle(color: cs.error)),
-                  subtitle: const Text('所有设置修改均自动实时同步至系统输入法'),
+                  title: Text('恢复默认设置', style: TextStyle(color: cs.error)),
                   onTap: () => _confirmReset(context),
                 ),
               ],
@@ -506,29 +620,17 @@ class _ImeStatusBanner extends StatelessWidget {
               Icon(Icons.check_circle_rounded, color: cs.onPrimaryContainer),
               const SizedBox(width: 12),
               Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      '纸箱输入法已就绪',
-                      style: TextStyle(
-                        fontWeight: FontWeight.w700,
-                        color: cs.onPrimaryContainer,
-                      ),
-                    ),
-                    Text(
-                      '所有修改实时热同步到系统键盘',
-                      style: TextStyle(
-                        fontSize: 12.5,
-                        color: cs.onPrimaryContainer.withValues(alpha: 0.85),
-                      ),
-                    ),
-                  ],
+                child: Text(
+                  '纸箱输入法已启用',
+                  style: TextStyle(
+                    fontWeight: FontWeight.w700,
+                    color: cs.onPrimaryContainer,
+                  ),
                 ),
               ),
               FilledButton.tonal(
                 onPressed: onOpenPlayground,
-                child: const Text('测试打字'),
+                child: const Text('测试'),
               ),
             ],
           ),

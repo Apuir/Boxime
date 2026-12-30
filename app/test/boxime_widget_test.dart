@@ -17,6 +17,8 @@ class _TestEditorHost implements EditorHost {
   int cursorDelta = 0;
   int haptics = 0;
   int deletes = 0;
+  int? remainingChars;
+  int clearAllCalls = 0;
   int editorActions = 0;
   int dismissCount = 0;
   int openSettingsCount = 0;
@@ -31,6 +33,23 @@ class _TestEditorHost implements EditorHost {
 
   @override
   void deleteSurroundingText({int before = 1, int after = 0}) => deletes += before;
+
+  @override
+  Future<({bool deleted, bool hasMore})> deleteSurroundingTextWithStatus() async {
+    if (remainingChars != null) {
+      if (remainingChars! <= 0) {
+        return (deleted: false, hasMore: false);
+      }
+      remainingChars = remainingChars! - 1;
+      deletes += 1;
+      return (deleted: true, hasMore: remainingChars! > 0);
+    }
+    deletes += 1;
+    return (deleted: true, hasMore: true);
+  }
+
+  @override
+  void clearAllText() => clearAllCalls += 1;
 
   @override
   void moveCursor(int steps) => cursorDelta += steps;
@@ -58,6 +77,8 @@ class _TestEditorHost implements EditorHost {
     required OrientationGeometry geometry,
     required bool resizeEditing,
     required bool sessionDockOverride,
+    bool handwritingFullScreen = false,
+    double handwritingDockHeightDp = 152.0,
   }) {
     windowSyncCount += 1;
     lastResizeEditing = resizeEditing;
@@ -158,7 +179,20 @@ void main() {
     await tester.tap(find.byIcon(Icons.expand_more));
     await tester.pumpAndSettle();
     expect(controller.expanded, isTrue);
-    expect(find.textContaining('候选词'), findsOneWidget);
+    expect(find.byKey(const Key('expanded_candidate_panel')), findsOneWidget);
+    expect(find.byKey(const Key('expanded_back_btn')), findsOneWidget);
+    expect(find.byKey(const Key('expanded_single_filter_btn')), findsOneWidget);
+    expect(find.byKey(const Key('expanded_hw_lookup_btn')), findsOneWidget);
+
+    // Toggle 单/全 to filter out multi-char words like "倪好".
+    expect(find.text('倪好'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('expanded_single_filter_btn')));
+    await tester.pumpAndSettle();
+    expect(controller.candidateSingleOnly, isTrue);
+    expect(find.text('倪好'), findsNothing);
+    await tester.tap(find.byKey(const Key('expanded_single_filter_btn')));
+    await tester.pumpAndSettle();
+    expect(controller.candidateSingleOnly, isFalse);
 
     final firstText = controller.snapshot.candidates.first.text;
     await tester.tap(find.text(firstText).first);
@@ -260,7 +294,12 @@ void main() {
     controller.switchLayout(KeyboardKind.symbol);
     await tester.pumpAndSettle();
     expect(controller.category, 1); // Defaults to 中文, never empty 最近
-    expect(find.text('锁定'), findsOneWidget);
+    // Symbol top bar stays ultra-clean: icon-only lock + backspace, no redundant labels or X.
+    expect(find.byKey(const Key('symbol_lock_btn')), findsOneWidget);
+    expect(find.byKey(const Key('symbol_backspace_btn')), findsOneWidget);
+    expect(find.text('锁定'), findsNothing);
+    expect(find.text('点击自动返回'), findsNothing);
+    expect(find.byIcon(Icons.close_rounded), findsNothing);
     expect(find.text('F1 AI'), findsNothing);
     expect(find.byIcon(Icons.expand_more), findsNothing);
 
@@ -272,13 +311,13 @@ void main() {
     expect(controller.kind, KeyboardKind.qwerty);
     expect(controller.snapshot.candidates, isEmpty);
 
-    // Locked mode: stays on Symbol page across multiple taps, then auto-unlocks when returning.
+    // Locked mode: stays on Symbol page across multiple taps, then auto-unlocks when returning via bottom-left 返回.
     controller.switchLayout(KeyboardKind.symbol);
     await tester.pumpAndSettle();
-    await tester.tap(find.text('锁定'));
+    await tester.tap(find.byKey(const Key('symbol_lock_btn')));
     await tester.pumpAndSettle();
     expect(controller.symbolLocked, isTrue);
-    expect(find.text('已锁定'), findsOneWidget);
+    expect(find.byIcon(Icons.lock_rounded), findsOneWidget);
 
     await tester.tap(find.text('，'));
     await tester.pumpAndSettle();
@@ -290,8 +329,8 @@ void main() {
     expect(controller.kind, KeyboardKind.symbol);
     expect(editor.commits, ['（）', '，', '。']);
 
-    // Returning from Symbol page MUST auto-unlock (anti-trap commercial invariant).
-    await tester.tap(find.byIcon(Icons.close_rounded));
+    // Returning from Symbol page via bottom-left 返回 MUST auto-unlock.
+    await tester.tap(find.text('返回'));
     await tester.pumpAndSettle();
     expect(controller.kind, KeyboardKind.qwerty);
     expect(controller.symbolLocked, isFalse);
@@ -406,7 +445,8 @@ void main() {
     addTearDown(controller.dispose);
 
     await tester.pumpWidget(_wrapSurface(controller, width: 412, height: 360));
-    final space = find.text('空格');
+    expect(find.text('空格'), findsNothing);
+    final space = find.byIcon(Icons.space_bar_rounded);
     final gesture = await tester.startGesture(tester.getCenter(space));
     await tester.pump(const Duration(milliseconds: 40));
     await gesture.moveBy(const Offset(50, 0));
@@ -657,6 +697,44 @@ void main() {
       expect(snap.candidates.first.text, 'hel');
       expect(snap.candidates.first.kind, 'raw');
       expect(snap.preedit, 'hel');
+
+      // Live emoji candidates toggle: enabled injects emoji for "xie" ("写" -> "✍️"), disabled removes it.
+      bridge.setMode({'type': 'pinyin_qwerty'});
+      bridge.updateConfig({'enable_emoji_candidates': true});
+      bridge.handleInput({'kind': 'clear'});
+      for (final ch in ['x', 'i', 'e']) {
+        snap = bridge.handleInput({'kind': 'char', 'ch': ch});
+      }
+      expect(snap.candidates.any((c) => c.kind == 'emoji' && c.text == '✍️'), isTrue);
+
+      bridge.updateConfig({'enable_emoji_candidates': false});
+      bridge.handleInput({'kind': 'clear'});
+      for (final ch in ['x', 'i', 'e']) {
+        snap = bridge.handleInput({'kind': 'char', 'ch': ch});
+      }
+      expect(snap.candidates.any((c) => c.kind == 'emoji'), isFalse);
+      bridge.updateConfig({'enable_emoji_candidates': true});
+
+      // Live on-device scheme compilation & hot lexicon reload via FFI.
+      final tmpDir = Directory.systemTemp.createTempSync('boxime_scheme_test_');
+      try {
+        final dictFile = File('${tmpDir.path}/custom.dict.yaml');
+        dictFile.writeAsStringSync(
+          '---\nname: test\nversion: "1"\n...\n纸箱测试词\tzhi xiang\t99999\n',
+        );
+        final outBxlex = '${tmpDir.path}/out.bxlex';
+        final compileRes = bridge.compileLexiconDir(tmpDir.path, outBxlex);
+        expect(compileRes['ok'], isTrue);
+        expect(File(outBxlex).existsSync(), isTrue);
+        expect(bridge.reloadLexicon(lexiconPath: outBxlex), isTrue);
+        bridge.setMode({'type': 'pinyin_qwerty'});
+        for (final ch in 'zhixiang'.split('')) {
+          snap = bridge.handleInput({'kind': 'char', 'ch': ch});
+        }
+        expect(snap.candidates.first.text, '纸箱测试词');
+      } finally {
+        tmpDir.deleteSync(recursive: true);
+      }
     } finally {
       bridge.dispose();
     }
@@ -682,7 +760,7 @@ void main() {
     await tester.pumpAndSettle();
 
     // Lock symbol panel, tap English category -> tap "(", verify zero Chinese candidates appear even after poll interval!
-    await tester.tap(find.text('锁定'));
+    await tester.tap(find.byKey(const Key('symbol_lock_btn')));
     await tester.pumpAndSettle();
     await tester.tap(find.text('英文'));
     await tester.pumpAndSettle();
@@ -698,5 +776,60 @@ void main() {
     expect(find.text('是'), findsNothing);
     expect(find.text('F1 AI'), findsNothing);
     expect(find.byIcon(Icons.expand_more), findsNothing);
+  });
+
+  testWidgets('two-thumb rollover typing commits first key without dropping overlapping second key',
+      (tester) async {
+    final editor = _TestEditorHost();
+    final controller = KeyboardController(MockBoximeBridge(), editor);
+    addTearDown(controller.dispose);
+
+    controller.switchLayout(KeyboardKind.qwerty);
+    await tester.pumpWidget(_wrapSurface(controller, width: 412, height: 360));
+    await tester.pumpAndSettle();
+
+    final nPos = tester.getCenter(find.text('n'));
+    final iPos = tester.getCenter(find.text('i'));
+
+    // Thumb 1 presses 'n', Thumb 2 presses 'i' BEFORE Thumb 1 lifts.
+    final thumb1 = await tester.startGesture(nPos, pointer: 11);
+    await tester.pump(const Duration(milliseconds: 20));
+    final thumb2 = await tester.startGesture(iPos, pointer: 12);
+    await tester.pump(const Duration(milliseconds: 20));
+    await thumb1.up();
+    await tester.pump(const Duration(milliseconds: 10));
+    await thumb2.up();
+    await tester.pumpAndSettle();
+
+    expect(controller.snapshot.rawInput, 'ni');
+    expect(controller.snapshot.candidates.first.text, '你');
+  });
+
+  testWidgets(
+      'long-press backspace stops repeating and stops vibrating once the editor field is empty',
+      (tester) async {
+    final editor = _TestEditorHost()..remainingChars = 2;
+    final controller = KeyboardController(MockBoximeBridge(), editor);
+    addTearDown(controller.dispose);
+
+    await tester.pumpWidget(_wrapSurface(controller, width: 412, height: 360));
+    final bs = find.byIcon(Icons.backspace_outlined);
+
+    // Hold Backspace on a 2-char field for 900ms: deletes exactly 2 chars, 2 haptics, then STOPS!
+    final hold = await tester.startGesture(tester.getCenter(bs));
+    await tester.pump(const Duration(milliseconds: 900));
+    await hold.up();
+    await tester.pumpAndSettle();
+    expect(editor.deletes, 2);
+    expect(editor.haptics, 2);
+
+    // Hold Backspace again on the now-empty field for 900ms: gives 1 tactile cue, 0 deletes, stops immediately!
+    editor.haptics = 0;
+    final holdEmpty = await tester.startGesture(tester.getCenter(bs));
+    await tester.pump(const Duration(milliseconds: 900));
+    await holdEmpty.up();
+    await tester.pumpAndSettle();
+    expect(editor.deletes, 2);
+    expect(editor.haptics, 1);
   });
 }

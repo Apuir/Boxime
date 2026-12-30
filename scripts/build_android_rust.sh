@@ -56,8 +56,4 @@ else
   cp "$root/rust/target/$target/release/libboxime_ffi.so" "$out_dir/libboxime_ffi.so"
 fi
 
-if [[ -f "$root/bench/work/wanxiang.bxlex" ]]; then
-  cp -u "$root/bench/work/wanxiang.bxlex" "$assets_dir/wanxiang.bxlex"
-fi
-
 printf 'Boxime: staged %s (%s)\n' "$out_dir/libboxime_ffi.so" "$(du -h "$out_dir/libboxime_ffi.so" | cut -f1)"

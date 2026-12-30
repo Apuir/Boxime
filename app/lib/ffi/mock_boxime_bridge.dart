@@ -96,6 +96,18 @@ class MockBoximeBridge implements BoximeBridge {
   @override
   bool updateConfig(Json configPatch)=>true;
   @override
+  bool reloadLexicon({String? lexiconPath, String? emojiMapPath}) => true;
+  @override
+  Json compileLexiconDir(String sourceDir, String outBxlexPath) =>
+      const {'ok': false, 'error': '离线预览模式不支持编译词库'};
+  @override
+  Json compileLexiconSchema(String sourceDir, String? schemaId, String outBxlexPath) =>
+      const {'ok': false, 'error': '离线预览模式不支持编译词库'};
+  @override
+  bool attachAi(String modelDir, {String? ortLibPath}) => false;
+  @override
+  Json aiStatus() => const {'state': 'idle', 'backend': 'preview', 'has_static_lm': false};
+  @override
   void dispose(){}
 
   static final _bottom=jsonDecode(fixtures.qwertyBottom) as Json;
@@ -104,7 +116,8 @@ class MockBoximeBridge implements BoximeBridge {
   KeyboardSpec layout(KeyboardKind kind,LayoutPreferences prefs,{bool halfWidth=false}){
     final spec=jsonDecode(switch(kind){
       KeyboardKind.t9=>fixtures.t9,KeyboardKind.qwerty=>fixtures.qwerty,
-      KeyboardKind.number=>fixtures.number,_=>fixtures.symbol,
+      KeyboardKind.number=>fixtures.number,KeyboardKind.emoji=>fixtures.emoji,
+      _=>fixtures.symbol,
     }) as Json;
     final rows=spec['rows'] as List;
     final right=prefs.schemaSwitchOnRight;

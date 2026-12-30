@@ -76,6 +76,8 @@ dependencies = [
  "boxime-rime",
  "crossbeam-channel",
  "parking_lot",
+ "rustc-hash",
+ "serde",
  "tempfile",
  "tracing",
 ]
@@ -87,6 +89,7 @@ dependencies = [
  "boxime-core",
  "boxime-engine",
  "boxime-layout",
+ "boxime-lexicon",
  "serde",
  "serde_json",
 ]

@@ -2,8 +2,9 @@
 use boxime_core::EngineConfig;
 use boxime_engine::{BoximeEngine, layout_spec, theme_palette};
 use boxime_layout::{KeyBubbleGeometry, SwipeUpMath, ThemeStyle};
+use boxime_lexicon::LexiconBuilder;
 use serde::{Serialize, de::DeserializeOwned};
-use serde_json::Value;
+use serde_json::{Value, json as json_value};
 use std::{
     ffi::{CStr, CString, c_char},
     panic::{AssertUnwindSafe, catch_unwind},
@@ -163,6 +164,125 @@ pub unsafe extern "C" fn boxime_engine_update_config(
         };
         Some(engine(handle)?.update_config(cfg).is_ok())
     })
+}
+
+/// # Safety
+/// Non-null arguments must be a live handle and optional readable C strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn boxime_engine_reload_lexicon(
+    handle: *mut BoximeHandle,
+    lexicon_path: *const c_char,
+    emoji_map_path: *const c_char,
+) -> bool {
+    guard(|| unsafe {
+        let lex = path(lexicon_path)?;
+        let emoji = path(emoji_map_path)?;
+        Some(
+            engine(handle)?
+                .reload_lexicon(lex.as_deref(), emoji.as_deref())
+                .is_ok(),
+        )
+    })
+}
+
+/// Compiles all Rime `.dict.yaml` files inside `source_dir` into an
+/// atomic `.bxlex` binary at `out_bxlex_path`. Returns a JSON summary object.
+/// # Safety
+/// Both pointers must be non-null NUL-terminated UTF-8 paths.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn boxime_lexicon_compile_dir(
+    source_dir: *const c_char,
+    out_bxlex_path: *const c_char,
+) -> *mut c_char {
+    unsafe { boxime_lexicon_compile_schema(source_dir, std::ptr::null(), out_bxlex_path) }
+}
+
+/// Compiles Rime dictionaries for an optional `schema_id` inside `source_dir`
+/// (following `translator/dictionary` and `import_tables`, or falling back to
+/// all `*.dict.yaml`) into an atomic `.bxlex` binary at `out_bxlex_path`.
+/// # Safety
+/// `source_dir` and `out_bxlex_path` must be non-null NUL-terminated UTF-8 paths;
+/// `schema_id` may be null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn boxime_lexicon_compile_schema(
+    source_dir: *const c_char,
+    schema_id: *const c_char,
+    out_bxlex_path: *const c_char,
+) -> *mut c_char {
+    guard(|| unsafe {
+        let Some(src) = path(source_dir)? else {
+            return json(json_value!({"ok": false, "error": "missing source_dir"}));
+        };
+        let Some(dst) = path(out_bxlex_path)? else {
+            return json(json_value!({"ok": false, "error": "missing out_bxlex_path"}));
+        };
+        let sid = if schema_id.is_null() {
+            None
+        } else {
+            CStr::from_ptr(schema_id)
+                .to_str()
+                .ok()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        };
+        let mut builder = LexiconBuilder::new();
+        let entries = match builder.load_schema_dir(&src, sid) {
+            Ok(n) => n,
+            Err(e) => {
+                return json(json_value!({"ok": false, "error": e.to_string()}));
+            }
+        };
+        if entries == 0 {
+            return json(json_value!({
+                "ok": false,
+                "error": "未找到可编译的 .dict.yaml 词库文件"
+            }));
+        }
+        let bytes = match builder.build() {
+            Ok(b) => b,
+            Err(e) => {
+                return json(json_value!({"ok": false, "error": e.to_string()}));
+            }
+        };
+        if let Some(parent) = dst.parent()
+            && let Err(e) = std::fs::create_dir_all(parent)
+        {
+            return json(json_value!({"ok": false, "error": e.to_string()}));
+        }
+        let tmp = dst.with_extension("bxlex.tmp");
+        if let Err(e) = std::fs::write(&tmp, &bytes).and_then(|_| std::fs::rename(&tmp, &dst)) {
+            let _ = std::fs::remove_file(&tmp);
+            return json(json_value!({"ok": false, "error": e.to_string()}));
+        }
+        json(json_value!({
+            "ok": true,
+            "entries": entries,
+            "bytes": bytes.len(),
+        }))
+    })
+}
+
+/// # Safety
+/// Non-null arguments must be a live handle and readable C strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn boxime_engine_attach_ai(
+    handle: *mut BoximeHandle,
+    model_dir: *const c_char,
+    ort_lib_path: *const c_char,
+) -> bool {
+    guard(|| unsafe {
+        let dir = path(model_dir)??;
+        let ort = path(ort_lib_path)?;
+        engine(handle)?.attach_ai_model_async(dir, ort);
+        Some(true)
+    })
+}
+
+/// # Safety
+/// A non-null handle must remain live throughout the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn boxime_engine_ai_status(handle: *mut BoximeHandle) -> *mut c_char {
+    guard(|| unsafe { json(engine(handle)?.ai_status()) })
 }
 
 /// # Safety
