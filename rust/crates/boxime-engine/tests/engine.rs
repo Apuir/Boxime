@@ -389,22 +389,21 @@ fn t9_sidebar_initial_pinning_filters_abbrev_and_advances_sidebar() {
     assert_eq!(f.possible_syllables[0].syllable, "l");
     assert!(f.possible_syllables[0].selected);
 
-    // Smart T9 Backspace: when all digits are manually pinned, first Backspace pops the last
-    // pin ('l') without deleting digit '5'; next Backspace deletes the now-unpinned '5'.
+    // Backspace always clears manual syllable pins before deleting typed digits:
+    // #1 pops 'l', #2 pops 'h', #3 deletes digit '5'.
     let f = e.handle_input(Backspace);
     assert_eq!(f.raw_input, "45");
     assert_eq!(e.pinned().len(), 1);
     assert_eq!(e.pinned()[0].syllable, "h");
 
     let f = e.handle_input(Backspace);
-    assert_eq!(f.raw_input, "4");
-    assert_eq!(e.pinned().len(), 1);
-    assert!(!f.candidates.is_empty());
+    assert_eq!(f.raw_input, "45");
+    assert!(e.pinned().is_empty());
 
-    // Now all remaining digits ("4") are pinned to 'h'; next Backspace pops 'h' first.
     let f = e.handle_input(Backspace);
     assert_eq!(f.raw_input, "4");
     assert!(e.pinned().is_empty());
+    assert!(!f.candidates.is_empty());
 
     // Single-letter valid syllables like 'm' on "65" must ALSO match abbrevs ("美丽").
     e.handle_input(Clear);
@@ -434,33 +433,124 @@ fn t9_wo_de_sidebar_stays_on_de_and_smart_backspace_releases_pin_before_digits()
     assert_eq!(f.possible_syllables[0].syllable, "de");
     assert!(f.possible_syllables[0].selected);
 
-    // All digits pinned -> Backspace #1 releases "de" lock while keeping "9633".
+    // Backspace always removes manual segmentation (pins / `'`) before typed keys:
+    // #1 releases "de", #2 releases "wo" even while "33" is unpinned, #3 deletes '3'.
     let f = e.handle_input(Backspace);
     assert_eq!(f.raw_input, "9633");
     assert_eq!(e.pinned().len(), 1);
     assert_eq!(e.pinned()[0].syllable, "wo");
     assert!(!f.possible_syllables[0].selected);
 
-    // Now "33" is unpinned -> Backspace #2 deletes the last digit '3'.
     let f = e.handle_input(Backspace);
-    assert_eq!(f.raw_input, "963");
-    assert_eq!(e.pinned().len(), 1);
-
-    // Backspace #3 deletes the remaining unpinned '3' -> "96" is now fully pinned to "wo".
-    let f = e.handle_input(Backspace);
-    assert_eq!(f.raw_input, "96");
-    assert_eq!(e.pinned().len(), 1);
-    assert_eq!(f.possible_syllables[0].syllable, "wo");
-    assert!(f.possible_syllables[0].selected);
-
-    // Backspace #4 releases "wo" lock while keeping "96".
-    let f = e.handle_input(Backspace);
-    assert_eq!(f.raw_input, "96");
+    assert_eq!(f.raw_input, "9633");
     assert!(e.pinned().is_empty());
 
-    // Backspace #5 deletes '6'.
+    let f = e.handle_input(Backspace);
+    assert_eq!(f.raw_input, "963");
+    assert!(e.pinned().is_empty());
+
+    let f = e.handle_input(Backspace);
+    assert_eq!(f.raw_input, "96");
+
     let f = e.handle_input(Backspace);
     assert_eq!(f.raw_input, "9");
+}
+
+#[test]
+fn backspace_prioritizes_partial_pins_and_explicit_separators_before_typed_keys() {
+    let mut e = engine();
+    e.set_mode(InputMode::PinyinT9);
+
+    // 1. Partial sidebar pin ("wo" on "9633"): Backspace unpins "wo" before deleting '3'.
+    input(&mut e, "9633");
+    pin(&mut e, "wo");
+    assert_eq!(e.pinned().len(), 1);
+    let f = e.handle_input(Backspace);
+    assert_eq!(f.raw_input, "9633");
+    assert!(e.pinned().is_empty());
+    let f = e.handle_input(Backspace);
+    assert_eq!(f.raw_input, "963");
+
+    // 2. Explicit Segment key (`'`) mid-input ("94'26"): Backspace removes `'` before deleting '6'.
+    e.handle_input(Clear);
+    input(&mut e, "94'26");
+    let f = e.handle_input(Backspace);
+    assert_eq!(f.raw_input, "9426");
+    let f = e.handle_input(Backspace);
+    assert_eq!(f.raw_input, "942");
+
+    // 3a. Pin first ("64" -> pin "ni"), then explicit `'` + "426": `'` sits at/after pin.raw_end,
+    //     so Backspace removes `'` first, then "ni", then '6'.
+    e.handle_input(Clear);
+    input(&mut e, "64");
+    pin(&mut e, "ni");
+    input(&mut e, "'426");
+    let f = e.handle_input(Backspace);
+    assert_eq!(f.raw_input, "64426");
+    assert_eq!(e.pinned().len(), 1);
+    let f = e.handle_input(Backspace);
+    assert_eq!(f.raw_input, "64426");
+    assert!(e.pinned().is_empty());
+    let f = e.handle_input(Backspace);
+    assert_eq!(f.raw_input, "6442");
+
+    // 3b. Explicit `'` first ("64'426"), then pin "ni" (whose span consumes trailing `'` -> 0..3):
+    //     Backspace unpins "ni" first without corrupting span bounds, then removes `'`, then '6'.
+    e.handle_input(Clear);
+    input(&mut e, "64'426");
+    pin(&mut e, "ni");
+    let f = e.handle_input(Backspace);
+    assert_eq!(f.raw_input, "64'426");
+    assert!(e.pinned().is_empty());
+    let f = e.handle_input(Backspace);
+    assert_eq!(f.raw_input, "64426");
+    let f = e.handle_input(Backspace);
+    assert_eq!(f.raw_input, "6442");
+
+    // 4. English apostrophes are literal characters, never treated as pinyin separators.
+    e.set_mode(InputMode::English);
+    input(&mut e, "don't");
+    let f = e.handle_input(Backspace);
+    assert_eq!(f.raw_input, "don'");
+}
+
+#[test]
+fn t9_sidebar_exposes_all_keycap_letters_including_4_ghi_and_8_tuv() {
+    let mut e = engine();
+    e.set_mode(InputMode::PinyinT9);
+
+    let f8 = input(&mut e, "8");
+    let labels8: Vec<&str> = f8
+        .possible_syllables
+        .iter()
+        .map(|s| s.syllable.as_str())
+        .collect();
+    assert_eq!(labels8, ["t", "u", "v"]);
+
+    // Pinning 'u' highlights 'u', keeps 't'/'v' visible, and commits 'u' (never '8' or 't').
+    let pinned_u = pin(&mut e, "u");
+    assert_eq!(pinned_u.preedit, "u");
+    assert_eq!(pinned_u.possible_syllables[0].syllable, "u");
+    assert!(pinned_u.possible_syllables[0].selected);
+    let pinned_labels8: Vec<&str> = pinned_u
+        .possible_syllables
+        .iter()
+        .map(|s| s.syllable.as_str())
+        .collect();
+    assert!(pinned_labels8.contains(&"t") && pinned_labels8.contains(&"v"));
+    let committed_u = e.handle_input(Space);
+    assert_eq!(committed_u.committed_text.as_deref(), Some("u"));
+
+    e.handle_input(Clear);
+    let f4 = input(&mut e, "4");
+    let labels4: Vec<&str> = f4
+        .possible_syllables
+        .iter()
+        .map(|s| s.syllable.as_str())
+        .collect();
+    for ch in ["g", "h", "i"] {
+        assert!(labels4.contains(&ch), "missing {ch} in {labels4:?}");
+    }
 }
 
 #[test]

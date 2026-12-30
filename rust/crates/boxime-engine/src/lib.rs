@@ -402,24 +402,33 @@ impl BoximeEngine {
                 }
             }
             Backspace => {
-                let all_pinned = !self.pinned.is_empty()
-                    && !self.raw_input.is_empty()
-                    && !self.raw_input.ends_with('\'')
-                    && self.raw_input.bytes().enumerate().all(|(idx, b)| {
-                        b == b'\''
-                            || self
-                                .pinned
-                                .iter()
-                                .any(|p| idx >= p.raw_start && idx < p.raw_end)
-                    });
-                if all_pinned {
-                    self.pinned.pop();
-                } else if self.raw_input.pop().is_some() {
-                    self.pinned.retain(|p| p.raw_end <= self.raw_input.len());
-                } else {
-                    self.user_lm.undo(now_ms(), self.cfg.undo_window_ms);
-                    self.left_context.pop();
-                    self.set_context_after_delete();
+                // Always clear the rightmost manual segmentation first (pinned sidebar
+                // syllable or explicit pinyin `'` delimiter), deleting raw keys only
+                // once no manual segmentation remains.
+                let last_pin_end = self.pinned.last().map(|p| p.raw_end);
+                let last_sep_idx =
+                    matches!(self.mode, InputMode::PinyinT9 | InputMode::PinyinQwerty)
+                        .then(|| self.raw_input.rfind('\''))
+                        .flatten();
+                match (last_pin_end, last_sep_idx) {
+                    (Some(pin_end), Some(sep_idx)) if sep_idx >= pin_end => {
+                        self.raw_input.remove(sep_idx);
+                    }
+                    (Some(_), _) => {
+                        self.pinned.pop();
+                    }
+                    (None, Some(sep_idx)) => {
+                        self.raw_input.remove(sep_idx);
+                    }
+                    (None, None) => {
+                        if self.raw_input.pop().is_some() {
+                            self.pinned.retain(|p| p.raw_end <= self.raw_input.len());
+                        } else {
+                            self.user_lm.undo(now_ms(), self.cfg.undo_window_ms);
+                            self.left_context.pop();
+                            self.set_context_after_delete();
+                        }
+                    }
                 }
             }
             Clear => self.clear(),
@@ -460,9 +469,9 @@ impl BoximeEngine {
                 committed = self.select(0);
                 allow_nwp = committed.is_some() && self.raw_input.is_empty();
             }
-            Enter if !self.raw_input.is_empty() && self.mode == InputMode::PinyinT9 => {
-                // Commercial T9 invariant: Enter while composing commits composed
-                // Chinese text, never raw keypad digits like "64426".
+            Space | Enter if !self.raw_input.is_empty() && self.mode == InputMode::PinyinT9 => {
+                // Commercial T9 invariant: Space/Enter while composing commits composed
+                // Chinese text (or pinned letters), never raw keypad digits like "64426".
                 committed = self.commit_all_t9();
                 allow_nwp = committed.is_some();
             }
@@ -497,7 +506,7 @@ impl BoximeEngine {
                     self.last_snapshot.candidates = ranked;
                 }
             } else {
-                let fallback = boxime_decoder::lattice::t9_digits_to_pinyin(&self.raw_input);
+                let fallback = self.resolve_preedit(&[], "");
                 self.clear();
                 if !fallback.is_empty() {
                     self.commit(&fallback, false);
