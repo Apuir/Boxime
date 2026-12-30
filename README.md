@@ -36,3 +36,7 @@ cargo run --manifest-path rust/Cargo.toml --release -p boxime-bench -- \
 cargo run --manifest-path rust/Cargo.toml --release -p boxime-bench -- \
   eval --lexicon bench/work/wanxiang.bxlex --cases bench/cases/core_cases.json
 ```
+
+## 许可与隐私
+
+Boxime 原创代码以 Apache License 2.0 授权，全文见 [`LICENSE`](LICENSE)。内置万象拼音词库（CC BY 4.0）及第三方组件的署名、许可文本与修改说明见 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) 与 [`licenses/`](licenses/)；数据处理与权限说明见 [`PRIVACY.md`](PRIVACY.md)。`ml/` 为独立子模块仓库，不随 APK 分发。
