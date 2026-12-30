@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import '../../models/settings.dart';
 import '../../settings/log_buffer.dart';
 import '../../settings/settings_store.dart';
+import 'legal_page.dart';
 
 class BackupDiagnosticsPage extends StatefulWidget {
   final BoximeSettingsStore store;
@@ -179,11 +180,25 @@ class _BackupDiagnosticsPageState extends State<BackupDiagnosticsPage> {
               ),
               const SizedBox(height: 16),
               _Title('关于'),
-              const Card(
-                child: ListTile(
-                  leading: Icon(Icons.keyboard_alt_outlined),
-                  title: Text('纸箱输入法'),
-                  subtitle: Text('Boxime'),
+              Card(
+                child: Column(
+                  children: [
+                    const ListTile(
+                      leading: Icon(Icons.keyboard_alt_outlined),
+                      title: Text('纸箱输入法'),
+                      subtitle: Text('Boxime'),
+                    ),
+                    const Divider(height: 1),
+                    ListTile(
+                      key: const Key('legal_notice_tile'),
+                      leading: const Icon(Icons.privacy_tip_outlined),
+                      title: const Text('隐私与许可说明'),
+                      trailing: const Icon(Icons.chevron_right_rounded),
+                      onTap: () => Navigator.of(context).push(
+                        MaterialPageRoute<void>(builder: (_) => const LegalNoticePage()),
+                      ),
+                    ),
+                  ],
                 ),
               ),
             ],
