@@ -1540,13 +1540,30 @@ void main() {
     expect(find.byKey(const ValueKey('drawer_tool_half_width_punct')), findsOneWidget);
     expect(find.byKey(const ValueKey('drawer_tool_abbreviation')), findsOneWidget);
 
+    // Selected layout slot and active tool cards use solid accent fill (matching Enter key),
+    // never a washed-out translucent tint.
+    final t9SlotMat = tester.widget<Material>(find.byKey(const Key('drawer_slot_t9')));
+    expect(t9SlotMat.color, equals(c.palette.accent));
+    final activePredMat = tester.widget<Material>(
+      find.byKey(const ValueKey('drawer_tool_prediction')),
+    );
+    expect(activePredMat.color, equals(c.palette.accent));
+
     await tester.tap(find.byKey(const ValueKey('drawer_tool_candidate_comment')));
     await tester.pumpAndSettle();
     expect(c.settings.inputBehavior.showCandidateComment, isTrue);
+    final activeCommentMat = tester.widget<Material>(
+      find.byKey(const ValueKey('drawer_tool_candidate_comment')),
+    );
+    expect(activeCommentMat.color, equals(c.palette.accent));
 
     await tester.tap(find.byKey(const ValueKey('drawer_tool_prediction')));
     await tester.pumpAndSettle();
     expect(c.settings.inputBehavior.enablePrediction, isFalse);
+    final inactivePredMat = tester.widget<Material>(
+      find.byKey(const ValueKey('drawer_tool_prediction')),
+    );
+    expect(inactivePredMat.color, equals(c.palette.keyBg));
 
     // 2. Key mapping page shows live interactive 26-key & T9 previews (zero '→').
     await tester.pumpWidget(

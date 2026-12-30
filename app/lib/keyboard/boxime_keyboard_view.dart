@@ -86,6 +86,8 @@ class _KeyboardState extends State<BoximeKeyboardView> {
   static const _backspaceSlowInterval = Duration(milliseconds: 72);
   static const _backspaceFastInterval = Duration(milliseconds: 40);
   static const _spaceScrubActivateDp = 16.0;
+  static const _bubbleSwipeDeadZoneDp = 8.0;
+  static const _bubbleSwipeStepDp = 16.0;
 
   Duration get _longPressDelay => Duration(milliseconds: c.settings.gesture.longPressDelayMs);
   double get _spaceScrubStepDp => c.settings.gesture.cursorStepDp;
@@ -361,14 +363,18 @@ class _KeyboardState extends State<BoximeKeyboardView> {
       final count = press.visualChoices.length;
       final dx = e.position.dx - press.dragOriginX;
       int idx;
-      if (dx.abs() < 10.0 || count <= 1) {
+      if (dx.abs() < _bubbleSwipeDeadZoneDp || count <= 1) {
         idx = g.defaultIndex.clamp(0, count - 1);
       } else {
-        final cellW = ((g.body.width - g.padding * 2) / count).clamp(26.0, 36.0);
-        idx = (g.defaultIndex + (dx / cellW).round()).clamp(0, count - 1);
+        // Step every 16dp past an 8dp deadzone so even 5-item edge keys reach
+        // every choice comfortably without hitting the screen bezel.
+        final steps = 1 + ((dx.abs() - _bubbleSwipeDeadZoneDp) / _bubbleSwipeStepDp).floor();
+        final delta = dx < 0 ? -steps : steps;
+        idx = (g.defaultIndex + delta).clamp(0, count - 1);
       }
       if (idx != press.selected) {
         press.selected = idx;
+        c.editor.performHaptic();
         _bubble.value = BubblePainter(g, press.visualChoices, idx, p);
       }
       return;

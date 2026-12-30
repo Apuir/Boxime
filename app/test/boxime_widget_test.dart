@@ -268,15 +268,41 @@ void main() {
     await tester.pumpAndSettle();
     expect(editor.commits, contains('6'));
 
-    // Hold key 6 and slide right 1 step -> commits "m".
-    editor.commits.clear();
-    final slide = await tester.startGesture(center);
-    await tester.pump(const Duration(milliseconds: 260));
-    await slide.moveBy(const Offset(36, 0));
-    await tester.pump();
-    await slide.up();
+    // Hold key 6 and slide right smoothly with crisp 16dp steps past an 8dp deadzone:
+    // +12dp -> "m", +28dp -> "n", +44dp -> "o".
+    for (final (dx, expected) in const [(12.0, 'm'), (28.0, 'n'), (44.0, 'o')]) {
+      editor.commits.clear();
+      final slide = await tester.startGesture(center);
+      await tester.pump(const Duration(milliseconds: 260));
+      await slide.moveBy(Offset(dx, 0));
+      await tester.pump();
+      await slide.up();
+      await tester.pumpAndSettle();
+      expect(editor.commits, contains(expected), reason: 'T9 slide dx=$dx should select $expected');
+    }
+
+    // Qwerty 3-item bubble switches left/right with just a short 10dp flick.
+    controller.switchLayout(KeyboardKind.qwerty);
     await tester.pumpAndSettle();
-    expect(editor.commits, contains('m'));
+    final keyA = find.text('a');
+    final aCenter = tester.getCenter(keyA);
+    controller.resetSession();
+    final flickRight = await tester.startGesture(aCenter);
+    await tester.pump(const Duration(milliseconds: 260));
+    await flickRight.moveBy(const Offset(10, 0));
+    await tester.pump();
+    await flickRight.up();
+    await tester.pumpAndSettle();
+    expect(controller.snapshot.rawInput, 'A');
+
+    controller.resetSession();
+    final flickLeft = await tester.startGesture(aCenter);
+    await tester.pump(const Duration(milliseconds: 260));
+    await flickLeft.moveBy(const Offset(-10, 0));
+    await tester.pump();
+    await flickLeft.up();
+    await tester.pumpAndSettle();
+    expect(controller.snapshot.rawInput, 'a');
   });
 
   testWidgets(
@@ -615,6 +641,15 @@ void main() {
       }
       expect(RegExp(r'[2-9]').hasMatch(snap.preedit), isFalse,
           reason: 'T9 preedit must never contain raw digits: ${snap.preedit}');
+
+      // Live T9 sidebar shows complete keycap letters on key 8 (t, u, v) and key 4 (g, h, i).
+      bridge.handleInput({'kind': 'clear'});
+      snap = bridge.handleInput({'kind': 't9_digit', 'digit': 8});
+      expect(snap.possibleSyllables.map((s) => s.syllable).toList(), ['t', 'u', 'v']);
+
+      bridge.handleInput({'kind': 'clear'});
+      snap = bridge.handleInput({'kind': 't9_digit', 'digit': 4});
+      expect(snap.possibleSyllables.map((s) => s.syllable).toList(), containsAll(['g', 'h', 'i']));
 
       // Live T9 96 ("我"): sidebar must expose BOTH full syllables (wo/yo) AND all key-9 initials (w/x/y/z)!
       bridge.handleInput({'kind': 'clear'});

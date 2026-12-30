@@ -72,47 +72,55 @@ class ToolDrawerView extends StatelessWidget {
                     final tool = _drawerTools[index];
                     final spec = describeTool(tool, controller);
                     final active = spec.active;
-                    final cardBg = active
-                        ? Color.alphaBlend(p.accent.withValues(alpha: 0.12), p.keyBg)
-                        : p.keyBg;
-                    final contentColor = active ? p.accent : p.keyText;
-                    final borderColor = active
-                        ? p.accent.withValues(alpha: 0.55)
-                        : p.keyShadow.withValues(alpha: 0.22);
-                    return Material(
-                      key: ValueKey('drawer_tool_${tool.wire}'),
-                      color: cardBg,
-                      shape: RoundedRectangleBorder(
+                    final cardBg = active ? p.accent : p.keyBg;
+                    final contentColor = active ? p.accentText : p.keyText;
+                    return DecoratedBox(
+                      decoration: BoxDecoration(
                         borderRadius: BorderRadius.circular(cardRadius),
-                        side: BorderSide(color: borderColor, width: active ? 1.2 : 0.6),
+                        boxShadow: active && p.elevationDp > 0
+                            ? [BoxShadow(color: p.keyShadow, offset: Offset(0, p.elevationDp))]
+                            : null,
                       ),
-                      child: InkWell(
-                        onTap: () => controller.executeTool(tool),
-                        borderRadius: BorderRadius.circular(cardRadius),
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
-                          child: Column(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              Icon(
-                                spec.icon,
-                                size: compact ? 20 : 23,
-                                color: contentColor,
-                              ),
-                              const SizedBox(height: 5),
-                              FittedBox(
-                                fit: BoxFit.scaleDown,
-                                child: Text(
-                                  spec.label,
-                                  maxLines: 1,
-                                  style: TextStyle(
-                                    fontSize: compact ? 11 : 12,
-                                    fontWeight: active ? FontWeight.w600 : FontWeight.w500,
-                                    color: contentColor,
+                      child: Material(
+                        key: ValueKey('drawer_tool_${tool.wire}'),
+                        color: cardBg,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(cardRadius),
+                          side: active
+                              ? BorderSide.none
+                              : BorderSide(
+                                  color: p.keyShadow.withValues(alpha: 0.22),
+                                  width: 0.6,
+                                ),
+                        ),
+                        child: InkWell(
+                          onTap: () => controller.executeTool(tool),
+                          borderRadius: BorderRadius.circular(cardRadius),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+                            child: Column(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                Icon(
+                                  spec.icon,
+                                  size: compact ? 20 : 23,
+                                  color: contentColor,
+                                ),
+                                const SizedBox(height: 5),
+                                FittedBox(
+                                  fit: BoxFit.scaleDown,
+                                  child: Text(
+                                    spec.label,
+                                    maxLines: 1,
+                                    style: TextStyle(
+                                      fontSize: compact ? 11 : 12,
+                                      fontWeight: active ? FontWeight.w600 : FontWeight.w500,
+                                      color: contentColor,
+                                    ),
                                   ),
                                 ),
-                              ),
-                            ],
+                              ],
+                            ),
                           ),
                         ),
                       ),
@@ -148,50 +156,59 @@ class _LayoutSlotStrip extends StatelessWidget {
     final enActive = controller.english;
 
     Widget slotButton({
+      required Key key,
       required IconData icon,
       required String label,
       required bool selected,
       required VoidCallback onTap,
     }) {
-      final bg = selected
-          ? Color.alphaBlend(p.accent.withValues(alpha: 0.14), p.keyBg)
-          : p.functionKeyBg;
-      final fg = selected ? p.accent : p.keyText;
+      final bg = selected ? p.accent : p.functionKeyBg;
+      final fg = selected ? p.accentText : p.keyText;
+      final pillRadius = radius.clamp(8.0, 12.0);
       return Expanded(
-        child: Material(
-          color: bg,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(radius.clamp(8.0, 12.0)),
-            side: BorderSide(
-              color: selected
-                  ? p.accent.withValues(alpha: 0.6)
-                  : p.keyShadow.withValues(alpha: 0.2),
-              width: selected ? 1.2 : 0.6,
-            ),
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(pillRadius),
+            boxShadow: selected && p.elevationDp > 0
+                ? [BoxShadow(color: p.keyShadow, offset: Offset(0, p.elevationDp))]
+                : null,
           ),
-          child: InkWell(
-            onTap: onTap,
-            borderRadius: BorderRadius.circular(radius.clamp(8.0, 12.0)),
-            child: SizedBox(
-              height: compact ? 34 : 38,
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 6),
-                child: FittedBox(
-                  fit: BoxFit.scaleDown,
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(icon, size: 16, color: fg),
-                      const SizedBox(width: 5),
-                      Text(
-                        label,
-                        style: TextStyle(
-                          fontSize: 13,
-                          fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-                          color: fg,
+          child: Material(
+            key: key,
+            color: bg,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(pillRadius),
+              side: selected
+                  ? BorderSide.none
+                  : BorderSide(
+                      color: p.keyShadow.withValues(alpha: 0.2),
+                      width: 0.6,
+                    ),
+            ),
+            child: InkWell(
+              onTap: onTap,
+              borderRadius: BorderRadius.circular(pillRadius),
+              child: SizedBox(
+                height: compact ? 34 : 38,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 6),
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(icon, size: 16, color: fg),
+                        const SizedBox(width: 5),
+                        Text(
+                          label,
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                            color: fg,
+                          ),
                         ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
                 ),
               ),
@@ -204,6 +221,7 @@ class _LayoutSlotStrip extends StatelessWidget {
     return Row(
       children: [
         slotButton(
+          key: const Key('drawer_slot_t9'),
           icon: Icons.dialpad_rounded,
           label: '九键',
           selected: t9Active,
@@ -211,6 +229,7 @@ class _LayoutSlotStrip extends StatelessWidget {
         ),
         const SizedBox(width: 8),
         slotButton(
+          key: const Key('drawer_slot_qwerty'),
           icon: Icons.keyboard_outlined,
           label: '26键',
           selected: qwertyActive,
@@ -218,6 +237,7 @@ class _LayoutSlotStrip extends StatelessWidget {
         ),
         const SizedBox(width: 8),
         slotButton(
+          key: const Key('drawer_slot_handwriting'),
           icon: Icons.draw_outlined,
           label: '手写',
           selected: hwActive,
@@ -225,6 +245,7 @@ class _LayoutSlotStrip extends StatelessWidget {
         ),
         const SizedBox(width: 8),
         slotButton(
+          key: const Key('drawer_slot_english'),
           icon: Icons.abc_rounded,
           label: '英文',
           selected: enActive,
@@ -468,35 +489,42 @@ class ThemePickerView extends StatelessWidget {
             children: [
               for (final mode in BoximeThemeMode.values) ...[
                 Expanded(
-                  child: Material(
-                    color: s.darkMode == mode
-                        ? Color.alphaBlend(p.accent.withValues(alpha: 0.14), p.keyBg)
-                        : p.functionKeyBg,
-                    shape: RoundedRectangleBorder(
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
                       borderRadius: BorderRadius.circular(10),
-                      side: BorderSide(
-                        color: s.darkMode == mode
-                            ? p.accent.withValues(alpha: 0.6)
-                            : Colors.transparent,
-                        width: 1.2,
-                      ),
+                      boxShadow: s.darkMode == mode && p.elevationDp > 0
+                          ? [BoxShadow(color: p.keyShadow, offset: Offset(0, p.elevationDp))]
+                          : null,
                     ),
-                    child: InkWell(
-                      borderRadius: BorderRadius.circular(10),
-                      onTap: () {
-                        controller.editor.performHaptic();
-                        controller.setThemeMode(mode);
-                      },
-                      child: SizedBox(
-                        height: 34,
-                        child: Center(
-                          child: Text(
-                            mode.label,
-                            style: TextStyle(
-                              fontSize: 12.5,
-                              fontWeight:
-                                  s.darkMode == mode ? FontWeight.w700 : FontWeight.w500,
-                              color: s.darkMode == mode ? p.accent : p.keyText,
+                    child: Material(
+                      key: ValueKey('theme_mode_${mode.wire}'),
+                      color: s.darkMode == mode ? p.accent : p.functionKeyBg,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10),
+                        side: s.darkMode == mode
+                            ? BorderSide.none
+                            : BorderSide(
+                                color: p.keyShadow.withValues(alpha: 0.2),
+                                width: 0.6,
+                              ),
+                      ),
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(10),
+                        onTap: () {
+                          controller.editor.performHaptic();
+                          controller.setThemeMode(mode);
+                        },
+                        child: SizedBox(
+                          height: 34,
+                          child: Center(
+                            child: Text(
+                              mode.label,
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                fontWeight:
+                                    s.darkMode == mode ? FontWeight.w700 : FontWeight.w500,
+                                color: s.darkMode == mode ? p.accentText : p.keyText,
+                              ),
                             ),
                           ),
                         ),
