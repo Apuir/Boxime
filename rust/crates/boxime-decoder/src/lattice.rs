@@ -72,6 +72,21 @@ fn t9_digit_initials(digit: u8) -> &'static [u8] {
     }
 }
 
+/// Complete letter set shown on each T9 keycap for the left sidebar.
+fn t9_digit_letters(digit: u8) -> &'static [&'static str] {
+    match digit {
+        b'2' => &["a", "b", "c"],
+        b'3' => &["d", "e", "f"],
+        b'4' => &["g", "h", "i"],
+        b'5' => &["j", "k", "l"],
+        b'6' => &["m", "n", "o"],
+        b'7' => &["p", "q", "r", "s"],
+        b'8' => &["t", "u", "v"],
+        b'9' => &["w", "x", "y", "z"],
+        _ => &[],
+    }
+}
+
 impl Node {
     fn add(&mut self, id: SyllableId, end: usize, cost: f32) {
         if let Some(e) = self.edges.iter_mut().find(|e| e.id == id && e.end == end) {
@@ -358,21 +373,9 @@ impl Lattice {
             && i < self.end()
             && let Some((digit, end)) = self.nodes[i].t9_digit
         {
-            // Always expose every valid pinyin initial/letter on the current T9 key
-            // alongside any multi-letter syllables (e.g. "96" -> wo, yo, w, x, y, z)
-            // so users can always pin a single-letter initial instead of being locked
-            // into full-syllable interpretations.
-            let letters: &[&str] = match digit {
-                b'2' => &["a", "b", "c"],
-                b'3' => &["d", "e", "f"],
-                b'4' => &["g", "h"],
-                b'5' => &["j", "k", "l"],
-                b'6' => &["m", "n", "o"],
-                b'7' => &["p", "q", "r", "s"],
-                b'8' => &["t"],
-                b'9' => &["w", "x", "y", "z"],
-                _ => &[],
-            };
+            // Expose every letter printed on the current T9 key alongside multi-letter
+            // syllables (e.g. "4" -> g, h, i; "8" -> t, u, v; "96" -> wo, yo, w, x, y, z).
+            let letters = t9_digit_letters(digit);
             let base = if choices.is_empty() { 0.0 } else { -12.0 };
             for (rank, &sym) in letters.iter().enumerate() {
                 if choices.iter().any(|c| c.syllable == sym) {
@@ -450,17 +453,7 @@ impl Lattice {
         }
         let digit = bytes[slot_start];
         if (b'2'..=b'9').contains(&digit) {
-            let letters: &[&str] = match digit {
-                b'2' => &["a", "b", "c"],
-                b'3' => &["d", "e", "f"],
-                b'4' => &["g", "h"],
-                b'5' => &["j", "k", "l"],
-                b'6' => &["m", "n", "o"],
-                b'7' => &["p", "q", "r", "s"],
-                b'8' => &["t"],
-                b'9' => &["w", "x", "y", "z"],
-                _ => &[],
-            };
+            let letters = t9_digit_letters(digit);
             let single_end = skip(slot_start + 1);
             let base = if choices.is_empty() { 0.0 } else { -12.0 };
             for (rank, &sym) in letters.iter().enumerate() {

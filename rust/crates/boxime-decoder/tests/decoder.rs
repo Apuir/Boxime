@@ -469,3 +469,32 @@ fn honest_preedit_single_syllable_protection_and_t9_three_key_restraint() {
         .collect();
     assert!(side_labels.contains(&"d") && side_labels.contains(&"f"));
 }
+
+#[test]
+fn t9_sidebar_includes_every_keycap_letter_for_digits_2_through_9() {
+    let lex = fixture();
+    let cfg = EngineConfig::default();
+    for (digit, expected) in [
+        ("2", &["a", "b", "c"][..]),
+        ("3", &["d", "e", "f"][..]),
+        ("4", &["g", "h", "i"][..]),
+        ("5", &["j", "k", "l"][..]),
+        ("6", &["m", "n", "o"][..]),
+        ("7", &["p", "q", "r", "s"][..]),
+        ("8", &["t", "u", "v"][..]),
+        ("9", &["w", "x", "y", "z"][..]),
+    ] {
+        let out = decode_t9(&lex, digit, &[], &cfg, 0);
+        let labels: Vec<&str> = out
+            .possible_syllables
+            .iter()
+            .map(|s| s.syllable.as_str())
+            .collect();
+        for &ch in expected {
+            assert!(
+                labels.contains(&ch),
+                "digit {digit} missing {ch} in {labels:?}"
+            );
+        }
+    }
+}
