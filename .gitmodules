@@ -1,0 +1,4 @@
+[submodule "ml"]
+	path = ml
+	url = https://github.com/Apuir/Boxime-ml.git
+	branch = main

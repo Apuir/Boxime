@@ -43,15 +43,13 @@ __pycache__/
 .venv/
 venv/
 .pytest_cache/
-ml/data/
-ml/checkpoints/
-ml/exports/
 bench/work/
 bench/reports/
 
 # IDE & OS
 .idea/
 .vscode/
+.openidea/
 .DS_Store
 *.swp
 *.swo

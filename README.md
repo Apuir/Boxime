@@ -18,10 +18,12 @@
 | `rust/crates/boxime-bench` | 词库编译、交互式调试与离线回归评测 CLI |
 | `app/` | Flutter 前端与极薄 Android `InputMethodService` 壳 |
 | `bench/` | 离线评测用例集（全拼、九键、短码、简拼、音节锁定、邻键纠错、英文原样） |
-| `ml/` | 日常中文语料构建、KenLM 4-gram 与轻量化 QAT 神经模型训练/导出管线 |
+| `ml/` | 日常中文语料构建、KenLM 4-gram 与轻量化 QAT 神经模型训练/导出管线（独立子模块 [Boxime-ml](https://github.com/Apuir/Boxime-ml)） |
 | `docs/` | 架构设计、FII 契约与性能门控文档 |
 
 ## 本地快速验证
+
+首次克隆或拉取后需初始化 ML 子模块：`git clone --recurse-submodules <仓库>`，已有仓库执行 `git submodule update --init --recursive`；ML 侧流程见 `ml/README.md`。
 
 ```bash
 # 运行全部 Rust 单元测试
