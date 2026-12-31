@@ -305,6 +305,36 @@ impl MmapLexicon {
         )
     }
 
+    /// Visit complete English and mixed codes that start at the current key.
+    /// Narrow the mapped range in place so a long word in the middle of a
+    /// sentence needs neither substring allocations nor a separate trie.
+    pub fn visit_english_codes<'a>(
+        &'a self,
+        input: &str,
+        limit_per_code: usize,
+        mut visit: impl FnMut(usize, &'a [WordEntry]),
+    ) {
+        let view = self.english.view(self.data.bytes());
+        let (mut lo, mut hi) = (0, view.len());
+        for (offset, byte) in input.bytes().enumerate() {
+            if !byte.is_ascii() || lo == hi {
+                break;
+            }
+            let wanted = byte.to_ascii_lowercase();
+            lo = view.lower(lo, hi, |key| key[offset] < wanted);
+            if lo == hi || view.key(lo)[offset] != wanted {
+                break;
+            }
+            hi = view.lower(lo + 1, hi, |key| key[offset] == wanted);
+            // A shorter exact match is first in lexicographic order. Removing
+            // it guarantees that every remaining key has the next byte.
+            if view.key(lo).len() == offset + 1 {
+                visit(offset + 1, view.postings(lo, lo + 1, limit_per_code));
+                lo += 1;
+            }
+        }
+    }
+
     /// Lazily indexes single-character readings from the mapped single-char table so
     /// T9 abbreviation candidates (e.g. `45` -> "后来") can display real pinyin initials (`h'l`).
     pub fn char_initial_for_t9(&self, ch: char, digit: u8) -> Option<char> {

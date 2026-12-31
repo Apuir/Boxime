@@ -163,3 +163,28 @@ fn malformed_binary_and_header_are_rejected() {
     bytes[8..12].fill(255);
     assert!(MmapLexicon::from_bytes(bytes).is_err());
 }
+
+#[test]
+fn mapped_code_walk_visits_only_exact_prefixes() {
+    let mut builder = LexiconBuilder::new();
+    for word in ["g", "git", "GitHub", "GitHubDesktop", "gitconfig", "go"] {
+        builder.add_english(word, 1.).unwrap();
+    }
+    builder.add_english("Git", 20.).unwrap();
+    builder
+        .add_english_code("Git命令", "gitmingling", 1.)
+        .unwrap();
+    let lex = MmapLexicon::from_bytes(builder.build().unwrap()).unwrap();
+    let scan = |input: &str| {
+        let mut out = vec![];
+        lex.visit_english_codes(input, 1, |n, entries| {
+            assert_eq!(entries.len(), 1);
+            out.push((n, lex.text(&entries[0])));
+        });
+        out
+    };
+    assert_eq!(scan("GitHubshang"), [(1, "g"), (3, "Git"), (6, "GitHub")]);
+    assert_eq!(scan("GITmingling"), [(1, "g"), (3, "Git"), (11, "Git命令")]);
+    assert_eq!(scan("GI语言"), [(1, "g")]);
+    assert!(scan("x").is_empty());
+}
