@@ -1,3 +1,4 @@
+use crate::correction::{self, Edit};
 use crate::{DecodeResult, candidate_with_readings, log_freq};
 use boxime_core::{
     Candidate, CandidateKind as Kind, CandidateSource as Source, EngineConfig, PinnedSyllable,
@@ -5,34 +6,30 @@ use boxime_core::{
 };
 use boxime_lexicon::{
     Lexicon, PhraseCursor, SyllableId, WordEntry,
-    pinyin::{
-        MAX_SYLLABLE_LEN, SYLLABLES, fuzzy_variants, qwerty_adjacent_penalty, syllable_id,
-        t9_prefixes,
-    },
+    pinyin::{MAX_SYLLABLE_LEN, SYLLABLES, fuzzy_variants, syllable_id, t9_prefixes},
 };
 use rustc_hash::FxHashSet;
 use smallvec::SmallVec;
-use std::sync::LazyLock;
 
 const BEAM: usize = 24;
 const MAX_WORD: usize = 8;
 const SEGMENT_COST: f32 = 3.0;
 const INITIAL_COST: f32 = -2.2;
-const TYPO_COST: f32 = -1.6;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Typing {
     Full,
     Corrected,
+    Double,
     Initial,
 }
 
 impl Typing {
-    // A correction spends the one-edit budget. Correcting arbitrary parts of
-    // an initial code would make short codes match unrelated common words.
+    // Mixing edits with initials makes short codes match unrelated common words.
     fn combine(self, other: Self) -> Option<Self> {
         match (self, other) {
             (Self::Full, mode) | (mode, Self::Full) => Some(mode),
+            (Self::Corrected, Self::Corrected) => Some(Self::Double),
             (Self::Initial, Self::Initial) => Some(Self::Initial),
             _ => None,
         }
@@ -44,6 +41,7 @@ struct Edge {
     id: SyllableId,
     end: usize,
     cost: f32,
+    edit: Option<Edit>,
 }
 #[derive(Default)]
 struct Node {
@@ -92,18 +90,16 @@ impl Node {
         if let Some(e) = self.edges.iter_mut().find(|e| e.id == id && e.end == end) {
             e.cost = e.cost.max(cost);
         } else {
-            self.edges.push(Edge { id, end, cost });
+            self.edges.push(Edge {
+                id,
+                end,
+                cost,
+                edit: None,
+            });
         }
     }
 
-    fn letters(
-        &mut self,
-        s: &str,
-        end: usize,
-        cfg: &EngineConfig,
-        typo: bool,
-        allow_bare_nasal: bool,
-    ) {
+    fn letters(&mut self, s: &str, end: usize, cfg: &EngineConfig, allow_bare_nasal: bool) {
         if let Some(id) = syllable_id(s)
             && (allow_bare_nasal || !matches!(s, "m" | "n"))
         {
@@ -115,42 +111,70 @@ impl Node {
             }
             self.add(syllable_id(variant).unwrap(), end, cost);
         }
-        if !typo {
-            return;
-        }
-        static NEIGHBORS: LazyLock<[Vec<u8>; 26]> = LazyLock::new(|| {
-            std::array::from_fn(|i| {
-                (b'a'..=b'z')
-                    .filter(|&b| {
-                        qwerty_adjacent_penalty((b'a' + i as u8) as char, b as char).is_some()
-                    })
-                    .collect()
-            })
-        });
-        let mut bytes = [0; MAX_SYLLABLE_LEN];
-        let key = &mut bytes[..s.len()];
-        key.copy_from_slice(s.as_bytes());
-        let mut try_key = |key: &[u8]| {
-            let text = std::str::from_utf8(key).unwrap();
-            if !allow_bare_nasal && matches!(text, "m" | "n") {
-                return;
-            }
-            if let Some(id) = syllable_id(text) {
-                self.add(id, end, TYPO_COST);
-            }
+    }
+    fn add_edit(&mut self, id: SyllableId, end: usize, edit: Edit) {
+        let cost = edit.cost();
+        let paired = |edit| match edit {
+            Some(Edit::Across(second)) => Some(second),
+            _ => None,
         };
-        for (i, c) in s.bytes().enumerate() {
-            for &other in &NEIGHBORS[(c - b'a') as usize] {
-                key[i] = other;
-                try_key(key);
+        if let Some(edge) = self
+            .edges
+            .iter_mut()
+            .find(|e| e.id == id && e.end == end && paired(e.edit) == paired(Some(edit)))
+        {
+            if cost > edge.cost {
+                edge.cost = cost;
+                edge.edit = Some(edit);
             }
-            key[i] = c;
-            if i + 1 < s.len() && key[i + 1] != c {
-                key.swap(i, i + 1);
-                try_key(key);
-                key.swap(i, i + 1);
-            }
+        } else {
+            self.edges.push(Edge {
+                id,
+                end,
+                cost,
+                edit: Some(edit),
+            });
         }
+    }
+}
+
+// Compute the cheapest prefix and suffix before probing the phrase trie.
+// Length changes use both slots in the two-edit search so they cannot
+// consume the beam with speculative partial syllables.
+fn prune_edits(nodes: &mut [Node], start: usize) {
+    let end = nodes.len() - 1;
+    let mut prefix = vec![3_u8; nodes.len()];
+    let mut suffix = vec![3_u8; nodes.len()];
+    let cost = |e: &Edge| match e.edit {
+        None => 0,
+        Some(Edit::Missing | Edit::Extra | Edit::Double) => 2,
+        _ => 1,
+    };
+    prefix[start] = 0;
+    for (i, node) in nodes.iter().enumerate() {
+        for e in &node.edges {
+            prefix[e.end] = prefix[e.end].min(prefix[i] + cost(e));
+        }
+    }
+    suffix[end] = 0;
+    let exact = prefix[end] == 0;
+    let budget = if exact || end - start < 6 { 1 } else { 2 };
+    for i in (start..end).rev() {
+        for e in &nodes[i].edges {
+            suffix[i] = suffix[i].min(suffix[e.end] + cost(e));
+        }
+        nodes[i].edges.retain(|e| {
+            let Some(edit) = e.edit else {
+                return true;
+            };
+            if budget == 1 && edit == Edit::Double {
+                return false;
+            }
+            if !exact && edit == Edit::Neighbor {
+                e.cost += 0.15;
+            }
+            prefix[i] + cost(e).min(budget) + suffix[e.end] <= budget
+        });
     }
 }
 
@@ -223,7 +247,11 @@ impl Lattice {
         let trimmed_whole = s.trim_matches('\'');
         let allow_typo = cfg.enable_typo_correction
             && trimmed_whole.len() >= 2
-            && syllable_id(trimmed_whole).is_none();
+            && if t9 {
+                boxime_lexicon::t9_syllables(trimmed_whole).is_empty()
+            } else {
+                syllable_id(trimmed_whole).is_none()
+            };
 
         // A delimiter is consumed by the preceding edge. Neither initial nor
         // correction edges may cross a delimiter or even enter a locked span.
@@ -261,10 +289,31 @@ impl Lattice {
                         &segment[..len],
                         skip(i + len),
                         cfg,
-                        allow_typo,
                         len > 1 || standalone_single,
                     );
                 }
+            }
+            if allow_typo && !t9 {
+                correction::visit(
+                    &bytes[i..boundary],
+                    trimmed_whole.len() >= 3,
+                    trimmed_whole.len() >= 6,
+                    |len, id, edit| {
+                        // "n'hao" already has a wildcard reading in the abbreviation index.
+                        if cfg.enable_abbreviation
+                            && len == 1
+                            && edit == Edit::Missing
+                            && SYLLABLES[id as usize].as_bytes()[0] == bytes[i]
+                        {
+                            return;
+                        }
+                        node.add_edit(id, skip(i + len), edit);
+                    },
+                );
+            } else if allow_typo && t9 && trimmed_whole.len() >= 5 {
+                correction::visit_t9(&s[i..boundary], |len, id, edit| {
+                    node.add_edit(id, skip(i + len), edit);
+                });
             }
             // An explicitly terminated syllable is atomic. A longer segment
             // such as "nihao'" still needs ordinary segmentation.
@@ -277,6 +326,9 @@ impl Lattice {
             }
             node.edges
                 .sort_by(|a, b| b.cost.total_cmp(&a.cost).then(b.end.cmp(&a.end)));
+        }
+        if allow_typo {
+            prune_edits(&mut nodes, start);
         }
         Some(Self {
             nodes,
@@ -633,13 +685,15 @@ impl Lattice {
             syllables: SyllableSeq::default(),
         }];
         let mut next = Vec::new();
-        for count in 1..=MAX_WORD {
+        for _ in 1..=MAX_WORD {
             for state in frontier.drain(..) {
                 let node = &self.nodes[state.pos];
                 let mut extend = |edge: Edge, initial: bool| {
                     let mode = if initial {
                         Typing::Initial
-                    } else if edge.cost == TYPO_COST {
+                    } else if edge.edit == Some(Edit::Double) {
+                        Typing::Double
+                    } else if edge.edit.is_some() {
                         Typing::Corrected
                     } else {
                         Typing::Full
@@ -651,8 +705,31 @@ impl Lattice {
                         return;
                     };
                     let cost = state.cost + edge.cost;
-                    let syllables = state.syllables.push(edge.id, edge.end, initial);
-                    let entries = cursor.entries(BEAM);
+                    let (cursor, syllables) = if let Some(Edit::Across(second)) = edge.edit {
+                        if state.syllables.len as usize + 2 > MAX_WORD {
+                            return;
+                        }
+                        let split = state.pos + SYLLABLES[edge.id as usize].len();
+                        let Some(next) = cursor.advance(second) else {
+                            return;
+                        };
+                        (
+                            next,
+                            state
+                                .syllables
+                                .push(edge.id, split, false)
+                                .push(second, edge.end, false),
+                        )
+                    } else {
+                        (cursor, state.syllables.push(edge.id, edge.end, initial))
+                    };
+                    let count = syllables.len as usize;
+                    let entries =
+                        cursor.entries(if matches!(typing, Typing::Corrected | Typing::Double) {
+                            6
+                        } else {
+                            BEAM
+                        });
                     if !entries.is_empty() && (!initial || count != 1) {
                         words.push(Word {
                             entries,
@@ -719,6 +796,7 @@ impl Lattice {
                                     id: id as u16,
                                     end,
                                     cost,
+                                    edit: None,
                                 },
                                 true,
                             );
@@ -824,7 +902,11 @@ fn search<'a>(
             for entry in word.entries {
                 let score = log_freq(entry.weight) + word.cost;
                 let text = lex.text(entry);
-                if start == graph.start && word.end < graph.end() && text.chars().nth(1).is_some() {
+                if start == graph.start
+                    && word.end < graph.end()
+                    && !matches!(word.typing, Typing::Corrected | Typing::Double)
+                    && text.chars().nth(1).is_some()
+                {
                     let (prefix_py, prefix_comment) = format_word_readings(
                         lex,
                         graph,
@@ -1070,6 +1152,14 @@ fn singles(
         .edges
         .iter()
         .filter_map(|&edge| {
+            if edge.edit.is_some_and(|edit| {
+                !matches!(
+                    edit,
+                    Edit::Swap | Edit::Neighbor | Edit::Slant | Edit::Repeat
+                )
+            }) {
+                return None;
+            }
             let entries = lex.lookup_single_chars(edge.id, 0, usize::MAX);
             (!entries.is_empty()).then_some(Word {
                 end: edge.end,

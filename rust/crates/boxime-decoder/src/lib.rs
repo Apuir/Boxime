@@ -1,4 +1,5 @@
 //! Joint syllable and word lattice with bounded N-best search.
+mod correction;
 mod english;
 pub mod lattice;
 mod mixed;

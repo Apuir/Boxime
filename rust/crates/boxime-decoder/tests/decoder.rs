@@ -679,3 +679,118 @@ fn literal_edges_respect_pins_and_preserve_spelling() {
         assert_eq!(out.preedit.replace('\'', ""), s.replace('\'', ""));
     }
 }
+
+#[test]
+fn bounded_edits_preserve_input_and_honor_user_controls() {
+    let mut b = LexiconBuilder::new();
+    for (text, code, weight) in [
+        ("毕竟", "bi jing", 9000.),
+        ("北京", "bei jing", 100000.),
+        ("明天", "ming tian", 90000.),
+        ("你好", "ni hao", 80000.),
+        ("微信", "wei xin", 11000.),
+        ("中国", "zhong guo", 70000.),
+    ] {
+        b.add_pinyin(text, code, weight).unwrap();
+    }
+    let lex = Lexicon::from_bytes(b.build().unwrap()).unwrap();
+    let cfg = EngineConfig::default();
+    let exact = EngineConfig {
+        enable_typo_correction: false,
+        enable_abbreviation: false,
+        fuzzy: FuzzyPinyinConfig::none(),
+        ..Default::default()
+    };
+    for (input, target) in [
+        ("beijng", "北京"),
+        ("beijjing", "北京"),
+        ("beijqing", "北京"),
+        ("mingttian", "明天"),
+        ("mimgtiam", "明天"),
+        ("weixn", "微信"),
+        ("zhongguoo", "中国"),
+        ("nhiao", "你好"),
+        ("nihaomingttianzhongguo", "你好明天中国"),
+    ] {
+        let out = decode_qwerty(&lex, input, &[], &cfg, 0);
+        assert_eq!(out[0].text, target, "{input}");
+        assert_eq!(out.preedit.replace('\'', ""), input);
+        assert_eq!(out[0].consumed_len, input.len());
+        assert!(out[0].comment.is_some(), "{input}");
+        let off = decode_qwerty(&lex, input, &[], &exact, 0);
+        assert!(
+            !off.iter()
+                .any(|c| c.text == target && c.consumed_len == input.len()),
+            "{input}"
+        );
+    }
+    let legal = decode_qwerty(&lex, "bijing", &[], &cfg, 0);
+    assert_eq!(legal[0].text, "毕竟");
+    assert!(legal.iter().any(|c| c.text == "北京"));
+    let pin = PinnedSyllable {
+        raw_start: 0,
+        raw_end: 2,
+        syllable: "bi".into(),
+    };
+    let pinned = decode_qwerty(&lex, "bijing", &[pin], &cfg, 0);
+    assert!(pinned.iter().all(|c| c.text != "北京"));
+    let separated = decode_qwerty(&lex, "nh'iao", &[], &cfg, 0);
+    let prefix = separated.iter().find(|c| c.text == "你好").unwrap();
+    assert!(prefix.is_abbreviation);
+    assert_eq!(prefix.consumed_len, 3);
+    for input in ["644426", "644266"] {
+        let out = decode_t9(&lex, input, &[], &cfg, 0);
+        assert_eq!(out[0].text, "你好");
+        assert_eq!(out[0].consumed_len, input.len());
+        assert_eq!(out.preedit, "ni'hao");
+        assert!(
+            !decode_t9(&lex, input, &[], &exact, 0)
+                .iter()
+                .any(|c| c.text == "你好" && c.consumed_len == input.len())
+        );
+    }
+}
+
+#[test]
+fn seeded_perturbations_have_stable_ids_and_consumption() {
+    let lex = fixture();
+    let cfg = EngineConfig::default();
+    let mut seed = 142857_u32;
+    let mut sample = |len: usize| {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        seed as usize % len
+    };
+    for input in [
+        "nihao",
+        "mingtian",
+        "zhongguo",
+        "qirenyoutian",
+        "nihaozhongguo",
+    ] {
+        for _ in 0..30 {
+            let mut s = input.as_bytes().to_vec();
+            let i = sample(s.len());
+            match sample(5) {
+                0 => {
+                    s.remove(i);
+                }
+                1 => s.insert(i, s[i]),
+                2 => s[i] = b'a' + sample(26) as u8,
+                3 => s.swap(i, (i + 1) % input.len()),
+                _ => s.insert(i, b'a' + sample(26) as u8),
+            }
+            let raw = std::str::from_utf8(&s).unwrap();
+            let out = decode_qwerty(&lex, raw, &[], &cfg, 0);
+            let again = decode_qwerty(&lex, raw, &[], &cfg, 0);
+            assert!(out.iter().map(|c| c.id).eq(again.iter().map(|c| c.id)));
+            for c in out.iter() {
+                assert!((1..=raw.len()).contains(&c.consumed_len));
+                assert!(c.score.is_finite());
+                assert_eq!(
+                    c.pinyin.as_ref().unwrap().replace('\'', ""),
+                    &raw[..c.consumed_len]
+                );
+            }
+        }
+    }
+}
