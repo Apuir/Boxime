@@ -47,6 +47,7 @@ enum KeyboardHorizontalAlign {
 }
 
 enum BoximeToolId {
+  incognito('incognito', '无痕输入', '无痕', true),
   undo('undo', '撤销', '撤销', true),
   redo('redo', '重做', '重做', true),
   layoutSwitch('layout_switch', '切换布局', '布局', true),
@@ -93,12 +94,11 @@ class ToolbarSettings {
   static const int maxPinnedCount = 8;
 
   static const List<BoximeToolId> defaultPinned = [
-    BoximeToolId.undo,
-    BoximeToolId.redo,
-    BoximeToolId.textEdit,
+    BoximeToolId.voice,
     BoximeToolId.clipboard,
     BoximeToolId.emoji,
-    BoximeToolId.handwriting,
+    BoximeToolId.textEdit,
+    BoximeToolId.layoutSwitch,
   ];
 
   final List<BoximeToolId> pinnedTools;
@@ -207,7 +207,7 @@ class NavBarSettings {
   const NavBarSettings({
     this.enabled = true,
     this.leftAction = NavBarAction.switchIme,
-    this.rightAction = NavBarAction.clipboard,
+    this.rightAction = NavBarAction.phrases,
     this.heightDp = 0.0,
     this.minHeightDp = 40.0,
     this.bottomGapDp = 0.0,
@@ -225,7 +225,7 @@ class NavBarSettings {
     return NavBarSettings(
       enabled: j['enabled'] as bool? ?? true,
       leftAction: NavBarAction.fromWire(j['left_action'], fallback: NavBarAction.switchIme),
-      rightAction: NavBarAction.fromWire(j['right_action'], fallback: NavBarAction.clipboard),
+      rightAction: NavBarAction.fromWire(j['right_action'], fallback: NavBarAction.phrases),
       heightDp: d('height_dp', 0.0, 96.0),
       minHeightDp: d('min_height_dp', 40.0, 96.0),
       bottomGapDp: d('bottom_gap_dp', 0.0, 48.0),

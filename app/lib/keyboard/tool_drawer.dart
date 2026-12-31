@@ -7,35 +7,41 @@ import '../models/settings.dart';
 import 'keyboard_controller.dart';
 import 'tool_metadata.dart';
 
-/// Expanded tool drawer modeled on a clean 4-column card grid: exposes every
-/// keyboard tool and live toggle directly so users never need to pin an item
-/// first just to toggle it once.
 class ToolDrawerView extends StatelessWidget {
   final KeyboardController controller;
 
   const ToolDrawerView(this.controller, {super.key});
 
-  static const _drawerTools = <BoximeToolId>[
-    BoximeToolId.emoji,
-    BoximeToolId.handwriting,
-    BoximeToolId.resize,
-    BoximeToolId.floating,
-    BoximeToolId.oneHanded,
-    BoximeToolId.theme,
-    BoximeToolId.emojiCandidates,
-    BoximeToolId.prediction,
-    BoximeToolId.candidateComment,
-    BoximeToolId.halfWidthPunct,
-    BoximeToolId.abbreviation,
-    BoximeToolId.clipboard,
-    BoximeToolId.phrases,
-    BoximeToolId.textEdit,
-    BoximeToolId.voice,
-    BoximeToolId.undo,
-    BoximeToolId.redo,
-    BoximeToolId.reloadEngine,
-    BoximeToolId.settings,
-  ];
+  static const _groups = {
+    '常用工具': [
+      BoximeToolId.incognito,
+      BoximeToolId.handwriting,
+      BoximeToolId.voice,
+      BoximeToolId.emoji,
+    ],
+    '布局与外观': [
+      BoximeToolId.oneHanded,
+      BoximeToolId.floating,
+      BoximeToolId.resize,
+      BoximeToolId.theme,
+    ],
+    '输入辅助': [
+      BoximeToolId.prediction,
+      BoximeToolId.candidateComment,
+      BoximeToolId.halfWidthPunct,
+      BoximeToolId.abbreviation,
+      BoximeToolId.emojiCandidates,
+    ],
+    '编辑与效率': [
+      BoximeToolId.clipboard,
+      BoximeToolId.phrases,
+      BoximeToolId.textEdit,
+    ],
+    '高级设置': [
+      BoximeToolId.settings,
+      BoximeToolId.reloadEngine,
+    ],
+  };
 
   @override
   Widget build(BuildContext context) {
@@ -43,95 +49,103 @@ class ToolDrawerView extends StatelessWidget {
     return LayoutBuilder(
       builder: (_, box) {
         final compact = box.maxHeight < 210;
-        final columns = box.maxWidth >= 440 ? 5 : 4;
-        final gap = compact ? 8.0 : 10.0;
-        final hPad = compact ? 10.0 : 14.0;
-        final cardRadius = p.cornerRadiusDp.clamp(10.0, 16.0);
-        final itemHeight = compact ? 54.0 : 66.0;
-        return ScrollConfiguration(
-          behavior: ScrollConfiguration.of(context).copyWith(scrollbars: false),
-          child: SingleChildScrollView(
-            physics: const ClampingScrollPhysics(),
-            padding: EdgeInsets.fromLTRB(hPad, compact ? 4 : 8, hPad, 12),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                _LayoutSlotStrip(controller: controller, compact: compact, radius: cardRadius),
-                SizedBox(height: gap),
-                GridView.builder(
-                  shrinkWrap: true,
-                  physics: const NeverScrollableScrollPhysics(),
-                  itemCount: _drawerTools.length,
-                  gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                    crossAxisCount: columns,
-                    mainAxisExtent: itemHeight,
-                    mainAxisSpacing: gap,
-                    crossAxisSpacing: gap,
+        final narrow = box.maxWidth < 300;
+        final radius = p.cornerRadiusDp.clamp(8.0, 12.0);
+        final pad = narrow ? 6.0 : 10.0;
+        final gap = narrow ? 4.0 : 6.0;
+        final usableWidth = box.maxWidth - 2 * pad;
+        return SingleChildScrollView(
+          physics: const ClampingScrollPhysics(),
+          padding: EdgeInsets.fromLTRB(pad, 4, pad, 12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              _LayoutSlotStrip(controller: controller, compact: compact, radius: radius),
+              for (final group in _groups.entries) ...[
+                Padding(
+                  padding: EdgeInsets.fromLTRB(2, compact ? 4 : 8, 2, 4),
+                  child: Text(
+                    group.key,
+                    style: TextStyle(color: p.hintText, fontSize: 12, height: 1.15, fontWeight: FontWeight.w600),
                   ),
-                  itemBuilder: (_, index) {
-                    final tool = _drawerTools[index];
-                    final spec = describeTool(tool, controller);
-                    final active = spec.active;
-                    final cardBg = active ? p.accent : p.keyBg;
-                    final contentColor = active ? p.accentText : p.keyText;
-                    return DecoratedBox(
-                      decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(cardRadius),
-                        boxShadow: active && p.elevationDp > 0
-                            ? [BoxShadow(color: p.keyShadow, offset: Offset(0, p.elevationDp))]
-                            : null,
+                ),
+                Wrap(
+                  spacing: gap,
+                  runSpacing: gap,
+                  children: [
+                    for (final tool in group.value)
+                      SizedBox(
+                        width: _tileWidth(usableWidth, gap, group.value.length),
+                        height: compact ? 48 : 56,
+                        child: _tile(tool, radius),
                       ),
-                      child: Material(
-                        key: ValueKey('drawer_tool_${tool.wire}'),
-                        color: cardBg,
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(cardRadius),
-                          side: active
-                              ? BorderSide.none
-                              : BorderSide(
-                                  color: p.keyShadow.withValues(alpha: 0.22),
-                                  width: 0.6,
-                                ),
-                        ),
-                        child: InkWell(
-                          onTap: () => controller.executeTool(tool),
-                          borderRadius: BorderRadius.circular(cardRadius),
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
-                            child: Column(
-                              mainAxisAlignment: MainAxisAlignment.center,
-                              children: [
-                                Icon(
-                                  spec.icon,
-                                  size: compact ? 20 : 23,
-                                  color: contentColor,
-                                ),
-                                const SizedBox(height: 5),
-                                FittedBox(
-                                  fit: BoxFit.scaleDown,
-                                  child: Text(
-                                    spec.label,
-                                    maxLines: 1,
-                                    style: TextStyle(
-                                      fontSize: compact ? 11 : 12,
-                                      fontWeight: active ? FontWeight.w600 : FontWeight.w500,
-                                      color: contentColor,
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                      ),
-                    );
-                  },
+                  ],
                 ),
               ],
-            ),
+            ],
           ),
         );
       },
+    );
+  }
+
+  double _tileWidth(double width, double gap, int count) {
+    final capacity = (width / 63).floor().clamp(2, count);
+    final columns = count == 5 && capacity == 4 ? 3 : capacity;
+    return (width + gap) / columns - gap - 0.01;
+  }
+
+  Widget _tile(BoximeToolId tool, double radius) {
+    final p = controller.palette;
+    final spec = describeTool(tool, controller);
+    final ink = spec.active ? p.accentText : p.keyText;
+    final toggle = switch (tool) {
+      BoximeToolId.incognito ||
+      BoximeToolId.prediction ||
+      BoximeToolId.candidateComment ||
+      BoximeToolId.halfWidthPunct ||
+      BoximeToolId.abbreviation ||
+      BoximeToolId.emojiCandidates ||
+      BoximeToolId.floating ||
+      BoximeToolId.oneHanded => true,
+      _ => false,
+    };
+    final borderRadius = BorderRadius.circular(radius);
+    return Semantics(
+      toggled: toggle ? spec.active : null,
+      button: !toggle,
+      child: Material(
+        key: ValueKey('drawer_tool_${tool.wire}'),
+        color: spec.active ? p.accent : p.keyBg,
+        borderRadius: borderRadius,
+        child: InkWell(
+          onTap: () => controller.executeTool(tool),
+          borderRadius: borderRadius,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    toggle
+                        ? (spec.active ? Icons.toggle_on_rounded : Icons.toggle_off_outlined)
+                        : spec.icon,
+                    size: toggle ? 24 : 21,
+                    color: ink,
+                  ),
+                  SizedBox(height: toggle ? 1 : 4),
+                  Text(
+                    spec.label,
+                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w500, color: ink),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
     );
   }
 }
@@ -263,6 +277,7 @@ class ToolbarCustomizeView extends StatelessWidget {
   const ToolbarCustomizeView(this.controller, {super.key});
 
   static const _customizablePool = <BoximeToolId>[
+    BoximeToolId.incognito,
     BoximeToolId.undo,
     BoximeToolId.redo,
     BoximeToolId.textEdit,

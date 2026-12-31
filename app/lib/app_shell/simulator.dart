@@ -96,7 +96,8 @@ class _BoximeAppState extends State<BoximeApp> with WidgetsBindingObserver {
     _voiceService = BoximeVoiceService(bindPlatform: Platform.isAndroid);
     _schemeStore = BoximeSchemeStore(bindPlatform: Platform.isAndroid);
     _ownsBridge = widget.bridge == null;
-    _bridge = widget.bridge ?? MockBoximeBridge();
+    // 仅绘制布局预览。学习数据和词典操作必须由输入法实例确认。
+    _bridge = widget.bridge ?? LiteralBoximeBridge();
 
     unawaited(_store.initialize());
     unawaited(_clipboardStore.initialize());

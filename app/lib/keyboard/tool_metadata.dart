@@ -21,6 +21,12 @@ class ToolVisualSpec {
 ToolVisualSpec describeTool(BoximeToolId tool, KeyboardController c) {
   final b = c.settings.inputBehavior;
   return switch (tool) {
+    BoximeToolId.incognito => ToolVisualSpec(
+        icon: c.settings.incognito ? Icons.shield_rounded : Icons.shield_outlined,
+        label: '无痕输入',
+        tooltip: c.settings.incognito ? '关闭无痕输入' : '开启无痕输入',
+        active: c.settings.incognito,
+      ),
     BoximeToolId.undo => const ToolVisualSpec(
         icon: Icons.undo_rounded,
         label: '撤销',

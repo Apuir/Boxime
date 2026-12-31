@@ -520,9 +520,9 @@ class _CandidateBarState extends State<CandidateBar> {
         _ToolIcon(
           key: const Key('toolbar_expand_btn'),
           palette: p,
-          icon: Icons.grid_view_rounded,
-          tooltip: '展开更多工具',
-          active: false,
+          icon: c.privateSession ? Icons.shield_outlined : Icons.grid_view_rounded,
+          tooltip: c.privateSession ? '无痕输入中，展开工具箱' : '展开更多工具',
+          active: c.privateSession,
           onTap: c.toggleToolDrawer,
         ),
         const SizedBox(width: 4),
@@ -624,7 +624,7 @@ class _ToolDrawerHeader extends StatelessWidget {
             const SizedBox(width: 6),
             Expanded(
               child: Text(
-                notice ?? '工具',
+                notice ?? (controller.privateSession ? '工具箱 · 无痕输入' : '工具箱'),
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
@@ -1439,7 +1439,7 @@ class _TextEditHeader extends StatelessWidget {
             const SizedBox(width: 4),
             Expanded(
               child: Text(
-                controller.textEditSelecting ? '文本编辑 · 正在选择文本' : '文本编辑与光标控制',
+                controller.textEditSelecting ? '正在选择文本' : '文本编辑',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
@@ -1449,12 +1449,14 @@ class _TextEditHeader extends StatelessWidget {
                 ),
               ),
             ),
-            _ToolIcon(
-              palette: p,
-              icon: Icons.close_rounded,
-              tooltip: '关闭编辑面板',
-              onTap: () => controller.setOverlay(KeyboardOverlay.none),
-            ),
+            for (final tool in [BoximeToolId.undo, BoximeToolId.redo])
+              _ToolIcon(
+                key: Key('text_edit_${tool.wire}'),
+                palette: p,
+                icon: describeTool(tool, controller).icon,
+                tooltip: tool.label,
+                onTap: () => controller.executeTool(tool),
+              ),
           ],
         ),
       ),

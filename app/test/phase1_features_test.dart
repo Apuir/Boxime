@@ -294,11 +294,15 @@ void main() {
     await tester.pumpWidget(_wrapKeyboard(c, width: 360, height: 352));
     await tester.pumpAndSettle();
 
-    // Idle toolbar shows expand button, pinned tools (matching 原Boxime + temp handwriting), and dismiss button.
+    // Custom toolbar orders survive the new defaults.
     expect(find.byKey(const Key('toolbar_expand_btn')), findsOneWidget);
     expect(find.byKey(const Key('toolbar_dismiss_btn')), findsOneWidget);
     expect(find.byKey(const ValueKey('toolbar_item_emoji')), findsOneWidget);
-    expect(find.byKey(const ValueKey('toolbar_item_handwriting')), findsOneWidget);
+    for (final tool in ['voice', 'clipboard', 'text_edit', 'layout_switch']) {
+      expect(find.byKey(ValueKey('toolbar_item_$tool')), findsOneWidget);
+    }
+    expect(find.byKey(const Key('toolbar_item_undo')), findsNothing);
+    expect(find.byKey(const Key('toolbar_item_redo')), findsNothing);
 
     await tester.tap(find.byKey(const Key('toolbar_dismiss_btn')));
     await tester.pump();
@@ -313,6 +317,11 @@ void main() {
     expect(find.text('手写'), findsOneWidget);
     expect(find.text('英文'), findsOneWidget);
     expect(find.text('表情输入'), findsOneWidget);
+    for (final title in ['常用工具', '布局与外观', '输入辅助', '编辑与效率', '高级设置']) {
+      expect(find.text(title), findsOneWidget);
+    }
+    expect(find.byKey(const Key('drawer_tool_incognito')), findsOneWidget);
+    expect(find.byKey(const Key('drawer_tool_handwriting')), findsOneWidget);
     expect(find.text('符号'), findsNothing);
     expect(find.text('数字'), findsNothing);
     expect(find.text('收起'), findsNothing);
@@ -577,7 +586,7 @@ void main() {
   });
 
   testWidgets(
-      'nav bar has blank center cursor track, defaults to switch-IME + clipboard, supports custom sides, and pastes/pins clipboard entries',
+      'nav bar has blank center cursor track, defaults to switch-IME + phrases, supports custom sides, and pastes/pins clipboard entries',
       (tester) async {
     final clipHub = SharedMemoryClipboardHub();
     clipHub.addSample('第一条剪贴内容');
@@ -620,7 +629,13 @@ void main() {
     await tester.pump();
     expect(host.switchImeCalls, 1);
 
-    // Right button defaults to opening live clipboard panel.
+    expect(c.settings.navBar.rightAction, NavBarAction.phrases);
+    c.settingsStore.update((s) => s.copyWith(
+      navBar: s.navBar.copyWith(rightAction: NavBarAction.clipboard),
+    ));
+    await tester.pumpAndSettle();
+
+    // The saved clipboard binding still opens the live clipboard panel.
     await tester.tap(find.byKey(const Key('nav_right_action_btn')));
     await tester.pumpAndSettle();
     expect(c.overlay, KeyboardOverlay.clipboardPanel);
@@ -908,6 +923,9 @@ void main() {
     await tester.pumpAndSettle();
 
     await tester.tap(find.byKey(const Key('nav_right_action_btn')));
+    await tester.pumpAndSettle();
+    expect(c.overlay, KeyboardOverlay.phrasePanel);
+    await tester.tap(find.text('剪贴板'));
     await tester.pumpAndSettle();
     expect(c.overlay, KeyboardOverlay.clipboardPanel);
 
@@ -1469,6 +1487,16 @@ void main() {
     await tester.pumpWidget(_wrapKeyboard(c, width: 412, height: 352));
     await tester.pumpAndSettle();
 
+    await tester.tap(find.byKey(const Key('toolbar_item_text_edit')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('text_edit_undo')));
+    await tester.tap(find.byKey(const Key('text_edit_redo')));
+    await tester.pump();
+    expect(host.textEditCommands, ['undo', 'redo']);
+    host.textEditCommands.clear();
+    c.setOverlay(KeyboardOverlay.none);
+    c.setPinnedTools([BoximeToolId.undo, BoximeToolId.redo]);
+    await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('toolbar_item_undo')));
     await tester.tap(find.byKey(const ValueKey('toolbar_item_redo')));
     await tester.pump();
@@ -1549,6 +1577,8 @@ void main() {
     await tester.pumpWidget(_wrapKeyboard(c, width: 412, height: 420));
     await tester.pumpAndSettle();
 
+    c.addPinnedTool(BoximeToolId.handwriting);
+    await tester.pumpAndSettle();
     // 1. Tap toolbar handwriting icon -> temporary lookup (chineseSlot remains T9!).
     await tester.tap(find.byKey(const ValueKey('toolbar_item_handwriting')));
     await tester.pumpAndSettle();
@@ -1656,6 +1686,8 @@ void main() {
     );
     expect(activePredMat.color, equals(c.palette.accent));
 
+    await tester.ensureVisible(find.byKey(const ValueKey('drawer_tool_candidate_comment')));
+    await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('drawer_tool_candidate_comment')));
     await tester.pumpAndSettle();
     expect(c.settings.inputBehavior.showCandidateComment, isTrue);
