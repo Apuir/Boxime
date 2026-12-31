@@ -426,8 +426,9 @@ impl BoximeEngine {
                             self.pinned.retain(|p| p.raw_end <= self.raw_input.len());
                         } else {
                             self.user_lm.undo(now_ms(), self.cfg.undo_window_ms);
-                            self.left_context.pop();
-                            self.set_context_after_delete();
+                            if let Some(deleted) = self.left_context.pop() {
+                                self.set_context_after_delete(deleted);
+                            }
                         }
                     }
                 }
@@ -471,6 +472,19 @@ impl BoximeEngine {
                     allow_nwp = true;
                     force_idle_predict = true;
                 }
+            }
+            Space if self.mode == InputMode::English && !self.raw_input.is_empty() => {
+                let mut word = self.select(0).unwrap_or_else(|| {
+                    let raw = std::mem::take(&mut self.raw_input);
+                    self.commit(&raw, false);
+                    raw
+                });
+                // The editor replaces the composing span in one operation. Keep
+                // the separator out of both the learned word and word history.
+                word.push(' ');
+                self.left_context.push(' ');
+                self.user_lm.check_context(&self.left_context);
+                committed = Some(word);
             }
             Space if !self.raw_input.is_empty() && !self.last_snapshot.candidates.is_empty() => {
                 committed = self.select(0);
@@ -528,8 +542,10 @@ impl BoximeEngine {
         (!out.is_empty()).then_some(out)
     }
 
-    fn set_context_after_delete(&mut self) {
-        if let Some(word) = self.history.last_mut() {
+    fn set_context_after_delete(&mut self, deleted: char) {
+        if let Some(word) = self.history.last_mut()
+            && word.ends_with(deleted)
+        {
             word.pop();
             if word.is_empty() {
                 self.history.pop();

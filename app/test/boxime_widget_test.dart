@@ -485,6 +485,36 @@ void main() {
     expect(editor.commits, isEmpty);
   });
 
+  testWidgets('English space separates words while punctuation and layout changes only confirm',
+      (tester) async {
+    final host = _TestEditorHost();
+    final c = KeyboardController(MockBoximeBridge(), host);
+    addTearDown(c.dispose);
+    c.selectEnglishSlot();
+    await tester.pumpWidget(_wrapSurface(c, width: 412, height: 360));
+    void typeWord(String word) {
+      for (final ch in word.split('')) {
+        c.input({'kind': 'char', 'ch': ch});
+      }
+    }
+
+    typeWord('Hello');
+    await tester.pump();
+    await tester.tap(find.byIcon(Icons.space_bar_rounded));
+    await tester.pumpAndSettle();
+    expect(host.commits, ['Hello ']);
+    expect(c.snapshot.preedit, isEmpty);
+    c.onCursorContextChanged('Hello ');
+    typeWord('world');
+    expect(c.snapshot.preedit, 'world');
+    c.input({'kind': 'commit_text', 'text': '!'});
+    expect(host.commits.join(), 'Hello world!');
+    c.input({'kind': 'space'});
+    typeWord('OK');
+    c.switchLayout(KeyboardKind.symbol);
+    expect(host.commits.join(), 'Hello world! OK');
+  });
+
   testWidgets('sending English outside the keyboard never replays a stale composition',
       (tester) async {
     final host = _TestEditorHost();
@@ -800,6 +830,7 @@ void main() {
       expect(snap.candidates.first.text, 'hel');
       expect(snap.candidates.first.kind, 'raw');
       expect(snap.preedit, 'hel');
+      expect(bridge.handleInput({'kind': 'space'}).committedText, 'hel ');
 
       // Live emoji candidates toggle: enabled injects emoji for "xie" ("写" -> "✍️"), disabled removes it.
       bridge.setMode({'type': 'pinyin_qwerty'});

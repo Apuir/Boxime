@@ -75,7 +75,8 @@ class MockBoximeBridge implements BoximeBridge {
       case 'demote_candidate':
         final idx = input['index'] as int;
         if (idx >= 0 && idx < _choices.length) _demoted.add(_choices[idx]);
-      case 'space':commit=_choices.firstOrNull??' ';
+      case 'space':
+        commit = _mode['type'] == 'english' ? '$_raw ' : (_choices.firstOrNull ?? ' ');
       case 'enter':
         commit = _raw.isEmpty
             ? '\n'

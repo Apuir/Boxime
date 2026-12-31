@@ -40,7 +40,8 @@ fn engine_json_roundtrip() {
             h,
             c"{\"kind\":\"space\"}".as_ptr(),
         ));
-        assert_eq!(commit.committed_text.as_deref(), Some("H"));
+        assert_eq!(commit.committed_text.as_deref(), Some("H "));
+        assert!(commit.raw_input.is_empty() && commit.preedit.is_empty());
         let f: EngineSnapshot = take(boxime_engine_handle_input(
             h,
             c"{\"kind\":\"commit_text\",\"text\":\"你好\"}".as_ptr(),

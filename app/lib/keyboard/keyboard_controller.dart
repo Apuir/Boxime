@@ -469,8 +469,14 @@ class KeyboardController extends ChangeNotifier {
   void _commitPendingComposing() {
     _poll?.cancel();
     for (var guard = 0; guard < 16 && snapshot.rawInput.isNotEmpty; guard++) {
-      final action = snapshot.candidates.isEmpty ? 'enter' : 'space';
-      final result = bridge.handleInput({'kind': action});
+      // A punctuation or layout change confirms the word without a space.
+      final result = bridge.handleInput(
+        snapshot.candidates.isEmpty
+            ? const {'kind': 'enter'}
+            : english
+                ? const {'kind': 'select_candidate', 'index': 0}
+                : const {'kind': 'space'},
+      );
       snapshot = result;
       fastUs = result.latencyUs;
       final text = result.committedText;

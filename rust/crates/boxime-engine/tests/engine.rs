@@ -84,6 +84,55 @@ fn pin(e: &mut BoximeEngine, name: &str) -> EngineSnapshot {
 }
 
 #[test]
+fn english_space_commits_one_separator_without_changing_the_candidate() {
+    let mut e = engine();
+    e.set_mode(InputMode::English);
+    assert_eq!(input(&mut e, "Hello").candidates[0].text, "Hello");
+    let first = e.handle_input(Space);
+    assert_eq!(first.committed_text.as_deref(), Some("Hello "));
+    assert!(first.raw_input.is_empty() && first.preedit.is_empty());
+    e.handle_input(SetContext {
+        left_context: "Hello ".into(),
+    });
+    assert_eq!(input(&mut e, "world").preedit, "world");
+    assert_eq!(
+        e.handle_input(Enter).committed_text.as_deref(),
+        Some("world")
+    );
+    assert_eq!(e.handle_input(Space).committed_text.as_deref(), Some(" "));
+
+    let frame = input(&mut e, "hel");
+    let index = frame
+        .candidates
+        .iter()
+        .position(|c| c.text == "hello")
+        .unwrap();
+    let tapped = e.handle_input(SelectCandidate { index });
+    assert_eq!(tapped.committed_text.as_deref(), Some("hello"));
+    e.set_mode(InputMode::PinyinQwerty);
+    input(&mut e, "nihao");
+    assert_eq!(
+        e.handle_input(Space).committed_text.as_deref(),
+        Some("你好")
+    );
+}
+
+#[test]
+fn english_space_works_without_a_dictionary_or_raw_candidate() {
+    let mut config = cfg();
+    config.english_raw_head = false;
+    let mut e = BoximeEngine::new(config, None, None, None).unwrap();
+    e.set_mode(InputMode::English);
+    assert!(input(&mut e, "don't").candidates.is_empty());
+    assert_eq!(
+        e.handle_input(Space).committed_text.as_deref(),
+        Some("don't ")
+    );
+    e.handle_input(Backspace);
+    assert_eq!(input(&mut e, "a").preedit, "a");
+}
+
+#[test]
 fn undo_demotes_head_immediately_and_reset_restores_it() {
     let mut e = engine();
     assert_eq!(input(&mut e, "nihao").candidates[0].text, "你好");
