@@ -69,4 +69,22 @@ class EngineSnapshot {
     possibleSyllables:decodeList(j['possible_syllables'],PossibleSyllable.fromJson),
     committedText:j['committed_text'] as String?,hasMoreSingles:j['has_more_singles'] as bool,
     latencyUs:j['latency_us'] as int, backendTag:j['backend_tag'] as String);
+
+  /// Identifies the current T9 syllable slot and item list independent of
+  /// selection state so sidebars reset scroll on slot/input changes while
+  /// staying put when highlighting in place.
+  String get t9SyllableSlotKey {
+    if (possibleSyllables.isEmpty) return '';
+    final buf = StringBuffer(rawInput);
+    for (final s in possibleSyllables) {
+      buf
+        ..write('|')
+        ..write(s.rawStart)
+        ..write(':')
+        ..write(s.rawEnd)
+        ..write(':')
+        ..write(s.syllable);
+    }
+    return buf.toString();
+  }
 }

@@ -864,7 +864,8 @@ class _KeyboardState extends State<BoximeKeyboardView> {
 
   Widget _side(KeyVisual v) {
     final syllables = c.snapshot.possibleSyllables;
-    final items = c.kind == KeyboardKind.t9 && syllables.isNotEmpty
+    final showSyllables = c.kind == KeyboardKind.t9 && syllables.isNotEmpty;
+    final items = showSyllables
         ? [
             for (final (i, s) in syllables.indexed)
               KeyBubbleItem(s.syllable, KeyAction.input('select_possible_syllable', {'index': i})),
@@ -872,7 +873,7 @@ class _KeyboardState extends State<BoximeKeyboardView> {
         : v.items;
     final fb = c.settings.feedback;
     return _ScrollableSidebar(
-      key: ValueKey((c.kind, syllables.isNotEmpty)),
+      key: ValueKey((c.kind, showSyllables, showSyllables ? c.snapshot.t9SyllableSlotKey : '')),
       palette: p,
       margin: EdgeInsets.symmetric(
         horizontal: fb.keyGapHorizontalDp,
@@ -882,7 +883,7 @@ class _KeyboardState extends State<BoximeKeyboardView> {
       items: items,
       isSymbolCategory: c.kind == KeyboardKind.symbol || c.kind == KeyboardKind.emoji,
       selectedCategory: c.activeCategory,
-      syllables: c.kind == KeyboardKind.t9 ? syllables : const [],
+      syllables: showSyllables ? syllables : const [],
       onDispatch: c.dispatch,
     );
   }

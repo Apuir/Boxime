@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../models/engine.dart';
 import '../models/layout.dart';
 import '../models/settings.dart';
 import 'keyboard_controller.dart';
@@ -893,7 +894,6 @@ final class _HandwritingLookupSlot extends _GridSlot {
 
 class _ExpandedCandidatePanelState extends State<_ExpandedCandidatePanel> {
   final ScrollController _gridScroll = ScrollController();
-  final ScrollController _syllableScroll = ScrollController();
   Timer? _bsDelay;
   Timer? _bsRepeat;
   bool _bsInFlight = false;
@@ -906,7 +906,6 @@ class _ExpandedCandidatePanelState extends State<_ExpandedCandidatePanel> {
   void dispose() {
     _stopBackspace();
     _gridScroll.dispose();
-    _syllableScroll.dispose();
     super.dispose();
   }
 
@@ -1036,54 +1035,13 @@ class _ExpandedCandidatePanelState extends State<_ExpandedCandidatePanel> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         if (showSyllables)
-          Container(
-            width: 60,
-            decoration: BoxDecoration(
-              color: p.functionKeyBg,
-              border: Border(right: BorderSide(color: dividerColor, width: 0.8)),
-            ),
-            child: RawScrollbar(
-              controller: _syllableScroll,
-              thumbVisibility: syllables.length > 6,
-              thickness: 2.0,
-              radius: const Radius.circular(2),
-              thumbColor: p.hintText.withValues(alpha: 0.4),
-              child: LayoutBuilder(
-                builder: (_, box) => ListView.builder(
-                  controller: _syllableScroll,
-                  padding: EdgeInsets.zero,
-                  physics: const ClampingScrollPhysics(),
-                  itemExtent: (box.maxHeight / 6).clamp(32.0, 52.0),
-                  itemCount: syllables.length,
-                  itemBuilder: (_, i) {
-                    final syl = syllables[i];
-                    return InkWell(
-                      onTap: () => c.dispatch(
-                        KeyAction.input('select_possible_syllable', {'index': i}),
-                      ),
-                      child: ColoredBox(
-                        color: syl.selected ? p.keyBg : Colors.transparent,
-                        child: Center(
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: 4),
-                            child: FittedBox(
-                              fit: BoxFit.scaleDown,
-                              child: Text(
-                                syl.syllable,
-                                style: TextStyle(
-                                  color: syl.selected ? p.accent : p.keyText,
-                                  fontSize: 16,
-                                  fontWeight: syl.selected ? FontWeight.w700 : FontWeight.w400,
-                                ),
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                    );
-                  },
-                ),
-              ),
+          _ExpandedSyllableRail(
+            key: ValueKey(c.snapshot.t9SyllableSlotKey),
+            palette: p,
+            dividerColor: dividerColor,
+            syllables: syllables,
+            onSelect: (i) => c.dispatch(
+              KeyAction.input('select_possible_syllable', {'index': i}),
             ),
           ),
         Expanded(
@@ -1368,6 +1326,88 @@ class _ExpandedCandidatePanelState extends State<_ExpandedCandidatePanel> {
                 color: p.keyText,
               ),
             ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ExpandedSyllableRail extends StatefulWidget {
+  final ThemePalette palette;
+  final Color dividerColor;
+  final List<PossibleSyllable> syllables;
+  final ValueChanged<int> onSelect;
+
+  const _ExpandedSyllableRail({
+    super.key,
+    required this.palette,
+    required this.dividerColor,
+    required this.syllables,
+    required this.onSelect,
+  });
+
+  @override
+  State<_ExpandedSyllableRail> createState() => _ExpandedSyllableRailState();
+}
+
+class _ExpandedSyllableRailState extends State<_ExpandedSyllableRail> {
+  final ScrollController _scrollController = ScrollController();
+
+  @override
+  void dispose() {
+    _scrollController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = widget.palette;
+    final syllables = widget.syllables;
+    return Container(
+      width: 60,
+      decoration: BoxDecoration(
+        color: p.functionKeyBg,
+        border: Border(right: BorderSide(color: widget.dividerColor, width: 0.8)),
+      ),
+      child: RawScrollbar(
+        controller: _scrollController,
+        thumbVisibility: syllables.length > 6,
+        thickness: 2.0,
+        radius: const Radius.circular(2),
+        thumbColor: p.hintText.withValues(alpha: 0.4),
+        child: LayoutBuilder(
+          builder: (_, box) => ListView.builder(
+            controller: _scrollController,
+            padding: EdgeInsets.zero,
+            physics: const ClampingScrollPhysics(),
+            itemExtent: (box.maxHeight / 6).clamp(32.0, 52.0),
+            itemCount: syllables.length,
+            itemBuilder: (_, i) {
+              final syl = syllables[i];
+              return InkWell(
+                onTap: () => widget.onSelect(i),
+                child: ColoredBox(
+                  color: syl.selected ? p.keyBg : Colors.transparent,
+                  child: Center(
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 4),
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text(
+                          syl.syllable,
+                          style: TextStyle(
+                            color: syl.selected ? p.accent : p.keyText,
+                            fontSize: 16,
+                            fontWeight: syl.selected ? FontWeight.w700 : FontWeight.w400,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              );
+            },
           ),
         ),
       ),

@@ -1009,8 +1009,8 @@ fn complete(
         py_parts.reverse();
         dict_parts.reverse();
         let pinyin = (!py_parts.is_empty()).then(|| py_parts.join("'"));
-        let comment = (!dict_parts.is_empty() && dict_parts != py_parts)
-            .then(|| dict_parts.join("'"));
+        let comment =
+            (!dict_parts.is_empty() && dict_parts != py_parts).then(|| dict_parts.join("'"));
         output.push(candidate_with_readings(
             text,
             pinyin,
@@ -1121,24 +1121,15 @@ fn singles(
     false
 }
 
-fn decode(
+fn decode_candidates(
+    graph: &Lattice,
     lex: &Lexicon,
     raw: &str,
     pinned: &[PinnedSyllable],
     cfg: &EngineConfig,
     batch: usize,
     t9: bool,
-) -> DecodeResult {
-    let Some(graph) = Lattice::build(raw, pinned, cfg, t9) else {
-        return DecodeResult {
-            preedit: if t9 {
-                t9_digits_to_pinyin(raw)
-            } else {
-                raw.to_owned()
-            },
-            ..DecodeResult::default()
-        };
-    };
+) -> (Vec<Candidate>, bool) {
     let short = raw.len() <= cfg.t9_abbrev_max_len;
     let has_pinned_initial = graph.nodes.iter().any(|n| n.pinned_initial.is_some());
     let mut initials = if !cfg.enable_abbreviation || (t9 && !short && !has_pinned_initial) {
@@ -1148,12 +1139,12 @@ fn decode(
     } else {
         Some(INITIAL_COST)
     };
-    let (mut beams, mut prefixes) = search(&graph, lex, raw, pinned, initials);
+    let (mut beams, mut prefixes) = search(graph, lex, raw, pinned, initials);
     if t9 && !short && cfg.enable_abbreviation && beams[graph.end()].is_empty() {
         initials = Some(INITIAL_COST);
-        (beams, prefixes) = search(&graph, lex, raw, pinned, initials);
+        (beams, prefixes) = search(graph, lex, raw, pinned, initials);
     }
-    let mut candidates = complete(&beams, graph.end(), raw, pinned, lex, &graph);
+    let mut candidates = complete(&beams, graph.end(), raw, pinned, lex, graph);
     prefixes.sort_by(|a, b| {
         b.score
             .total_cmp(&a.score)
@@ -1167,7 +1158,7 @@ fn decode(
         .single_char_floor
         .max(1)
         .saturating_mul(batch.saturating_add(1));
-    let has_more_singles = singles(&graph, lex, raw, pinned, initials, limit, &mut candidates);
+    let has_more_singles = singles(graph, lex, raw, pinned, initials, limit, &mut candidates);
     candidates.sort_by(|a, b| {
         let tier = |c: &Candidate| {
             if c.consumed_len == raw.len() {
@@ -1188,6 +1179,29 @@ fn decode(
     });
     let mut texts = FxHashSet::default();
     candidates.retain(|c| texts.insert(c.text.clone()));
+    (candidates, has_more_singles)
+}
+
+fn decode(
+    lex: &Lexicon,
+    raw: &str,
+    pinned: &[PinnedSyllable],
+    cfg: &EngineConfig,
+    batch: usize,
+    t9: bool,
+) -> DecodeResult {
+    let Some(graph) = Lattice::build(raw, pinned, cfg, t9) else {
+        return DecodeResult {
+            preedit: if t9 {
+                t9_digits_to_pinyin(raw)
+            } else {
+                raw.to_owned()
+            },
+            ..DecodeResult::default()
+        };
+    };
+    let (candidates, has_more_singles) =
+        decode_candidates(&graph, lex, raw, pinned, cfg, batch, t9);
     let possible_syllables =
         if t9 && !pinned.is_empty() && graph.next_unpinned_start() == graph.end() {
             // Keep the last pinned slot's pre-pin sidebar order intact so selecting a

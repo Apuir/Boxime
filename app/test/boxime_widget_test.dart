@@ -6,6 +6,7 @@ import 'package:boxime_app/ime/ime_host_channel.dart';
 import 'package:boxime_app/keyboard/boxime_keyboard_view.dart';
 import 'package:boxime_app/keyboard/candidate_bar.dart';
 import 'package:boxime_app/keyboard/keyboard_controller.dart';
+import 'package:boxime_app/models/engine.dart';
 import 'package:boxime_app/models/layout.dart';
 import 'package:boxime_app/models/settings.dart';
 import 'package:flutter/material.dart';
@@ -686,6 +687,34 @@ void main() {
       expect(snap.possibleSyllables.map((s) => s.syllable).take(4),
           ['jian', 'jiao', 'lian', 'liao']);
 
+      // Live T9 8426: selecting a full syllable highlights it in place without moving it to index 0;
+      // selecting "ti" advances to "26", and selecting "ao" highlights "ao" in place.
+      bridge.handleInput({'kind': 'clear'});
+      for (final d in [8, 4, 2, 6]) {
+        snap = bridge.handleInput({'kind': 't9_digit', 'digit': d});
+      }
+      final before8426 = snap.possibleSyllables.map((s) => s.syllable).toList();
+      final tiaoIdx = before8426.indexOf('tiao');
+      expect(tiaoIdx, greaterThan(0));
+      final pinnedTiao = bridge.handleInput({'kind': 'select_possible_syllable', 'index': tiaoIdx});
+      expect(pinnedTiao.latencyUs, lessThan(5000));
+      expect(pinnedTiao.possibleSyllables.map((s) => s.syllable).toList(), before8426);
+      expect(pinnedTiao.possibleSyllables[tiaoIdx].selected, isTrue);
+      expect(pinnedTiao.possibleSyllables.where((s) => s.selected).length, 1);
+
+      final tiIdx = pinnedTiao.possibleSyllables.indexWhere((s) => s.syllable == 'ti');
+      expect(tiIdx, greaterThanOrEqualTo(0));
+      final afterTi = bridge.handleInput({'kind': 'select_possible_syllable', 'index': tiIdx});
+      expect(afterTi.possibleSyllables.first.rawStart, 2);
+      final before26 = afterTi.possibleSyllables.map((s) => s.syllable).toList();
+      final aoIdx = before26.indexOf('ao');
+      expect(aoIdx, greaterThan(0));
+      final pinnedAo = bridge.handleInput({'kind': 'select_possible_syllable', 'index': aoIdx});
+      expect(pinnedAo.latencyUs, lessThan(5000));
+      expect(pinnedAo.possibleSyllables.map((s) => s.syllable).toList(), before26);
+      expect(pinnedAo.possibleSyllables[aoIdx].selected, isTrue);
+      expect(pinnedAo.possibleSyllables.where((s) => s.selected).length, 1);
+
       bridge.handleInput({'kind': 'clear'});
       snap = bridge.handleInput({'kind': 't9_digit', 'digit': 4});
       expect(snap.possibleSyllables.map((s) => s.syllable).toList(), containsAll(['g', 'h', 'i']));
@@ -906,4 +935,181 @@ void main() {
     expect(editor.deletes, 2);
     expect(editor.haptics, 1);
   });
+
+  testWidgets(
+      'T9 sidebar resets scroll to top on next syllable and keeps scroll on in-place highlight',
+      (tester) async {
+    final bridge = _T9SidebarFlowBridge();
+    final editor = _TestEditorHost();
+    final controller = KeyboardController(bridge, editor);
+    addTearDown(controller.dispose);
+
+    await tester.pumpWidget(_wrapSurface(controller, width: 412, height: 360));
+    for (final d in [8, 4, 2, 6]) {
+      controller.dispatch(KeyAction.input('t9_digit', {'digit': d}));
+    }
+    await tester.pumpAndSettle();
+
+    Finder sidebarText(String label) => find.descendant(
+          of: find.byType(RawScrollbar),
+          matching: find.text(label),
+        );
+
+    ScrollableState sidebarScrollable(String label) => tester.state<ScrollableState>(
+          find.ancestor(of: sidebarText(label), matching: find.byType(Scrollable)).first,
+        );
+
+    expect(sidebarText('tian'), findsOneWidget);
+    expect(sidebarText('tiao'), findsOneWidget);
+
+    // Scroll sidebar down to reveal "ti t u v".
+    await tester.drag(sidebarText('ti'), const Offset(0, -140));
+    await tester.pumpAndSettle();
+    expect(sidebarScrollable('ti').position.pixels, greaterThan(0));
+    expect(sidebarText('v'), findsOneWidget);
+
+    // Selecting "ti" advances to the "26" slot ("an bo ao a b c") and must reset scroll to top.
+    await tester.tap(sidebarText('ti'));
+    await tester.pumpAndSettle();
+    expect(controller.snapshot.possibleSyllables.first.syllable, 'an');
+    expect(sidebarScrollable('an').position.pixels, equals(0.0));
+    expect(sidebarText('an'), findsOneWidget);
+    expect(sidebarText('bo'), findsOneWidget);
+
+    // Scroll down to "ao a b c" and select "ao" (final segment): stays at the same scroll offset
+    // and highlights "ao" in place without moving it to index 0.
+    await tester.drag(sidebarText('ao'), const Offset(0, -140));
+    await tester.pumpAndSettle();
+    final offsetBeforeSelect = sidebarScrollable('ao').position.pixels;
+    expect(offsetBeforeSelect, greaterThan(0));
+
+    await tester.tap(sidebarText('ao'));
+    await tester.pumpAndSettle();
+    expect(
+      controller.snapshot.possibleSyllables.map((s) => s.syllable).toList(),
+      ['an', 'bo', 'ao', 'a', 'b', 'c'],
+    );
+    expect(controller.snapshot.possibleSyllables[2].selected, isTrue);
+    expect(sidebarScrollable('ao').position.pixels, closeTo(offsetBeforeSelect, 0.5));
+  });
+
+  testWidgets('expanded candidate panel T9 syllable rail resets scroll on next syllable',
+      (tester) async {
+    final bridge = _T9SidebarFlowBridge(extraItems: true);
+    final editor = _TestEditorHost();
+    final controller = KeyboardController(bridge, editor);
+    addTearDown(controller.dispose);
+
+    await tester.pumpWidget(_wrapSurface(controller, width: 412, height: 360));
+    for (final d in [8, 4, 2, 6]) {
+      controller.dispatch(KeyAction.input('t9_digit', {'digit': d}));
+    }
+    controller.setOverlay(KeyboardOverlay.candidateGrid);
+    await tester.pumpAndSettle();
+
+    ScrollableState railScrollable(String label) => tester.state<ScrollableState>(
+          find.ancestor(of: find.text(label), matching: find.byType(Scrollable)).first,
+        );
+
+    await tester.drag(find.text('ti'), const Offset(0, -160));
+    await tester.pumpAndSettle();
+    expect(railScrollable('ti').position.pixels, greaterThan(0));
+
+    await tester.tap(find.text('ti'));
+    await tester.pumpAndSettle();
+    expect(controller.snapshot.possibleSyllables.first.syllable, 'an');
+    expect(railScrollable('an').position.pixels, equals(0.0));
+
+    await tester.drag(find.text('ao'), const Offset(0, -160));
+    await tester.pumpAndSettle();
+    final offsetBeforeSelect = railScrollable('ao').position.pixels;
+    expect(offsetBeforeSelect, greaterThan(0));
+
+    await tester.tap(find.text('ao'));
+    await tester.pumpAndSettle();
+    expect(controller.snapshot.possibleSyllables[2].selected, isTrue);
+    expect(railScrollable('ao').position.pixels, closeTo(offsetBeforeSelect, 0.5));
+  });
+}
+
+class _T9SidebarFlowBridge extends MockBoximeBridge {
+  final bool extraItems;
+  int _gen = 0;
+  String _raw = '';
+  bool _pinnedTi = false;
+  int? _selectedTailIdx;
+
+  _T9SidebarFlowBridge({this.extraItems = false});
+
+  List<PossibleSyllable> _slot0() => [
+        const PossibleSyllable(0, 4, 'tian', 10),
+        const PossibleSyllable(0, 4, 'tiao', 9),
+        const PossibleSyllable(0, 2, 'ti', 8),
+        const PossibleSyllable(0, 1, 't', 1),
+        const PossibleSyllable(0, 1, 'u', 0.9),
+        const PossibleSyllable(0, 1, 'v', 0.8),
+        if (extraItems) ...[
+          const PossibleSyllable(0, 1, 'ta', 0.7),
+          const PossibleSyllable(0, 1, 'te', 0.6),
+        ],
+      ];
+
+  List<PossibleSyllable> _slot2() {
+    final base = [
+      const PossibleSyllable(2, 4, 'an', 10),
+      const PossibleSyllable(2, 4, 'bo', 9),
+      const PossibleSyllable(2, 4, 'ao', 8),
+      const PossibleSyllable(2, 3, 'a', 1),
+      const PossibleSyllable(2, 3, 'b', 0.9),
+      const PossibleSyllable(2, 3, 'c', 0.8),
+      if (extraItems) ...[
+        const PossibleSyllable(2, 3, 'ba', 0.7),
+        const PossibleSyllable(2, 3, 'bi', 0.6),
+      ],
+    ];
+    return [
+      for (final (i, s) in base.indexed)
+        PossibleSyllable(
+          s.rawStart,
+          s.rawEnd,
+          s.syllable,
+          s.score,
+          selected: _selectedTailIdx == i,
+        ),
+    ];
+  }
+
+  @override
+  EngineSnapshot handleInput(Json input) {
+    final kind = input['kind'];
+    if (kind == 't9_digit') {
+      _raw += input['digit'].toString();
+      _pinnedTi = false;
+      _selectedTailIdx = null;
+    } else if (kind == 'clear') {
+      _raw = '';
+      _pinnedTi = false;
+      _selectedTailIdx = null;
+    } else if (kind == 'select_possible_syllable') {
+      final idx = input['index'] as int;
+      if (!_pinnedTi && idx == 2) {
+        _pinnedTi = true;
+        _selectedTailIdx = null;
+      } else if (_pinnedTi) {
+        _selectedTailIdx = idx;
+      }
+    }
+    final syllables = _raw == '8426' ? (_pinnedTi ? _slot2() : _slot0()) : const <PossibleSyllable>[];
+    return EngineSnapshot(
+      generation: ++_gen,
+      mode: const {'type': 'pinyin_t9'},
+      rawInput: _raw,
+      preedit: _raw == '8426' ? (_pinnedTi ? "ti'an" : 'tian') : _raw,
+      candidates: _raw == '8426'
+          ? const [Candidate(id: 0, text: '提案', consumedLen: 4), Candidate(id: 1, text: '天', consumedLen: 4)]
+          : const [],
+      possibleSyllables: syllables,
+      backendTag: 'test',
+    );
+  }
 }
