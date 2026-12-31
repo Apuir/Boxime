@@ -144,6 +144,28 @@ class InputEngineSettingsPage extends StatelessWidget {
                         onChanged: (v) =>
                             updateBehavior((c) => c.copyWith(enablePrediction: v)),
                       ),
+                      if (b.enablePrediction) ...[
+                        Row(
+                          children: [
+                            const Text('停顿联想延迟', style: TextStyle(fontWeight: FontWeight.w600)),
+                            const Spacer(),
+                            Text(
+                              b.idlePredictionDelayMs == 0
+                                  ? '即时'
+                                  : '${b.idlePredictionDelayMs} ms',
+                            ),
+                          ],
+                        ),
+                        Slider(
+                          value: b.idlePredictionDelayMs.clamp(0, 1200).toDouble(),
+                          min: 0,
+                          max: 1200,
+                          divisions: 24,
+                          onChanged: (v) => updateBehavior(
+                            (c) => c.copyWith(idlePredictionDelayMs: v.round()),
+                          ),
+                        ),
+                      ],
                       SwitchListTile.adaptive(
                         contentPadding: EdgeInsets.zero,
                         title: const Text('候选注释'),
@@ -259,7 +281,7 @@ class InputEngineSettingsPage extends StatelessWidget {
                         color: nwpInstalled ? Theme.of(context).colorScheme.primary : null,
                       ),
                       title: Text(nwpInstalled ? '神经模型 (${_mb(nwpBytes)})' : '神经模型未安装'),
-                      subtitle: Text(nwpDir.isEmpty ? 'model/nwp/' : nwpDir),
+                      subtitle: Text(nwpDir.isEmpty ? 'model/ctx/ 或 model/nwp/' : nwpDir),
                       trailing: onRefreshStatus == null
                           ? null
                           : IconButton(

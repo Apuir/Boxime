@@ -72,8 +72,10 @@ abstract interface class BoximeBridge {
         (Platform.isLinux
             ? _findFile(['../bench/work/boxime.bxlm', 'bench/work/boxime.bxlm'])
             : _findFile([
+                if (androidExtDir != null) '$androidExtDir/model/ctx/daily.bxlm',
                 if (androidExtDir != null) '$androidExtDir/model/nwp/daily.bxlm',
                 if (androidExtDir != null) '$androidExtDir/daily.bxlm',
+                if (androidDir != null) '$androidDir/model/ctx/daily.bxlm',
                 if (androidDir != null) '$androidDir/model/nwp/daily.bxlm',
                 if (androidDir != null) '$androidDir/daily.bxlm',
                 if (androidDir != null) '$androidDir/boxime.bxlm',
@@ -81,6 +83,10 @@ abstract interface class BoximeBridge {
     final resolvedUserDb = userDbPath ?? (androidDir != null ? '$androidDir/user_lm.db' : null);
     final resolvedNwpDir = nwpModelDir ??
         _findDir([
+          if (androidExtDir != null && File('$androidExtDir/model/ctx/manifest.json').existsSync())
+            '$androidExtDir/model/ctx',
+          if (androidDir != null && File('$androidDir/model/ctx/manifest.json').existsSync())
+            '$androidDir/model/ctx',
           if (androidExtDir != null && File('$androidExtDir/model/nwp/manifest.json').existsSync())
             '$androidExtDir/model/nwp',
           if (androidDir != null && File('$androidDir/model/nwp/manifest.json').existsSync())

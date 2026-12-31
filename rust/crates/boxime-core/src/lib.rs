@@ -116,6 +116,10 @@ pub struct EngineConfig {
     pub enable_emoji_candidates: bool,
     #[serde(default = "default_true")]
     pub enable_prediction: bool,
+    /// When true, commits and context updates silently pre-warm the Prefix KV-Cache
+    /// without showing idle predictions until `KeyInput::RequestIdlePrediction` fires.
+    #[serde(default)]
+    pub defer_idle_prediction: bool,
     pub primary_block_size: usize,
     pub single_char_floor: usize,
     pub english_raw_head: bool,
@@ -133,6 +137,7 @@ impl Default for EngineConfig {
             enable_typo_correction: true,
             enable_emoji_candidates: true,
             enable_prediction: true,
+            defer_idle_prediction: false,
             primary_block_size: 10,
             single_char_floor: 30,
             english_raw_head: true,
@@ -229,6 +234,8 @@ pub enum KeyInput {
     CommitText { text: String },
     CommitPair { open: String, close: String },
     SetContext { left_context: String },
+    /// Explicitly triggers idle next-word prediction after the UI dwell timer elapses.
+    RequestIdlePrediction,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

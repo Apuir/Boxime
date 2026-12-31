@@ -56,20 +56,24 @@ class MainActivity : FlutterActivity() {
     private fun nwpDiskStatus(): Map<String, Any?> {
         val ext = getExternalFilesDir(null)
         val dirs = listOfNotNull(
+            ext?.let { File(it, "model/ctx") },
+            File(filesDir, "model/ctx"),
             ext?.let { File(it, "model/nwp") },
             File(filesDir, "model/nwp"),
         )
         val modelDir = dirs.firstOrNull { File(it, "manifest.json").isFile }
         val lmFile = listOfNotNull(
+            ext?.let { File(it, "model/ctx/daily.bxlm") },
             ext?.let { File(it, "model/nwp/daily.bxlm") },
             ext?.let { File(it, "daily.bxlm") },
+            File(filesDir, "model/ctx/daily.bxlm"),
             File(filesDir, "model/nwp/daily.bxlm"),
             File(filesDir, "boxime.bxlm"),
         ).firstOrNull { it.isFile && it.length() > 0L }
         val modelBytes = modelDir?.listFiles()?.filter { it.isFile }?.sumOf { it.length() } ?: 0L
         return mapOf(
             "nwpInstalled" to (modelDir != null),
-            "nwpDir" to (modelDir?.absolutePath ?: File(ext ?: filesDir, "model/nwp").absolutePath),
+            "nwpDir" to (modelDir?.absolutePath ?: File(ext ?: filesDir, "model/ctx").absolutePath),
             "nwpBytes" to modelBytes,
             "lmInstalled" to (lmFile != null),
             "lmBytes" to (lmFile?.length() ?: 0L),

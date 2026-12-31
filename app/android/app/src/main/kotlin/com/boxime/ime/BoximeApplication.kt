@@ -64,6 +64,7 @@ class BoximeApplication : Application() {
         val extBase = getExternalFilesDir(null)
         val candidates = listOfNotNull(
             extBase?.let { File(it, "model/cdsp") },
+            extBase?.let { File(it, "model/ctx") },
             extBase?.let { File(it, "model/nwp") },
         )
         for (dir in candidates) {

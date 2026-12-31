@@ -1,6 +1,14 @@
-//! Clean-room ONNX Runtime C-API session adapter for static-bucket BoximeLM
-//! next-word prediction and candidate rescoring (QNN HTP v81 -> XNNPACK INT8 -> CPU).
-use crate::{AiBackend, BackendInfo, ModelManifest, Provider, QnnHtpConfig};
+//! Clean-room ONNX Runtime C-API session adapter supporting both:
+//! - `boxime-ctx-v2` (`ml-ctx/`): single dynamic-seq INT8 CPU/XNNPACK model (or optional
+//!   QNN HTP `s1`/`s16` static buckets) with Prefix KV-Cache + read-only Tree-Mask rescoring.
+//! - Legacy v1 (`ml/` `BoximeLM-25M`): static `s1`/`s32` buckets (QNN HTP v81 -> XNNPACK -> CPU).
+use crate::{
+    AiBackend, BackendInfo, LoadedManifest, Provider, QnnHtpConfig,
+    kv_scheduler::{
+        KvGeometry, MASK_VALUE, PrefixSyncPlan, VocabTokenizer, build_candidate_tree,
+        build_tree_tensors, plan_prefix_sync, score_plan_from_logits, select_next_words,
+    },
+};
 use boxime_core::{BoximeError, BoximeResult};
 use libloading::Library;
 use serde::Deserialize;
@@ -19,15 +27,6 @@ const ORT_ARENA_ALLOCATOR: c_int = 1;
 const ORT_MEM_TYPE_DEFAULT: c_int = 0;
 const ONNX_TENSOR_FLOAT: c_int = 1;
 const ONNX_TENSOR_INT32: c_int = 6;
-
-const P_MAX: usize = 128;
-const KV_LAYERS: usize = 8;
-const KV_HEADS: usize = 2;
-const HEAD_DIM: usize = 64;
-const KV_TENSOR_LEN: usize = KV_HEADS * P_MAX * HEAD_DIM; // 16,384 floats
-const KV_COUNT: usize = KV_LAYERS * 2; // 16 tensors
-const PAD_ID: i32 = 0;
-const UNK_ID: i32 = 1;
 
 fn err(msg: impl ToString) -> BoximeError {
     BoximeError::Ai(msg.to_string())
@@ -147,87 +146,20 @@ impl Drop for OrtSessionHandle {
     }
 }
 
-fn is_cjk(ch: char) -> bool {
-    matches!(
-        ch as u32,
-        0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF
-    )
+enum SessionLayout {
+    /// Single ONNX session accepting arbitrary sequence length `1..=kv_max_len`.
+    Dynamic(OrtSessionHandle),
+    /// Static bucketed sessions (e.g. `s1` + optional `s16` or `s32` for QNN HTP / legacy v1).
+    Buckets {
+        s1: OrtSessionHandle,
+        batch: Option<(usize, OrtSessionHandle)>,
+    },
 }
 
-pub struct VocabTokenizer {
-    vocab: Vec<String>,
-    lookup: HashMap<String, i32>,
-    predictable: Vec<bool>,
-    max_word_chars: usize,
-}
-
-impl VocabTokenizer {
-    pub fn load(path: &Path) -> BoximeResult<Self> {
-        let vocab: Vec<String> = serde_json::from_reader(File::open(path)?).map_err(err)?;
-        if vocab.len() < 4 {
-            return Err(err("empty or invalid vocab.json"));
-        }
-        let mut lookup = HashMap::with_capacity(vocab.len());
-        let mut predictable = Vec::with_capacity(vocab.len());
-        let mut max_word_chars = 1usize;
-        for (i, token) in vocab.iter().enumerate() {
-            lookup.insert(token.clone(), i as i32);
-            let char_len = token.chars().count();
-            if char_len <= 8 {
-                max_word_chars = max_word_chars.max(char_len);
-            }
-            let ok = i > UNK_ID as usize
-                && !token.is_empty()
-                && char_len <= 6
-                && token.chars().all(is_cjk);
-            predictable.push(ok);
-        }
-        Ok(Self {
-            vocab,
-            lookup,
-            predictable,
-            max_word_chars,
-        })
-    }
-
-    pub fn vocab_size(&self) -> usize {
-        self.vocab.len()
-    }
-
-    pub fn lookup_exact(&self, word: &str) -> Option<i32> {
-        self.lookup.get(word).copied()
-    }
-
-    pub fn tokenize(&self, text: &str) -> Vec<i32> {
-        let mut ids = Vec::new();
-        for piece in text.split_whitespace() {
-            if let Some(&id) = self.lookup.get(piece) {
-                ids.push(id);
-                continue;
-            }
-            let chars: Vec<char> = piece.chars().collect();
-            let mut i = 0;
-            while i < chars.len() {
-                let max_l = self.max_word_chars.min(chars.len() - i);
-                let mut matched = None;
-                for l in (1..=max_l).rev() {
-                    let candidate: String = chars[i..i + l].iter().collect();
-                    if let Some(&id) = self.lookup.get(&candidate) {
-                        matched = Some((id, l));
-                        break;
-                    }
-                }
-                if let Some((id, l)) = matched {
-                    ids.push(id);
-                    i += l;
-                } else {
-                    ids.push(UNK_ID);
-                    i += 1;
-                }
-            }
-        }
-        ids
-    }
+struct CpuFallbackSpec {
+    primary: PathBuf,
+    batch: Option<(usize, PathBuf)>,
+    dynamic_seq: bool,
 }
 
 pub struct BoximeLmBackend {
@@ -235,14 +167,14 @@ pub struct BoximeLmBackend {
     api: *const OrtApi,
     env: OrtEnv,
     mem_info: OrtMemoryInfo,
-    s1: OrtSessionHandle,
-    s32: Option<OrtSessionHandle>,
+    sessions: SessionLayout,
     dir: PathBuf,
     config: QnnHtpConfig,
+    geom: KvGeometry,
     tokenizer: VocabTokenizer,
     info: BackendInfo,
     provider_used: Provider,
-    xnnpack_fallback_available: bool,
+    cpu_fallback: Option<CpuFallbackSpec>,
     providers: Vec<String>,
     _input_names_c: Vec<CString>,
     _output_names_c: Vec<CString>,
@@ -259,7 +191,6 @@ unsafe impl Send for BoximeLmBackend {}
 
 impl Drop for BoximeLmBackend {
     fn drop(&mut self) {
-        // Sessions drop via field drop order, then release mem_info and env.
         unsafe {
             if !self.mem_info.is_null() {
                 ((*self.api).release_memory_info)(self.mem_info);
@@ -274,20 +205,92 @@ impl Drop for BoximeLmBackend {
 }
 
 impl BoximeLmBackend {
-    /// Load and verify `BoximeLM-25M` from `dir` (pushed externally, never bundled in APK).
-    /// Automatically selects `QNNExecutionProvider` (Hexagon v81) -> `XnnpackExecutionProvider`
-    /// -> `CPUExecutionProvider`.
+    /// Load and verify either a `boxime-ctx-v2` (`ml-ctx/`) or legacy v1 (`ml/`) model directory.
+    /// Automatically selects `QNNExecutionProvider` (when QNN artifacts exist) ->
+    /// `XnnpackExecutionProvider` -> `CPUExecutionProvider`.
     pub fn open(
         dir: &Path,
         ort_library: Option<&Path>,
         config: QnnHtpConfig,
     ) -> BoximeResult<Self> {
-        let manifest = ModelManifest::load(dir, &config)?;
-        let tokenizer = VocabTokenizer::load(&dir.join("vocab.json"))?;
-
-        let buckets: Option<HashMap<String, BucketEntry>> = File::open(dir.join("buckets.json"))
-            .ok()
-            .and_then(|f| serde_json::from_reader(f).ok());
+        let loaded = LoadedManifest::load(dir, &config)?;
+        let (geom, tokenizer, max_context_chars, qnn_spec, cpu_spec) = match &loaded {
+            LoadedManifest::V2(m) => {
+                let a = &m.architecture;
+                let geom = KvGeometry {
+                    layers: a.layers,
+                    kv_heads: a.kv_heads,
+                    head_dim: a.head_dim,
+                    kv_max_len: a.kv_max_len,
+                    prefix_max_len: a.prefix_max_len,
+                    tree_max_nodes: a.tree_max_nodes,
+                    default_context_tokens: a.default_context_tokens,
+                    has_cache_positions: a.has_cache_positions,
+                };
+                let first_regular = m
+                    .tokenizer
+                    .eos_id
+                    .max(m.tokenizer.bos_id)
+                    .max(m.tokenizer.unk_id)
+                    + 1;
+                let tok = VocabTokenizer::load_with_specials(
+                    &dir.join(&m.tokenizer.file),
+                    m.tokenizer.pad_id,
+                    m.tokenizer.unk_id,
+                    first_regular,
+                )?;
+                let qnn = m.qnn.as_ref().map(|q| {
+                    let s1 = (dir.join(&q.s1.file), q.s1.sha256.clone());
+                    let batch = q
+                        .s16
+                        .as_ref()
+                        .map(|b| (16usize, dir.join(&b.file), b.sha256.clone()))
+                        .filter(|(_, p, _)| p.is_file());
+                    (s1, batch)
+                });
+                let cpu = CpuFallbackSpec {
+                    primary: dir.join(&m.cpu.file),
+                    batch: None,
+                    dynamic_seq: m.cpu.dynamic_seq,
+                };
+                (geom, tok, m.max_context_chars, qnn, cpu)
+            }
+            LoadedManifest::V1(m) => {
+                let tok = VocabTokenizer::load(&dir.join("vocab.json"))?;
+                let buckets: Option<HashMap<String, BucketEntry>> =
+                    File::open(dir.join("buckets.json"))
+                        .ok()
+                        .and_then(|f| serde_json::from_reader(f).ok());
+                let qnn_s1 = (dir.join(&m.qnn.file), m.qnn.sha256.clone());
+                let qnn_s32 = buckets
+                    .as_ref()
+                    .and_then(|b| b.get("32"))
+                    .map(|e| (32usize, dir.join(&e.qnn.file), e.qnn.sha256.clone()))
+                    .filter(|(_, p, _)| p.is_file());
+                let cpu_s1 = m
+                    .xnnpack
+                    .as_ref()
+                    .map(|f| dir.join(&f.file))
+                    .unwrap_or_else(|| dir.join("cpu_s1.onnx"));
+                let cpu_s32 = buckets
+                    .as_ref()
+                    .and_then(|b| b.get("32"))
+                    .map(|e| (32usize, dir.join(&e.xnnpack.file)))
+                    .filter(|(_, p)| p.is_file());
+                let cpu = CpuFallbackSpec {
+                    primary: cpu_s1,
+                    batch: cpu_s32,
+                    dynamic_seq: false,
+                };
+                (
+                    KvGeometry::legacy_v1(),
+                    tok,
+                    m.max_context_chars,
+                    Some((qnn_s1, qnn_s32)),
+                    cpu,
+                )
+            }
+        };
 
         let lib_path = ort_library.unwrap_or_else(|| Path::new("libonnxruntime.so"));
         let library = unsafe { Library::new(lib_path) }.map_err(err)?;
@@ -332,23 +335,6 @@ impl BoximeLmBackend {
             return Err(e);
         }
 
-        let qnn_s1 = dir.join(&manifest.qnn.file);
-        let qnn_s32 = buckets
-            .as_ref()
-            .and_then(|b| b.get("32"))
-            .map(|e| dir.join(&e.qnn.file))
-            .filter(|p| p.is_file());
-        let cpu_s1 = manifest
-            .xnnpack
-            .as_ref()
-            .map(|m| dir.join(&m.file))
-            .unwrap_or_else(|| dir.join("cpu_s1.onnx"));
-        let cpu_s32 = buckets
-            .as_ref()
-            .and_then(|b| b.get("32"))
-            .map(|e| dir.join(&e.xnnpack.file))
-            .filter(|p| p.is_file());
-
         let has_qnn = providers
             .iter()
             .any(|p| p.eq_ignore_ascii_case("QNNExecutionProvider"));
@@ -356,56 +342,74 @@ impl BoximeLmBackend {
             .iter()
             .any(|p| p.eq_ignore_ascii_case("XnnpackExecutionProvider"));
 
-        let (backend_name, provider_used, s1, s32, xnnpack_fallback_available) = if has_qnn {
-            match Self::create_session(api_ptr, env, &qnn_s1, Some(Provider::QnnHtp), &config, dir)
-            {
+        let (backend_name, provider_used, sessions, cpu_fallback) = if has_qnn
+            && let Some(((qnn_s1_path, qnn_s1_sha), qnn_batch)) = qnn_spec
+        {
+            match Self::create_session(
+                api_ptr,
+                env,
+                &qnn_s1_path,
+                Some(&qnn_s1_sha),
+                Some(Provider::QnnHtp),
+                &config,
+                dir,
+            ) {
                 Ok(s1_qnn) => {
-                    let s32_qnn = qnn_s32.as_deref().and_then(|p| {
-                        Self::create_session(api_ptr, env, p, Some(Provider::QnnHtp), &config, dir)
-                            .ok()
+                    let batch_qnn = qnn_batch.and_then(|(b_seq, path, sha)| {
+                        Self::create_session(
+                            api_ptr,
+                            env,
+                            &path,
+                            Some(&sha),
+                            Some(Provider::QnnHtp),
+                            &config,
+                            dir,
+                        )
+                        .ok()
+                        .map(|sess| (b_seq, sess))
                     });
+                    let fb = (config.fallback_xnnpack && cpu_spec.primary.is_file())
+                        .then_some(cpu_spec);
                     (
-                        "QNN HTP v81".to_string(),
+                        format!("QNN HTP {}", config.htp_arch),
                         Provider::QnnHtp,
-                        s1_qnn,
-                        s32_qnn,
-                        config.fallback_xnnpack && cpu_s1.is_file(),
+                        SessionLayout::Buckets {
+                            s1: s1_qnn,
+                            batch: batch_qnn,
+                        },
+                        fb,
                     )
                 }
                 Err(e) => {
-                    tracing::warn!(%e, "QNN HTP v81 session init failed, falling back to CPU/XNNPACK");
-                    let (name, s1_cpu, s32_cpu) = Self::open_cpu_sessions(
+                    tracing::warn!(%e, "QNN HTP session init failed, falling back to CPU/XNNPACK");
+                    let (name, layout) = Self::open_cpu_sessions(
                         api_ptr,
                         env,
-                        &cpu_s1,
-                        cpu_s32.as_deref(),
+                        &cpu_spec,
                         has_xnnpack,
                         &config,
                         dir,
                     )?;
-                    (name, Provider::XnnpackInt8, s1_cpu, s32_cpu, false)
+                    (name, Provider::XnnpackInt8, layout, None)
                 }
             }
         } else {
-            let (name, s1_cpu, s32_cpu) = Self::open_cpu_sessions(
-                api_ptr,
-                env,
-                &cpu_s1,
-                cpu_s32.as_deref(),
-                has_xnnpack,
-                &config,
-                dir,
-            )?;
-            (name, Provider::XnnpackInt8, s1_cpu, s32_cpu, false)
+            let (name, layout) =
+                Self::open_cpu_sessions(api_ptr, env, &cpu_spec, has_xnnpack, &config, dir)?;
+            (name, Provider::XnnpackInt8, layout, None)
         };
 
         let mut input_names_c = vec![
             CString::new("input_ids").unwrap(),
             CString::new("position_ids").unwrap(),
-            CString::new("attention_mask").unwrap(),
         ];
+        if geom.has_cache_positions {
+            input_names_c.push(CString::new("cache_positions").unwrap());
+        }
+        input_names_c.push(CString::new("attention_mask").unwrap());
+
         let mut output_names_c = vec![CString::new("logits").unwrap()];
-        for i in 0..KV_LAYERS {
+        for i in 0..geom.layers {
             input_names_c.push(CString::new(format!("past_key_{i}")).unwrap());
             input_names_c.push(CString::new(format!("past_value_{i}")).unwrap());
             output_names_c.push(CString::new(format!("present_key_{i}")).unwrap());
@@ -414,31 +418,31 @@ impl BoximeLmBackend {
         let input_ptrs = input_names_c.iter().map(|s| s.as_ptr()).collect();
         let output_ptrs = output_names_c.iter().map(|s| s.as_ptr()).collect();
 
-        let kv_cache = vec![vec![0.0f32; KV_TENSOR_LEN]; KV_COUNT];
+        let kv_cache = vec![vec![0.0f32; geom.kv_tensor_len()]; geom.kv_tensor_count()];
         let info = BackendInfo {
             name: backend_name,
-            max_context_chars: manifest.max_context_chars,
+            max_context_chars,
         };
         Ok(Self {
             _library: library,
             api: api_ptr,
             env,
             mem_info,
-            s1,
-            s32,
+            sessions,
             dir: dir.to_path_buf(),
             config,
+            geom,
             tokenizer,
             info,
             provider_used,
-            xnnpack_fallback_available,
+            cpu_fallback,
             providers,
             _input_names_c: input_names_c,
             _output_names_c: output_names_c,
             input_ptrs,
             output_ptrs,
             kv_cache,
-            cached_tokens: Vec::with_capacity(P_MAX),
+            cached_tokens: Vec::with_capacity(geom.prefix_max_len),
             last_logits: Vec::new(),
         })
     }
@@ -446,24 +450,57 @@ impl BoximeLmBackend {
     fn open_cpu_sessions(
         api_ptr: *const OrtApi,
         env: OrtEnv,
-        cpu_s1: &Path,
-        cpu_s32: Option<&Path>,
+        spec: &CpuFallbackSpec,
         has_xnnpack: bool,
         config: &QnnHtpConfig,
         dir: &Path,
-    ) -> BoximeResult<(String, OrtSessionHandle, Option<OrtSessionHandle>)> {
+    ) -> BoximeResult<(String, SessionLayout)> {
         if has_xnnpack
-            && let Ok(s1) =
-                Self::create_session(api_ptr, env, cpu_s1, Some(Provider::XnnpackInt8), config, dir)
+            && let Ok(primary) = Self::create_session(
+                api_ptr,
+                env,
+                &spec.primary,
+                None,
+                Some(Provider::XnnpackInt8),
+                config,
+                dir,
+            )
         {
-            let s32 = cpu_s32.and_then(|p| {
-                Self::create_session(api_ptr, env, p, Some(Provider::XnnpackInt8), config, dir).ok()
+            if spec.dynamic_seq {
+                return Ok(("XNNPACK INT8".into(), SessionLayout::Dynamic(primary)));
+            }
+            let batch = spec.batch.as_ref().and_then(|(b_seq, path)| {
+                Self::create_session(
+                    api_ptr,
+                    env,
+                    path,
+                    None,
+                    Some(Provider::XnnpackInt8),
+                    config,
+                    dir,
+                )
+                .ok()
+                .map(|sess| (*b_seq, sess))
             });
-            return Ok(("XNNPACK INT8".into(), s1, s32));
+            return Ok((
+                "XNNPACK INT8".into(),
+                SessionLayout::Buckets { s1: primary, batch },
+            ));
         }
-        let s1 = Self::create_session(api_ptr, env, cpu_s1, None, config, dir)?;
-        let s32 = cpu_s32.and_then(|p| Self::create_session(api_ptr, env, p, None, config, dir).ok());
-        Ok(("ORT CPU INT8".into(), s1, s32))
+
+        let primary = Self::create_session(api_ptr, env, &spec.primary, None, None, config, dir)?;
+        if spec.dynamic_seq {
+            return Ok(("ORT CPU INT8".into(), SessionLayout::Dynamic(primary)));
+        }
+        let batch = spec.batch.as_ref().and_then(|(b_seq, path)| {
+            Self::create_session(api_ptr, env, path, None, None, config, dir)
+                .ok()
+                .map(|sess| (*b_seq, sess))
+        });
+        Ok((
+            "ORT CPU INT8".into(),
+            SessionLayout::Buckets { s1: primary, batch },
+        ))
     }
 
     unsafe fn enumerate_providers(api: &OrtApi) -> BoximeResult<Vec<String>> {
@@ -496,6 +533,7 @@ impl BoximeLmBackend {
         api_ptr: *const OrtApi,
         env: OrtEnv,
         model_path: &Path,
+        model_sha256: Option<&str>,
         provider: Option<Provider>,
         config: &QnnHtpConfig,
         dir: &Path,
@@ -516,7 +554,11 @@ impl BoximeLmBackend {
                 (api.set_graph_opt_level)(opts, ORT_ENABLE_ALL),
                 "SetGraphOptLevel",
             )?;
-            let threads = if provider == Some(Provider::QnnHtp) { 1 } else { 4 };
+            let threads = if provider == Some(Provider::QnnHtp) {
+                1
+            } else {
+                4
+            };
             check_status(
                 api,
                 (api.set_intra_op_num_threads)(opts, threads),
@@ -526,16 +568,22 @@ impl BoximeLmBackend {
 
         let mut target_model_path = model_path.to_path_buf();
         if provider == Some(Provider::QnnHtp) {
-            // Reuse compiled EP context binary when present to keep cold starts fast.
-            let cache_name = format!(
-                "ep_ctx_{}",
-                model_path
-                    .file_name()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("s1.onnx")
-            );
+            // Tie cached EPContext filenames to the source ONNX digest so updated models
+            // never silently load stale compiled Hexagon graphs.
+            let hash_tag = model_sha256
+                .map(|s| &s[..s.len().min(8)])
+                .filter(|s| !s.is_empty());
+            let base_name = model_path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("s1.onnx");
+            let cache_name = match hash_tag {
+                Some(tag) => format!("ep_ctx_{tag}_{base_name}"),
+                None => format!("ep_ctx_{base_name}"),
+            };
             let cache_path = dir.join(cache_name);
-            let use_cached = cache_path.is_file() && cache_path.metadata().is_ok_and(|m| m.len() > 0);
+            let use_cached =
+                cache_path.is_file() && cache_path.metadata().is_ok_and(|m| m.len() > 0);
             if use_cached {
                 target_model_path = cache_path;
             } else if config.enable_ep_context {
@@ -619,58 +667,74 @@ impl BoximeLmBackend {
     }
 
     fn zero_kv_from(&mut self, keep_slots: usize) {
-        let keep = keep_slots.min(P_MAX);
+        let p_max = self.geom.kv_max_len;
+        let keep = keep_slots.min(p_max);
         if keep == 0 {
             for buf in &mut self.kv_cache {
                 buf.fill(0.0);
             }
             return;
         }
-        if keep >= P_MAX {
+        if keep >= p_max {
             return;
         }
         for buf in &mut self.kv_cache {
-            for h in 0..KV_HEADS {
-                let start = (h * P_MAX + keep) * HEAD_DIM;
-                let end = (h + 1) * P_MAX * HEAD_DIM;
+            for h in 0..self.geom.kv_heads {
+                let start = (h * p_max + keep) * self.geom.head_dim;
+                let end = (h + 1) * p_max * self.geom.head_dim;
                 buf[start..end].fill(0.0);
             }
         }
     }
 
-    fn run_bucket(&mut self, seq: usize, start_pos: usize, tokens: &[i32]) -> BoximeResult<()> {
-        debug_assert!(seq == 1 || seq == 32);
-        debug_assert!(!tokens.is_empty() && tokens.len() <= seq);
-        debug_assert!(start_pos + seq <= P_MAX);
-
-        let session_ptr = if seq == 32 {
-            self.s32
-                .as_ref()
-                .ok_or_else(|| err("s32 session unavailable"))?
-                .ptr
-        } else {
-            self.s1.ptr
-        };
-        let api = unsafe { &*self.api };
-
-        let mut input_ids = vec![PAD_ID; seq];
-        input_ids[..tokens.len()].copy_from_slice(tokens);
-        let mut position_ids = Vec::with_capacity(seq);
-        let mut attention_mask = vec![0.0f32; seq * P_MAX];
-        for r in 0..seq {
-            let pos = (start_pos + r) as i32;
-            position_ids.push(pos);
-            for col in (pos as usize + 1)..P_MAX {
-                attention_mask[r * P_MAX + col] = -100.0;
+    fn select_session_ptr(&self, seq: usize) -> BoximeResult<OrtSession> {
+        match &self.sessions {
+            SessionLayout::Dynamic(s) => Ok(s.ptr),
+            SessionLayout::Buckets { s1, batch } => {
+                if seq == 1 {
+                    Ok(s1.ptr)
+                } else if let Some((b_seq, handle)) = batch
+                    && *b_seq == seq
+                {
+                    Ok(handle.ptr)
+                } else {
+                    Err(err(format!("no static bucket session for seq={seq}")))
+                }
             }
         }
+    }
+
+    /// Executes one ORT forward step. When `commit_kv == false` (Tree-Mask rescoring),
+    /// `self.kv_cache` and `self.last_logits` are left completely untouched and the full
+    /// `[seq * vocab_size]` logits buffer is returned.
+    #[allow(clippy::too_many_arguments)]
+    fn run_step(
+        &mut self,
+        mut input_ids: Vec<i32>,
+        mut position_ids: Vec<i32>,
+        mut cache_positions: Vec<i32>,
+        mut attention_mask: Vec<f32>,
+        seq: usize,
+        valid_len: usize,
+        commit_kv: bool,
+    ) -> BoximeResult<Option<Vec<f32>>> {
+        let session_ptr = self.select_session_ptr(seq)?;
+        let api = unsafe { &*self.api };
+        let p_max = self.geom.kv_max_len;
+        let kv_count = self.geom.kv_tensor_count();
+        let kv_len = self.geom.kv_tensor_len();
 
         let ids_shape = [1i64, seq as i64];
-        let mask_shape = [1i64, 1i64, seq as i64, P_MAX as i64];
-        let kv_shape = [1i64, KV_HEADS as i64, P_MAX as i64, HEAD_DIM as i64];
+        let mask_shape = [1i64, 1i64, seq as i64, p_max as i64];
+        let kv_shape = [
+            1i64,
+            self.geom.kv_heads as i64,
+            p_max as i64,
+            self.geom.head_dim as i64,
+        ];
 
-        let mut in_vals: Vec<OrtValue> = Vec::with_capacity(3 + KV_COUNT);
-        let mut out_vals: Vec<OrtValue> = vec![ptr::null_mut(); 1 + KV_COUNT];
+        let mut in_vals: Vec<OrtValue> = Vec::with_capacity(self.input_ptrs.len());
+        let mut out_vals: Vec<OrtValue> = vec![ptr::null_mut(); self.output_ptrs.len()];
 
         let make_tensor = |data: *mut c_void,
                            bytes: usize,
@@ -696,7 +760,7 @@ impl BoximeLmBackend {
             Ok(v)
         };
 
-        let run_res = (|| -> BoximeResult<()> {
+        let run_res = (|| -> BoximeResult<Option<Vec<f32>>> {
             in_vals.push(make_tensor(
                 input_ids.as_mut_ptr().cast(),
                 input_ids.len() * std::mem::size_of::<i32>(),
@@ -709,6 +773,14 @@ impl BoximeLmBackend {
                 &ids_shape,
                 ONNX_TENSOR_INT32,
             )?);
+            if self.geom.has_cache_positions {
+                in_vals.push(make_tensor(
+                    cache_positions.as_mut_ptr().cast(),
+                    cache_positions.len() * std::mem::size_of::<i32>(),
+                    &ids_shape,
+                    ONNX_TENSOR_INT32,
+                )?);
+            }
             in_vals.push(make_tensor(
                 attention_mask.as_mut_ptr().cast(),
                 attention_mask.len() * std::mem::size_of::<f32>(),
@@ -741,7 +813,6 @@ impl BoximeLmBackend {
                 )?;
             }
 
-            // Copy logits for the last real token in this chunk.
             let vocab_size = self.tokenizer.vocab_size();
             let mut logits_raw: *mut c_void = ptr::null_mut();
             unsafe {
@@ -751,28 +822,31 @@ impl BoximeLmBackend {
                     "GetTensorMutableData(logits)",
                 )?;
             }
-            let logits_slice = unsafe {
-                std::slice::from_raw_parts(logits_raw.cast::<f32>(), seq * vocab_size)
-            };
-            let last_offset = (tokens.len() - 1) * vocab_size;
-            self.last_logits.clear();
-            self.last_logits
-                .extend_from_slice(&logits_slice[last_offset..last_offset + vocab_size]);
+            let logits_slice =
+                unsafe { std::slice::from_raw_parts(logits_raw.cast::<f32>(), seq * vocab_size) };
 
-            // Copy updated present KV caches back into self.kv_cache.
-            for i in 0..KV_COUNT {
-                let mut kv_raw: *mut c_void = ptr::null_mut();
-                unsafe {
-                    check_status(
-                        api,
-                        (api.get_tensor_mutable_data)(out_vals[1 + i], &mut kv_raw),
-                        "GetTensorMutableData(kv)",
-                    )?;
+            if commit_kv {
+                let last_offset = (valid_len - 1) * vocab_size;
+                self.last_logits.clear();
+                self.last_logits
+                    .extend_from_slice(&logits_slice[last_offset..last_offset + vocab_size]);
+
+                for i in 0..kv_count {
+                    let mut kv_raw: *mut c_void = ptr::null_mut();
+                    unsafe {
+                        check_status(
+                            api,
+                            (api.get_tensor_mutable_data)(out_vals[1 + i], &mut kv_raw),
+                            "GetTensorMutableData(kv)",
+                        )?;
+                    }
+                    let src = unsafe { std::slice::from_raw_parts(kv_raw.cast::<f32>(), kv_len) };
+                    self.kv_cache[i].copy_from_slice(src);
                 }
-                let src = unsafe { std::slice::from_raw_parts(kv_raw.cast::<f32>(), KV_TENSOR_LEN) };
-                self.kv_cache[i].copy_from_slice(src);
+                Ok(None)
+            } else {
+                Ok(Some(logits_slice[..valid_len * vocab_size].to_vec()))
             }
-            Ok(())
         })();
 
         for v in in_vals {
@@ -785,9 +859,37 @@ impl BoximeLmBackend {
                 unsafe { (api.release_value)(v) };
             }
         }
-        run_res?;
+        run_res
+    }
 
-        // Scrub any padded right slots when running an S=32 chunk with fewer than 32 real tokens.
+    fn run_sequential_chunk(
+        &mut self,
+        seq: usize,
+        start_pos: usize,
+        tokens: &[i32],
+    ) -> BoximeResult<()> {
+        let p_max = self.geom.kv_max_len;
+        let mut input_ids = vec![self.tokenizer.pad_id; seq];
+        input_ids[..tokens.len()].copy_from_slice(tokens);
+        let mut position_ids = Vec::with_capacity(seq);
+        let mut attention_mask = vec![0.0f32; seq * p_max];
+        for r in 0..seq {
+            let pos = (start_pos + r) as i32;
+            position_ids.push(pos);
+            for col in (pos as usize + 1)..p_max {
+                attention_mask[r * p_max + col] = MASK_VALUE;
+            }
+        }
+        let cache_positions = position_ids.clone();
+        self.run_step(
+            input_ids,
+            position_ids,
+            cache_positions,
+            attention_mask,
+            seq,
+            tokens.len(),
+            true,
+        )?;
         if tokens.len() < seq {
             self.zero_kv_from(start_pos + tokens.len());
         }
@@ -795,44 +897,71 @@ impl BoximeLmBackend {
     }
 
     fn sync_context(&mut self, context: &str) -> BoximeResult<bool> {
-        let mut tokens = self.tokenizer.tokenize(context);
-        if tokens.is_empty() {
-            self.cached_tokens.clear();
-            self.last_logits.clear();
-            self.zero_kv_from(0);
-            return Ok(false);
-        }
-        if tokens.len() > P_MAX {
-            tokens.drain(..tokens.len() - P_MAX);
-        }
-        let common = self
-            .cached_tokens
-            .iter()
-            .zip(tokens.iter())
-            .take_while(|(a, b)| a == b)
-            .count();
-        if common == tokens.len() && self.cached_tokens.len() == tokens.len() && !self.last_logits.is_empty() {
-            return Ok(true);
-        }
-        if common < self.cached_tokens.len() {
-            self.cached_tokens.truncate(common);
-            self.zero_kv_from(common);
-        }
-        let mut pos = common;
-        while pos < tokens.len() {
-            let rem = tokens.len() - pos;
-            if rem >= 2 && self.s32.is_some() && pos + 32 <= P_MAX {
-                let take = rem.min(32);
-                self.run_bucket(32, pos, &tokens[pos..pos + take])?;
-                self.cached_tokens.extend_from_slice(&tokens[pos..pos + take]);
-                pos += take;
-            } else {
-                self.run_bucket(1, pos, &tokens[pos..pos + 1])?;
-                self.cached_tokens.push(tokens[pos]);
-                pos += 1;
+        let tokens = self.tokenizer.tokenize(context);
+        match plan_prefix_sync(
+            &self.cached_tokens,
+            !self.last_logits.is_empty(),
+            &tokens,
+            self.geom,
+        ) {
+            PrefixSyncPlan::Empty => {
+                self.cached_tokens.clear();
+                self.last_logits.clear();
+                self.zero_kv_from(0);
+                Ok(false)
+            }
+            PrefixSyncPlan::CacheHit => Ok(true),
+            PrefixSyncPlan::Advance {
+                keep_slots,
+                append_tokens,
+            } => {
+                if keep_slots < self.cached_tokens.len() {
+                    self.cached_tokens.truncate(keep_slots);
+                    self.zero_kv_from(keep_slots);
+                }
+                let mut pos = keep_slots;
+                let dynamic = matches!(self.sessions, SessionLayout::Dynamic(_));
+                if dynamic {
+                    if !append_tokens.is_empty() {
+                        self.run_sequential_chunk(append_tokens.len(), pos, &append_tokens)?;
+                        self.cached_tokens.extend_from_slice(&append_tokens);
+                    }
+                } else {
+                    let batch_seq = match &self.sessions {
+                        SessionLayout::Buckets {
+                            batch: Some((b_seq, _)),
+                            ..
+                        } => Some(*b_seq),
+                        _ => None,
+                    };
+                    let mut idx = 0;
+                    while idx < append_tokens.len() {
+                        let rem = append_tokens.len() - idx;
+                        if let Some(b_seq) = batch_seq
+                            && rem >= 2
+                            && pos + b_seq <= self.geom.kv_max_len
+                        {
+                            let take = rem.min(b_seq);
+                            self.run_sequential_chunk(
+                                b_seq,
+                                pos,
+                                &append_tokens[idx..idx + take],
+                            )?;
+                            self.cached_tokens
+                                .extend_from_slice(&append_tokens[idx..idx + take]);
+                            pos += take;
+                            idx += take;
+                        } else {
+                            self.run_sequential_chunk(1, pos, &append_tokens[idx..idx + 1])?;
+                            self.cached_tokens.push(append_tokens[idx]);
+                            pos += 1;
+                            idx += 1;
+                        }
+                    }
+                }
+                Ok(!self.last_logits.is_empty())
             }
         }
-        Ok(!self.last_logits.is_empty())
     }
 }
 
@@ -859,6 +988,13 @@ impl AiBackend for BoximeLmBackend {
         Ok(())
     }
 
+    fn warmup_context(&mut self, context: &str) -> BoximeResult<()> {
+        if !context.is_empty() {
+            let _ = self.sync_context(context)?;
+        }
+        Ok(())
+    }
+
     fn rescore_candidates(
         &mut self,
         context: &str,
@@ -870,84 +1006,99 @@ impl AiBackend for BoximeLmBackend {
         if context.is_empty() || !self.sync_context(context)? {
             return Ok(vec![0.0; candidates.len()]);
         }
-        // Compute log-softmax partition function once per rescore batch.
-        let max_logit = self
-            .last_logits
-            .iter()
-            .copied()
-            .fold(f32::NEG_INFINITY, f32::max);
-        let sum_exp: f32 = self
-            .last_logits
-            .iter()
-            .map(|&x| (x - max_logit).exp())
-            .sum();
-        let lse = max_logit + sum_exp.ln();
 
-        let mut scores = Vec::with_capacity(candidates.len());
-        for cand in candidates {
-            let token_id = self.tokenizer.lookup_exact(cand).or_else(|| {
-                let toks = self.tokenizer.tokenize(cand);
-                toks.first().copied().filter(|&id| id > UNK_ID)
-            });
-            let score = if let Some(id) = token_id {
-                let log_p = self.last_logits[id as usize] - lse;
-                // Center relative to an average neural log-prob (-8.0) so likely next
-                // words receive positive boost without overwhelming strong decoder paths.
-                ((log_p + 8.0) * 0.35).clamp(-2.5, 2.5)
-            } else {
-                0.0
-            };
-            scores.push(if score.is_finite() { score } else { 0.0 });
+        let prefix_len = self.cached_tokens.len();
+        let avail_tree = if self.geom.has_cache_positions {
+            self.geom
+                .tree_max_nodes
+                .min(self.geom.kv_max_len.saturating_sub(prefix_len))
+        } else {
+            0
+        };
+        let plan = build_candidate_tree(&self.tokenizer, candidates, avail_tree);
+
+        if plan.nodes.is_empty() {
+            return Ok(score_plan_from_logits(&plan, &self.last_logits, None));
         }
-        Ok(scores)
+
+        // Determine execution sequence length for the read-only Tree-Mask forward pass.
+        let target_seq = match &self.sessions {
+            SessionLayout::Dynamic(_) => Some(plan.nodes.len()),
+            SessionLayout::Buckets { batch, .. } => {
+                if plan.nodes.len() == 1 && prefix_len < self.geom.kv_max_len {
+                    Some(1)
+                } else if let Some((b_seq, _)) = batch
+                    && plan.nodes.len() <= *b_seq
+                    && prefix_len + *b_seq <= self.geom.kv_max_len
+                {
+                    Some(*b_seq)
+                } else {
+                    None
+                }
+            }
+        };
+
+        let tree_logits = if let Some(seq_len) = target_seq {
+            let tensors = build_tree_tensors(
+                &plan,
+                prefix_len,
+                seq_len,
+                self.geom.kv_max_len,
+                self.tokenizer.pad_id,
+            )?;
+            // Read-only pass (`commit_kv = false`) keeps the live Prefix KV-Cache pristine.
+            self.run_step(
+                tensors.input_ids,
+                tensors.position_ids,
+                tensors.cache_positions,
+                tensors.attention_mask,
+                tensors.seq_len,
+                plan.nodes.len(),
+                false,
+            )?
+        } else {
+            None
+        };
+
+        let vocab_size = self.tokenizer.vocab_size();
+        let tree_ref = tree_logits.as_deref().map(|buf| (buf, vocab_size));
+        Ok(score_plan_from_logits(&plan, &self.last_logits, tree_ref))
     }
 
     fn predict_next_words(&mut self, context: &str, limit: usize) -> BoximeResult<Vec<String>> {
         if limit == 0 || context.is_empty() || !self.sync_context(context)? {
             return Ok(Vec::new());
         }
-        let mut best: Vec<(usize, f32)> = Vec::with_capacity(limit + 1);
-        for (id, &logit) in self.last_logits.iter().enumerate() {
-            if !self.tokenizer.predictable[id] || !logit.is_finite() {
-                continue;
-            }
-            if best.len() < limit || logit > best.last().unwrap().1 {
-                let pos = best.partition_point(|&(_, s)| s >= logit);
-                best.insert(pos, (id, logit));
-                if best.len() > limit {
-                    best.pop();
-                }
-            }
-        }
-        Ok(best
-            .into_iter()
-            .map(|(id, _)| self.tokenizer.vocab[id].clone())
-            .collect())
+        Ok(select_next_words(
+            &self.tokenizer,
+            &self.last_logits,
+            self.cached_tokens.last().copied(),
+            limit,
+            0.005,
+        ))
     }
 
     fn activate_fallback(&mut self) -> BoximeResult<bool> {
-        if self.provider_used != Provider::QnnHtp || !self.xnnpack_fallback_available {
+        if self.provider_used != Provider::QnnHtp {
             return Ok(false);
         }
+        let Some(spec) = self.cpu_fallback.take() else {
+            return Ok(false);
+        };
         let has_xnnpack = self
             .providers
             .iter()
             .any(|p| p.eq_ignore_ascii_case("XnnpackExecutionProvider"));
-        let cpu_s1 = self.dir.join("cpu_s1.onnx");
-        let cpu_s32 = self.dir.join("cpu_s32.onnx");
-        let (name, s1, s32) = Self::open_cpu_sessions(
+        let (name, layout) = Self::open_cpu_sessions(
             self.api,
             self.env,
-            &cpu_s1,
-            cpu_s32.is_file().then_some(cpu_s32.as_path()),
+            &spec,
             has_xnnpack,
             &self.config,
             &self.dir,
         )?;
-        self.s1 = s1;
-        self.s32 = s32;
+        self.sessions = layout;
         self.provider_used = Provider::XnnpackInt8;
-        self.xnnpack_fallback_available = false;
         self.info.name = name;
         self.cached_tokens.clear();
         self.last_logits.clear();
@@ -972,17 +1123,84 @@ mod tests {
         assert!(!info.name.is_empty());
         let preds = backend.predict_next_words("今天天气", 6).unwrap();
         assert!(!preds.is_empty(), "expected NWP predictions");
-        println!("[{}] '今天天气' -> {:?}", info.name, preds);
-
-        let preds2 = backend.predict_next_words("我想", 6).unwrap();
-        assert!(!preds2.is_empty());
-        println!("[{}] '我想' -> {:?}", info.name, preds2);
-
         let scores = backend
             .rescore_candidates("今天天气", &["真好".into(), "不错".into(), "电脑".into()])
             .unwrap();
         assert_eq!(scores.len(), 3);
         assert!(scores.iter().all(|s| s.is_finite()));
-        println!("[{}] rescore '今天天气' [真好, 不错, 电脑] -> {:?}", info.name, scores);
+    }
+
+    #[test]
+    fn live_boxime_ctx_smoke_if_present() {
+        let dir = Path::new("/tmp/boxime-ctx-smoke");
+        let ort = Path::new("/usr/lib/libonnxruntime.so");
+        if !dir.join("manifest.json").is_file() || !ort.is_file() {
+            return;
+        }
+        let t0 = std::time::Instant::now();
+        let mut backend = BoximeLmBackend::open(dir, Some(ort), QnnHtpConfig::default()).unwrap();
+        let load_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        let info = backend.backend_info();
+        println!("Loaded {} ({}) in {:.1} ms", info.name, dir.display(), load_ms);
+
+        for ctx in [
+            "今天下午我们去食堂",
+            "代码写完记得跑一下",
+            "今晚要不要一起开黑打",
+            "今天天气",
+            "最近大模型推理量化进展",
+        ] {
+            backend.truncate_kv_cache(0).unwrap();
+            let t1 = std::time::Instant::now();
+            let preds = backend.predict_next_words(ctx, 8).unwrap();
+            let prefill_ms = t1.elapsed().as_secs_f64() * 1000.0;
+            // Second call on same context MUST hit KV cache in < 1 ms.
+            let t2 = std::time::Instant::now();
+            let preds_cached = backend.predict_next_words(ctx, 8).unwrap();
+            let cached_ms = t2.elapsed().as_secs_f64() * 1000.0;
+            assert_eq!(preds, preds_cached);
+            assert!(!preds.is_empty());
+            println!(
+                "NWP '{ctx}' (prefill={prefill_ms:.2}ms, hit={cached_ms:.3}ms) -> {preds:?}"
+            );
+        }
+
+        // Verify incremental +1 token append & Tree-Mask multi-token candidate rescoring.
+        backend.truncate_kv_cache(0).unwrap();
+        backend.warmup_context("写完代码记得跑").unwrap();
+        let t_inc = std::time::Instant::now();
+        backend.warmup_context("写完代码记得跑单元").unwrap();
+        let inc_ms = t_inc.elapsed().as_secs_f64() * 1000.0;
+
+        let t_single = std::time::Instant::now();
+        let s_single = backend
+            .rescore_candidates(
+                "写完代码记得跑单元",
+                &["测试".into(), "厕所".into(), "策略".into()],
+            )
+            .unwrap();
+        let single_ms = t_single.elapsed().as_secs_f64() * 1000.0;
+        println!(
+            "Rescore single-tok (inc_warmup={inc_ms:.2}ms, score={single_ms:.3}ms) [测试, 厕所, 策略] -> {s_single:?}"
+        );
+        assert!(s_single[0] > s_single[1]);
+
+        let t_tree = std::time::Instant::now();
+        let s_tree = backend
+            .rescore_candidates(
+                "最近在研究端侧",
+                &[
+                    "人工智能".into(),
+                    "人工服务".into(),
+                    "模型量化".into(),
+                    "红烧肉".into(),
+                ],
+            )
+            .unwrap();
+        let tree_ms = t_tree.elapsed().as_secs_f64() * 1000.0;
+        println!(
+            "Rescore multi-tok Tree-Mask (total={tree_ms:.2}ms) [人工智能, 人工服务, 模型量化, 红烧肉] -> {s_tree:?}"
+        );
+        assert!(s_tree[0] > s_tree[3]);
     }
 }

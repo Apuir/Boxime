@@ -26,6 +26,11 @@ pub trait AiBackend: Send + 'static {
     fn backend_info(&self) -> BackendInfo;
     /// Only the common prefix with the next prompt may be reused.
     fn truncate_kv_cache(&mut self, keep_chars: usize) -> BoximeResult<()>;
+    /// Synchronize the Prefix KV-Cache without emitting candidate scores or predictions.
+    fn warmup_context(&mut self, context: &str) -> BoximeResult<()> {
+        let _ = context;
+        Ok(())
+    }
     fn activate_fallback(&mut self) -> BoximeResult<bool> {
         Ok(false)
     }
@@ -82,6 +87,141 @@ pub struct ModelManifest {
     pub kv_max_len: usize,
     pub qnn: ModelFile,
     pub xnnpack: Option<ModelFile>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CtxArchitecture {
+    pub vocab_size: usize,
+    pub embed_dim: usize,
+    pub dim: usize,
+    pub layers: usize,
+    pub heads: usize,
+    pub kv_heads: usize,
+    pub head_dim: usize,
+    pub kv_max_len: usize,
+    pub prefix_max_len: usize,
+    pub tree_max_nodes: usize,
+    #[serde(default = "default_ctx_tokens")]
+    pub default_context_tokens: usize,
+    #[serde(default = "default_true_bool")]
+    pub has_cache_positions: bool,
+}
+
+fn default_ctx_tokens() -> usize {
+    8
+}
+
+fn default_true_bool() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CtxTokenizerMeta {
+    pub file: String,
+    #[serde(default)]
+    pub pad_id: i32,
+    #[serde(default = "default_unk_id")]
+    pub unk_id: i32,
+    #[serde(default = "default_bos_id")]
+    pub bos_id: i32,
+    #[serde(default = "default_eos_id")]
+    pub eos_id: i32,
+}
+
+fn default_unk_id() -> i32 {
+    1
+}
+fn default_bos_id() -> i32 {
+    2
+}
+fn default_eos_id() -> i32 {
+    3
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CtxCpuFile {
+    pub file: String,
+    pub sha256: String,
+    pub quantization: String,
+    #[serde(default = "default_true_bool")]
+    pub dynamic_seq: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CtxQnnFiles {
+    pub s1: ModelFile,
+    pub s16: Option<ModelFile>,
+}
+
+/// Self-describing `boxime-ctx-v2` manifest exported by `ml-ctx/`.
+/// Supports universal single-file dynamic INT8/FP32 CPU graphs and optional QNN HTP buckets.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CtxManifest {
+    pub format: String,
+    pub model_name: String,
+    pub model_version: String,
+    pub max_context_chars: usize,
+    pub architecture: CtxArchitecture,
+    pub tokenizer: CtxTokenizerMeta,
+    pub cpu: CtxCpuFile,
+    pub qnn: Option<CtxQnnFiles>,
+}
+
+#[derive(Debug, Clone)]
+pub enum LoadedManifest {
+    V1(Box<ModelManifest>),
+    V2(Box<CtxManifest>),
+}
+
+impl LoadedManifest {
+    pub fn load(dir: &Path, config: &QnnHtpConfig) -> BoximeResult<Self> {
+        let value: serde_json::Value =
+            serde_json::from_reader(File::open(dir.join("manifest.json"))?).map_err(error)?;
+        if value.get("format").and_then(|v| v.as_str()) == Some("boxime-ctx-v2") {
+            let manifest: CtxManifest = serde_json::from_value(value).map_err(error)?;
+            manifest.verify(dir)?;
+            Ok(Self::V2(Box::new(manifest)))
+        } else {
+            Ok(Self::V1(Box::new(ModelManifest::load(dir, config)?)))
+        }
+    }
+}
+
+impl CtxManifest {
+    pub fn verify(&self, dir: &Path) -> BoximeResult<()> {
+        let a = &self.architecture;
+        if self.format != "boxime-ctx-v2"
+            || self.model_name.trim().is_empty()
+            || self.model_version.trim().is_empty()
+            || self.max_context_chars == 0
+            || a.layers == 0
+            || a.kv_heads == 0
+            || a.head_dim == 0
+            || a.kv_max_len == 0
+            || a.kv_max_len > 512
+            || a.prefix_max_len == 0
+            || a.prefix_max_len + a.tree_max_nodes > a.kv_max_len
+        {
+            return Err(error("invalid boxime-ctx-v2 manifest architecture"));
+        }
+        let cpu_file = ModelFile {
+            file: self.cpu.file.clone(),
+            sha256: self.cpu.sha256.clone(),
+            quantization: self.cpu.quantization.clone(),
+        };
+        cpu_file.verify(dir, &["INT8", "FP32"])?;
+        let tok_path = Path::new(&self.tokenizer.file);
+        if tok_path.file_name() != Some(tok_path.as_os_str()) || !dir.join(tok_path).is_file() {
+            return Err(error("missing or invalid tokenizer file in manifest"));
+        }
+        if let Some(qnn) = &self.qnn {
+            qnn.s1.verify(dir, &["W8A16", "W8A8"])?;
+            if let Some(s16) = &qnn.s16 {
+                s16.verify(dir, &["W8A16", "W8A8"])?;
+            }
+        }
+        Ok(())
+    }
 }
 
 fn error(msg: impl ToString) -> BoximeError {
@@ -319,6 +459,9 @@ impl AiBackend for OrtDynamicBackend {
     fn truncate_kv_cache(&mut self, keep: usize) -> BoximeResult<()> {
         self.session.truncate_kv_cache(keep)
     }
+    fn warmup_context(&mut self, context: &str) -> BoximeResult<()> {
+        self.session.warmup_context(context)
+    }
     fn rescore_candidates(
         &mut self,
         context: &str,
@@ -504,5 +647,51 @@ mod tests {
         .unwrap();
         assert_eq!(backend.backend_info().name, "XNNPACK INT8");
         assert_eq!(backend.backend_info().max_context_chars, 64);
+    }
+
+    #[test]
+    fn validate_v2_ctx_manifest_cpu_only_and_qnn() {
+        let dir = std::env::temp_dir().join(format!("boxime-ctx-v2-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("ctx_int8.onnx"), "int8-weights").unwrap();
+        std::fs::write(dir.join("vocab.json"), r#"["<pad>","<unk>","<bos>","<eos>","你"]"#)
+            .unwrap();
+        let sha = format!("{:x}", Sha256::digest(b"int8-weights"));
+        let manifest = serde_json::json!({
+            "format": "boxime-ctx-v2",
+            "model_name": "BoximeCtxLM-14.1M",
+            "model_version": "1",
+            "max_context_chars": 96,
+            "architecture": {
+                "vocab_size": 16384,
+                "embed_dim": 160,
+                "dim": 384,
+                "layers": 8,
+                "heads": 6,
+                "kv_heads": 2,
+                "head_dim": 64,
+                "kv_max_len": 48,
+                "prefix_max_len": 32,
+                "tree_max_nodes": 16,
+                "default_context_tokens": 8,
+                "has_cache_positions": true
+            },
+            "tokenizer": { "file": "vocab.json", "pad_id": 0, "unk_id": 1, "bos_id": 2, "eos_id": 3 },
+            "cpu": { "file": "ctx_int8.onnx", "sha256": sha, "quantization": "INT8", "dynamic_seq": true }
+        });
+        std::fs::write(dir.join("manifest.json"), manifest.to_string()).unwrap();
+        match LoadedManifest::load(&dir, &QnnHtpConfig::default()).unwrap() {
+            LoadedManifest::V2(m) => {
+                assert_eq!(m.architecture.kv_max_len, 48);
+                assert_eq!(m.architecture.tree_max_nodes, 16);
+                assert!(m.qnn.is_none());
+            }
+            LoadedManifest::V1(_) => panic!("expected V2 manifest"),
+        }
+        // Corrupt file must fail hash verification.
+        std::fs::write(dir.join("ctx_int8.onnx"), "tampered").unwrap();
+        assert!(LoadedManifest::load(&dir, &QnnHtpConfig::default()).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

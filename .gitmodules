@@ -2,3 +2,7 @@
 	path = ml
 	url = https://github.com/Apuir/Boxime-ml.git
 	branch = main
+[submodule "ml-ctx"]
+	path = ml-ctx
+	url = https://github.com/Apuir/Boxime-ml-ctx.git
+	branch = main

@@ -4,7 +4,7 @@ mod layout;
 mod learning;
 mod native;
 
-use boxime_ai::{AiBackend, AiTask, AiWorker, BoximeLmBackend, QnnHtpConfig};
+use boxime_ai::{AiBackend, AiTask, AiTaskMode, AiWorker, BoximeLmBackend, QnnHtpConfig};
 use boxime_core::{
     BoximeResult, Candidate, CandidateKind, CandidateSource, EngineConfig, EngineSnapshot,
     FrameStage, GenerationId, InputMode, KeyInput, PinnedSyllable,
@@ -389,6 +389,7 @@ impl BoximeEngine {
         }
         let mut committed = None;
         let mut allow_nwp = false;
+        let mut force_idle_predict = false;
         if !matches!(input, LoadMoreSingles) {
             self.single_batch = 0;
         }
@@ -465,6 +466,12 @@ impl BoximeEngine {
                 self.set_context(left_context);
                 allow_nwp = true;
             }
+            RequestIdlePrediction => {
+                if self.raw_input.is_empty() {
+                    allow_nwp = true;
+                    force_idle_predict = true;
+                }
+            }
             Space if !self.raw_input.is_empty() && !self.last_snapshot.candidates.is_empty() => {
                 committed = self.select(0);
                 allow_nwp = committed.is_some() && self.raw_input.is_empty();
@@ -488,7 +495,7 @@ impl BoximeEngine {
                 committed = Some(text);
             }
         }
-        self.fast(committed, allow_nwp, start)
+        self.fast_with_idle_mode(committed, allow_nwp, force_idle_predict, start)
     }
 
     fn commit_all_t9(&mut self) -> Option<String> {
@@ -705,6 +712,16 @@ impl BoximeEngine {
     }
 
     fn fast(&mut self, committed: Option<String>, allow_nwp: bool, start: Instant) -> EngineSnapshot {
+        self.fast_with_idle_mode(committed, allow_nwp, false, start)
+    }
+
+    fn fast_with_idle_mode(
+        &mut self,
+        committed: Option<String>,
+        allow_nwp: bool,
+        force_idle_predict: bool,
+        start: Instant,
+    ) -> EngineSnapshot {
         self.sync_loaded_ai();
         if matches!(self.mode, InputMode::RimeNative { .. }) {
             return self.native_snapshot(None, committed, start);
@@ -729,17 +746,31 @@ impl BoximeEngine {
         }
         if self.cfg.npu_enabled
             && let Some(ai) = &self.ai
-            && (!self.last_fast_candidates.is_empty() || self.can_predict_next_word(allow_nwp))
         {
-            ai.submit(AiTask {
-                generation: self.generation,
-                context: self.left_context.clone(),
-                candidates: self
-                    .last_fast_candidates
-                    .iter()
-                    .map(|c| c.text.clone())
-                    .collect(),
-            });
+            if !self.last_fast_candidates.is_empty() {
+                ai.submit(AiTask {
+                    generation: self.generation,
+                    context: self.left_context.clone(),
+                    candidates: self
+                        .last_fast_candidates
+                        .iter()
+                        .map(|c| c.text.clone())
+                        .collect(),
+                    mode: AiTaskMode::Rescore,
+                });
+            } else if self.can_predict_next_word(allow_nwp) {
+                let mode = if !force_idle_predict && self.cfg.defer_idle_prediction {
+                    AiTaskMode::WarmupOnly
+                } else {
+                    AiTaskMode::IdlePredict
+                };
+                ai.submit(AiTask {
+                    generation: self.generation,
+                    context: self.left_context.clone(),
+                    candidates: Vec::new(),
+                    mode,
+                });
+            }
         }
         self.publish(frame, start)
     }

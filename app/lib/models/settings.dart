@@ -558,6 +558,8 @@ class InputBehaviorSettings {
   final bool enableTypoCorrection;
   final bool enableEmojiCandidates;
   final bool enablePrediction;
+  /// Idle pause duration before showing contextual next-word predictions (0 = immediate).
+  final int idlePredictionDelayMs;
   final bool halfWidthPunctuation;
   final bool fuzzyZhZ;
   final bool fuzzyChC;
@@ -579,6 +581,7 @@ class InputBehaviorSettings {
     this.enableTypoCorrection = true,
     this.enableEmojiCandidates = true,
     this.enablePrediction = true,
+    this.idlePredictionDelayMs = 350,
     this.halfWidthPunctuation = false,
     this.fuzzyZhZ = true,
     this.fuzzyChC = true,
@@ -594,6 +597,7 @@ class InputBehaviorSettings {
         'enable_typo_correction': enableTypoCorrection,
         'enable_emoji_candidates': enableEmojiCandidates,
         'enable_prediction': enablePrediction,
+        'defer_idle_prediction': idlePredictionDelayMs > 0,
         'fuzzy': {
           'zh_z': fuzzyZhZ,
           'ch_c': fuzzyChC,
@@ -608,6 +612,7 @@ class InputBehaviorSettings {
   factory InputBehaviorSettings.fromJson(Json? j) {
     if (j == null) return const InputBehaviorSettings();
     final fontSize = j['candidate_font_size_sp'];
+    final idleDelay = j['idle_prediction_delay_ms'];
     return InputBehaviorSettings(
       previewMode: ComposingPreviewMode.fromWire(j['preview_mode']),
       commitOnSwitch: j['commit_on_switch'] as bool? ?? true,
@@ -621,6 +626,8 @@ class InputBehaviorSettings {
       enableTypoCorrection: j['enable_typo_correction'] as bool? ?? true,
       enableEmojiCandidates: j['enable_emoji_candidates'] as bool? ?? true,
       enablePrediction: j['enable_prediction'] as bool? ?? true,
+      idlePredictionDelayMs:
+          idleDelay is num && idleDelay.isFinite ? idleDelay.round().clamp(0, 1500) : 350,
       halfWidthPunctuation: j['half_width_punctuation'] as bool? ?? false,
       fuzzyZhZ: j['fuzzy_zh_z'] as bool? ?? true,
       fuzzyChC: j['fuzzy_ch_c'] as bool? ?? true,
@@ -644,6 +651,7 @@ class InputBehaviorSettings {
         'enable_typo_correction': enableTypoCorrection,
         'enable_emoji_candidates': enableEmojiCandidates,
         'enable_prediction': enablePrediction,
+        'idle_prediction_delay_ms': idlePredictionDelayMs,
         'half_width_punctuation': halfWidthPunctuation,
         'fuzzy_zh_z': fuzzyZhZ,
         'fuzzy_ch_c': fuzzyChC,
@@ -666,6 +674,7 @@ class InputBehaviorSettings {
     bool? enableTypoCorrection,
     bool? enableEmojiCandidates,
     bool? enablePrediction,
+    int? idlePredictionDelayMs,
     bool? halfWidthPunctuation,
     bool? fuzzyZhZ,
     bool? fuzzyChC,
@@ -688,6 +697,8 @@ class InputBehaviorSettings {
       enableTypoCorrection: enableTypoCorrection ?? this.enableTypoCorrection,
       enableEmojiCandidates: enableEmojiCandidates ?? this.enableEmojiCandidates,
       enablePrediction: enablePrediction ?? this.enablePrediction,
+      idlePredictionDelayMs:
+          (idlePredictionDelayMs ?? this.idlePredictionDelayMs).clamp(0, 1500),
       halfWidthPunctuation: halfWidthPunctuation ?? this.halfWidthPunctuation,
       fuzzyZhZ: fuzzyZhZ ?? this.fuzzyZhZ,
       fuzzyChC: fuzzyChC ?? this.fuzzyChC,
@@ -714,6 +725,7 @@ class InputBehaviorSettings {
           enableTypoCorrection == other.enableTypoCorrection &&
           enableEmojiCandidates == other.enableEmojiCandidates &&
           enablePrediction == other.enablePrediction &&
+          idlePredictionDelayMs == other.idlePredictionDelayMs &&
           halfWidthPunctuation == other.halfWidthPunctuation &&
           fuzzyZhZ == other.fuzzyZhZ &&
           fuzzyChC == other.fuzzyChC &&
@@ -736,6 +748,7 @@ class InputBehaviorSettings {
         enableTypoCorrection,
         enableEmojiCandidates,
         enablePrediction,
+        idlePredictionDelayMs,
         halfWidthPunctuation,
         fuzzyZhZ,
         fuzzyChC,

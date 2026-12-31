@@ -283,6 +283,56 @@ fn ai_only_refines_current_generation_and_never_repeats_commit() {
 }
 
 #[test]
+fn deferred_idle_prediction_warms_silently_then_emits_on_request() {
+    let worker = AiWorker::spawn(HeuristicMockBackend, Duration::from_millis(50)).unwrap();
+    let deferred_cfg = EngineConfig {
+        defer_idle_prediction: true,
+        ..EngineConfig::default()
+    };
+    let mut e = BoximeEngine::new(deferred_cfg, Some(lexicon()), None, None)
+        .unwrap()
+        .with_ai_worker(worker);
+
+    // Context update silently pre-warms KV cache without popping predictions yet.
+    e.handle_input(SetContext {
+        left_context: "你".into(),
+    });
+    std::thread::sleep(Duration::from_millis(25));
+    assert!(e.poll_ai_frame().is_none());
+
+    // Once the dwell timer fires RequestIdlePrediction, predictions arrive cleanly.
+    let req = e.handle_input(RequestIdlePrediction);
+    assert!(req.candidates.is_empty());
+    let idle = refined(&mut e);
+    assert_eq!(idle.generation, req.generation);
+    assert_eq!(idle.stage, FrameStage::AiRefinedFrame1);
+    assert_eq!(idle.candidates[0].kind, CandidateKind::Prediction);
+    assert_eq!(idle.candidates[0].text, "好");
+
+    // Typing a new key while idle switches straight to normal composing + rescoring.
+    let fast = input(&mut e, "hao");
+    assert_eq!(fast.raw_input, "hao");
+    let res = refined(&mut e);
+    assert_eq!(res.generation, fast.generation);
+    assert_eq!(res.candidates[0].text, "好");
+
+    // Selecting a candidate under defer_idle_prediction stays silent until dwell triggers.
+    assert_eq!(
+        e.handle_input(SelectCandidate { index: 0 })
+            .committed_text
+            .as_deref(),
+        Some("好")
+    );
+    std::thread::sleep(Duration::from_millis(25));
+    assert!(e.poll_ai_frame().is_none());
+
+    let req2 = e.handle_input(RequestIdlePrediction);
+    let idle2 = refined(&mut e);
+    assert_eq!(idle2.generation, req2.generation);
+    assert_eq!(idle2.candidates[0].kind, CandidateKind::Prediction);
+}
+
+#[test]
 fn default_engine_never_spawns_mock_ai_or_predicts_after_symbols_and_punctuation() {
     // 1. Default production engine with npu_enabled=true and no loaded model
     //    MUST NOT attach HeuristicMockBackend or fabricate Chinese predictions.

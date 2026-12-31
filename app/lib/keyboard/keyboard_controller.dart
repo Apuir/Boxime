@@ -136,6 +136,7 @@ class KeyboardController extends ChangeNotifier {
   String? _statusNotice;
   Timer? _noticeTimer;
   Timer? _poll;
+  Timer? _idlePredictionTimer;
   DateTime? _lastShiftTap;
   bool _disposed = false;
   bool _passwordField = false;
@@ -274,6 +275,8 @@ class KeyboardController extends ChangeNotifier {
             _lastAppliedInputBehavior.enableEmojiCandidates !=
                 s.inputBehavior.enableEmojiCandidates ||
             _lastAppliedInputBehavior.enablePrediction != s.inputBehavior.enablePrediction ||
+            _lastAppliedInputBehavior.idlePredictionDelayMs !=
+                s.inputBehavior.idlePredictionDelayMs ||
             _lastAppliedInputBehavior.fuzzyZhZ != s.inputBehavior.fuzzyZhZ ||
             _lastAppliedInputBehavior.fuzzyChC != s.inputBehavior.fuzzyChC ||
             _lastAppliedInputBehavior.fuzzyShS != s.inputBehavior.fuzzyShS ||
@@ -287,6 +290,16 @@ class KeyboardController extends ChangeNotifier {
       _lastAppliedInputBehavior = s.inputBehavior;
       if (engineBehaviorChanged || !notify) {
         bridge.updateConfig(s.inputBehavior.toEngineConfigPatch());
+        if (!s.inputBehavior.enablePrediction) {
+          _cancelIdlePredictionTimer();
+          if (snapshot.rawInput.isEmpty && snapshot.candidates.isNotEmpty) {
+            snapshot = EngineSnapshot(
+              generation: snapshot.generation,
+              mode: snapshot.mode,
+              backendTag: 'idle',
+            );
+          }
+        }
       }
     }
 
@@ -513,6 +526,7 @@ class KeyboardController extends ChangeNotifier {
     bool preserveLanguage = false,
     bool pushHistory = true,
   }) {
+    _cancelIdlePredictionTimer();
     // Capture full-screen handwriting state BEFORE mutating `_handwritingFullScreen`,
     // `kind`, or `overlay`, so leaving full-screen handwriting ALWAYS syncs back to
     // the docked window height on Android.
@@ -711,6 +725,7 @@ class KeyboardController extends ChangeNotifier {
   }
 
   void dismissPredictions() {
+    _cancelIdlePredictionTimer();
     if (snapshot.rawInput.isNotEmpty || snapshot.candidates.isEmpty) return;
     _poll?.cancel();
     _actionCandidateIndex = null;
@@ -856,6 +871,7 @@ class KeyboardController extends ChangeNotifier {
   Future<({bool deleted, bool hasMore})> backspaceStep({
     bool giveHapticOnEmpty = true,
   }) async {
+    _cancelIdlePredictionTimer();
     if (snapshot.rawInput.isNotEmpty) {
       editor.performHaptic();
       input({'kind': 'backspace'});
@@ -916,6 +932,7 @@ class KeyboardController extends ChangeNotifier {
 
   void setOverlay(KeyboardOverlay next) {
     if (overlay == next) return;
+    _cancelIdlePredictionTimer();
     _actionCandidateIndex = null;
     if (next != KeyboardOverlay.textEditPanel) {
       _textEditSelecting = false;
@@ -1033,6 +1050,7 @@ class KeyboardController extends ChangeNotifier {
   }
 
   void clearEntireInputField() {
+    _cancelIdlePredictionTimer();
     _poll?.cancel();
     _actionCandidateIndex = null;
     if (snapshot.rawInput.isNotEmpty) {
@@ -1569,13 +1587,68 @@ class KeyboardController extends ChangeNotifier {
 
   void moveCursor(int steps) {
     if (steps == 0) return;
+    _cancelIdlePredictionTimer();
     if (snapshot.rawInput.isNotEmpty) {
       _flushComposing(commitRawForAscii: english || _chinese == KeyboardKind.qwerty);
     }
     editor.moveCursor(steps);
   }
 
+  void _cancelIdlePredictionTimer() {
+    _idlePredictionTimer?.cancel();
+    _idlePredictionTimer = null;
+  }
+
+  void _startAiPoll() {
+    _poll?.cancel();
+    _poll = Timer.periodic(const Duration(milliseconds: 5), (timer) {
+      if (_disposed) {
+        timer.cancel();
+        return;
+      }
+      final refined = bridge.pollAi();
+      if (timer.tick >= 24) timer.cancel();
+      if (refined == null || refined.generation != snapshot.generation) return;
+      timer.cancel();
+      if (!isComposingLayout) return;
+      snapshot = refined;
+      if (refined.candidates.isEmpty && overlay == KeyboardOverlay.candidateGrid) {
+        overlay = KeyboardOverlay.none;
+      }
+      notifyListeners();
+    });
+  }
+
+  bool get _canScheduleIdlePrediction =>
+      !_disposed &&
+      !isPreview &&
+      isComposingLayout &&
+      !english &&
+      settings.inputBehavior.enablePrediction &&
+      snapshot.rawInput.isEmpty &&
+      overlay == KeyboardOverlay.none;
+
+  void _scheduleIdlePrediction() {
+    _cancelIdlePredictionTimer();
+    if (!_canScheduleIdlePrediction) return;
+    final delayMs = settings.inputBehavior.idlePredictionDelayMs;
+    if (delayMs <= 0) {
+      _triggerIdlePrediction();
+    } else {
+      _idlePredictionTimer = Timer(Duration(milliseconds: delayMs), _triggerIdlePrediction);
+    }
+  }
+
+  void _triggerIdlePrediction() {
+    _idlePredictionTimer = null;
+    if (!_canScheduleIdlePrediction) return;
+    final frame = bridge.handleInput(const {'kind': 'request_idle_prediction'});
+    snapshot = frame;
+    _startAiPoll();
+  }
+
   void input(Json key) {
+    _cancelIdlePredictionTimer();
     final kindTag = key['kind'];
     final composing = snapshot.rawInput.isNotEmpty;
     _actionCandidateIndex = null;
@@ -1636,37 +1709,55 @@ class KeyboardController extends ChangeNotifier {
         if (!_disposed) host.reportTelemetry(frame.latencyUs);
       });
     }
-    final eligibleForAi = !isPreview &&
+    final canRescore = !isPreview &&
         isComposingLayout &&
         kindTag != 'clear' &&
         kindTag != 'commit_text' &&
         kindTag != 'commit_pair' &&
-        (frame.rawInput.isNotEmpty ||
-            (!english && (kindTag == 'select_candidate' || kindTag == 'space')));
-    if (eligibleForAi) {
-      _poll = Timer.periodic(const Duration(milliseconds: 5), (timer) {
-        final refined = bridge.pollAi();
-        if (timer.tick >= 24) timer.cancel();
-        if (refined == null || refined.generation != snapshot.generation) return;
-        timer.cancel();
-        if (!isComposingLayout) return;
-        snapshot = refined;
-        if (refined.candidates.isEmpty && overlay == KeyboardOverlay.candidateGrid) {
-          overlay = KeyboardOverlay.none;
-        }
-        notifyListeners();
-      });
+        frame.rawInput.isNotEmpty;
+    final committedForIdleNwp = !isPreview &&
+        isComposingLayout &&
+        !english &&
+        frame.rawInput.isEmpty &&
+        commit != null &&
+        commit.isNotEmpty &&
+        (kindTag == 'select_candidate' || kindTag == 'space');
+    if (canRescore) {
+      _startAiPoll();
+    } else if (committedForIdleNwp) {
+      if (settings.inputBehavior.idlePredictionDelayMs <= 0) {
+        _startAiPoll();
+      } else {
+        _scheduleIdlePrediction();
+      }
     }
   }
 
   void setLeftContext(String context) {
+    _cancelIdlePredictionTimer();
     if (snapshot.rawInput.isNotEmpty) return;
-    bridge.handleInput({'kind': 'set_context', 'left_context': context});
+    _poll?.cancel();
+    final hadIdlePredictions = snapshot.candidates.isNotEmpty;
+    final frame = bridge.handleInput({'kind': 'set_context', 'left_context': context});
+    snapshot = frame;
+    if (hadIdlePredictions) {
+      notifyListeners();
+    }
+    if (context.trim().isNotEmpty) {
+      if (settings.inputBehavior.idlePredictionDelayMs <= 0) {
+        if (!isPreview && isComposingLayout && !english && settings.inputBehavior.enablePrediction) {
+          _startAiPoll();
+        }
+      } else {
+        _scheduleIdlePrediction();
+      }
+    }
   }
 
   void onCursorContextChanged(String context) => setLeftContext(context);
 
   void onExternalCursorMoved() {
+    _cancelIdlePredictionTimer();
     if (snapshot.rawInput.isEmpty) return;
     _poll?.cancel();
     _actionCandidateIndex = null;
@@ -1685,6 +1776,7 @@ class KeyboardController extends ChangeNotifier {
   }
 
   void onSessionHidden() {
+    _cancelIdlePredictionTimer();
     _poll?.cancel();
     _actionCandidateIndex = null;
     _textEditSelecting = false;
@@ -1710,6 +1802,7 @@ class KeyboardController extends ChangeNotifier {
   }
 
   void resetSession({bool clearEditorComposing = false, String? leftContext}) {
+    _cancelIdlePredictionTimer();
     _poll?.cancel();
     _actionCandidateIndex = null;
     _textEditSelecting = false;
@@ -1730,11 +1823,21 @@ class KeyboardController extends ChangeNotifier {
     // full-screen handwriting or resize state can never drift from Android IMS.
     _syncNativeWindow();
     notifyListeners();
+    if (leftContext != null && leftContext.trim().isNotEmpty) {
+      if (settings.inputBehavior.idlePredictionDelayMs <= 0) {
+        if (!isPreview && isComposingLayout && !english && settings.inputBehavior.enablePrediction) {
+          _startAiPoll();
+        }
+      } else {
+        _scheduleIdlePrediction();
+      }
+    }
   }
 
   @override
   void dispose() {
     _disposed = true;
+    _cancelIdlePredictionTimer();
     _poll?.cancel();
     _noticeTimer?.cancel();
     _settingsStore.removeListener(_onSettingsStoreChanged);

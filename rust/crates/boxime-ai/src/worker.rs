@@ -8,11 +8,25 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AiTaskMode {
+    /// Legacy/default behavior: rescore if `candidates` is non-empty, else predict next words.
+    #[default]
+    Auto,
+    /// Silently advance Prefix KV-Cache without producing a Frame 1 UI snapshot.
+    WarmupOnly,
+    /// Explicitly request idle next-word predictions (typically after a dwell timer).
+    IdlePredict,
+    /// Explicitly rescore composing candidates against the live Prefix KV-Cache.
+    Rescore,
+}
+
 #[derive(Debug, Clone)]
 pub struct AiTask {
     pub generation: GenerationId,
     pub context: String,
     pub candidates: Vec<String>,
+    pub mode: AiTaskMode,
 }
 
 #[derive(Debug, Clone)]
@@ -214,19 +228,36 @@ fn infer(
     if cancelled() {
         return Ok(None);
     }
-    let rescores = if task.candidates.is_empty() {
-        Vec::new()
-    } else {
+    let effective_mode = match task.mode {
+        AiTaskMode::Auto => {
+            if task.candidates.is_empty() {
+                AiTaskMode::IdlePredict
+            } else {
+                AiTaskMode::Rescore
+            }
+        }
+        other => other,
+    };
+    if effective_mode == AiTaskMode::WarmupOnly {
+        backend.warmup_context(&context)?;
+        if !cancelled() {
+            *previous = context;
+        }
+        return Ok(None);
+    }
+    let rescores = if effective_mode == AiTaskMode::Rescore && !task.candidates.is_empty() {
         let r = backend.rescore_candidates(&context, &task.candidates)?;
         if r.len() != task.candidates.len() || r.iter().any(|s| !s.is_finite()) {
             return Err(BoximeError::Ai("invalid candidate scores".into()));
         }
         r
+    } else {
+        Vec::new()
     };
     if cancelled() {
         return Ok(None);
     }
-    let predictions = if task.candidates.is_empty() {
+    let predictions = if effective_mode == AiTaskMode::IdlePredict {
         backend.predict_next_words(&context, 8)?
     } else {
         Vec::new()
@@ -254,6 +285,7 @@ mod tests {
             generation: GenerationId(generation),
             context: "你".into(),
             candidates: vec!["好".into()],
+            mode: AiTaskMode::Auto,
         }
     }
 
@@ -322,6 +354,7 @@ mod tests {
             generation: GenerationId(4),
             context: "你".into(),
             candidates: vec![],
+            mode: AiTaskMode::Auto,
         }));
         let nwp = worker.recv_timeout(Duration::from_secs(2)).unwrap();
         assert_eq!(nwp.generation, GenerationId(4));
@@ -374,5 +407,63 @@ mod tests {
         assert!(!worker.submit(task(2)));
         worker.reenable();
         assert!(!worker.is_open());
+    }
+
+    #[test]
+    fn warmup_only_advances_cache_silently_without_emitting_frame() {
+        struct CountingWarmup {
+            warmups: Sender<String>,
+            truncates: Sender<usize>,
+        }
+        impl AiBackend for CountingWarmup {
+            fn backend_info(&self) -> BackendInfo {
+                HeuristicMockBackend.backend_info()
+            }
+            fn truncate_kv_cache(&mut self, keep: usize) -> BoximeResult<()> {
+                let _ = self.truncates.send(keep);
+                Ok(())
+            }
+            fn warmup_context(&mut self, context: &str) -> BoximeResult<()> {
+                let _ = self.warmups.send(context.to_owned());
+                Ok(())
+            }
+            fn rescore_candidates(&mut self, c: &str, xs: &[String]) -> BoximeResult<Vec<f32>> {
+                HeuristicMockBackend.rescore_candidates(c, xs)
+            }
+            fn predict_next_words(&mut self, c: &str, n: usize) -> BoximeResult<Vec<String>> {
+                HeuristicMockBackend.predict_next_words(c, n)
+            }
+        }
+        let (w_tx, w_rx) = bounded(4);
+        let (t_tx, t_rx) = bounded(4);
+        let worker = AiWorker::spawn(
+            CountingWarmup {
+                warmups: w_tx,
+                truncates: t_tx,
+            },
+            Duration::from_secs(2),
+        )
+        .unwrap();
+        assert!(worker.submit(AiTask {
+            generation: GenerationId(1),
+            context: "你好".into(),
+            candidates: vec![],
+            mode: AiTaskMode::WarmupOnly,
+        }));
+        assert_eq!(w_rx.recv_timeout(Duration::from_secs(2)).unwrap(), "你好");
+        assert!(worker.recv_timeout(Duration::from_millis(30)).is_none());
+
+        // Subsequent idle prediction on same context preserves the warmed common prefix (2 chars).
+        assert!(worker.submit(AiTask {
+            generation: GenerationId(2),
+            context: "你好".into(),
+            candidates: vec![],
+            mode: AiTaskMode::IdlePredict,
+        }));
+        let frame = worker.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(frame.generation, GenerationId(2));
+        assert!(!frame.predictions.is_empty());
+        let truncs: Vec<usize> = t_rx.try_iter().collect();
+        assert_eq!(truncs, vec![0, 2]);
     }
 }

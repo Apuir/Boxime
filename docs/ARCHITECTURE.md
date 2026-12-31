@@ -21,13 +21,17 @@ boxime-core
       └── boxime-bench (词库编译、REPL 与离线评测 CLI)
 ```
 
-## 3. 骁龙 Hexagon NPU（QNN HTP v81）接入契约
+## 3. 端侧神经推理契约（`boxime-ctx-v2` 与 QNN HTP 兼容）
 
-- 目标平台：高通骁龙 8 Elite Gen 5（SM8850 / Hexagon v81），同时向下兼容主流 arm64 设备。
-- 运行时：`onnxruntime-android-qnn`（`libQnnHtpV81Stub.so` / `libQnnHtpV81Skel.so`）。
-- AndroidManifest 必需声明：`<uses-native-library android:name="libcdsprpc.so" android:required="false" />`，确保 FastRPC 通道在 Android 链接器命名空间下可用。
-- 模型契约：固定静态输入形状分桶（`S=1` 增量步、`S=32` 批预填，固定 `P_max=128` 带 mask 的 KV-cache），W8A16 / W8A8 QAT 量化并离线编译为 QNN `EPContext` 二进制，消除冷启动构图开销。
-- 自动兜底：非高通平台、NPU 不可用或连续超时熔断时，自动回退到 XNNPACK INT8 CPU。
+- **通用上下文模型（`ml-ctx/`，`boxime-ctx-v2`）**：
+  - 默认 `BoximeCtxLM-14M`（8 层 GQA、低秩绑定 16k 混合词表、`P_MAX = 48` = 32 前缀 + 16 候选树槽位），单文件动态序列 INT8 ONNX（约 14–16 MB），避免双分桶权重内存翻倍。
+  - **KV-Cache 调度**：光标前短上下文增量复用 + 半窗口滑动；上屏或移动光标后静默预热 Prefix KV（不闪烁工具栏），空闲停顿达到阈值（默认 350 ms）后直接读取已预热 logits 出联想词；打字期间 Prefix KV 只读复用，单 token 候选零前向打分，Top-K 多词候选经 Prefix-Trie Tree-Mask 一次只读前向完成整词重排且不污染主缓存。
+  - 产物目录优先自动发现 `model/ctx/`，向下兼容 `model/nwp/`。
+- **高通骁龙 Hexagon NPU（QNN HTP）加速**：
+  - 目标平台：高通骁龙 8 Elite Gen 5（SM8850 / Hexagon v81），同时向下兼容主流 arm64 设备。
+  - 运行时：`onnxruntime-android-qnn`（`libQnnHtpV81Stub.so` / `libQnnHtpV81Skel.so`）。
+  - AndroidManifest 必需声明：`<uses-native-library android:name="libcdsprpc.so" android:required="false" />`，确保 FastRPC 通道在 Android 链接器命名空间下可用。
+  - 静态分桶契约：`ml-ctx/` 可选导出 `s1` / `s16`（`P_MAX=48`），同时保留旧 `ml/` 的 `s1` / `s32`（`P_MAX=128`）v1 清单兼容；非高通平台、NPU 不可用或连续超时熔断时，自动回退到 XNNPACK INT8 CPU。
 
 ## 4. Flutter-in-IMS 真机性能门控
 
