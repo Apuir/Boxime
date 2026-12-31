@@ -738,6 +738,112 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('quick paste follows the latest copy, expires and yields to compositions and SMS',
+      (tester) async {
+    final hub = SharedMemoryClipboardHub();
+    final clips = BoximeClipboardStore(transport: hub.connect('ime'));
+    final host = _RecordingEditorHost();
+    final c = KeyboardController(MockBoximeBridge(), host, clipboardStore: clips);
+    addTearDown(() {
+      c.dispose();
+      clips.dispose();
+    });
+    await tester.pumpWidget(_wrapKeyboard(c, width: 320, height: 350));
+    hub.addSample('置顶', pinned: true);
+    hub.addSample('第一行\n第二行');
+    await tester.pumpAndSettle();
+    final chip = find.byKey(const Key('quick_paste_chip'));
+    expect(clips.items.first.text, '置顶');
+    expect(find.text('第一行 ⏎ 第二行'), findsOneWidget);
+    c.input({'kind': 't9_digit', 'digit': 6});
+    await tester.pumpAndSettle();
+    expect(chip, findsNothing);
+    c.input({'kind': 'clear'});
+    c.setSnapshotForTest(const EngineSnapshot(
+      candidates: [Candidate(id: 9, text: '联想')],
+    ));
+    c.smsCodeStore.publishLocal('032914');
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('sms_code_chip')), findsOneWidget);
+    expect(chip, findsNothing);
+    c.dismissActiveSmsCode();
+    await tester.pumpAndSettle();
+    await tester.tap(chip);
+    await tester.pumpAndSettle();
+    expect(host.commits, ['第一行\n第二行']);
+    expect(chip, findsNothing);
+    c.onInputViewStarted(password: false);
+    await tester.pumpAndSettle();
+    expect(chip, findsNothing);
+    hub.addSample('第一行\n第二行');
+    await tester.pumpAndSettle();
+    expect(chip, findsOneWidget);
+    c.onInputViewStarted(password: true);
+    await tester.pumpAndSettle();
+    expect(chip, findsNothing);
+    c.onInputViewStarted(password: false);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('quick_paste_dismiss_btn')));
+    await clips.refreshQuickPaste();
+    await tester.pumpAndSettle();
+    expect(chip, findsNothing);
+    hub.addSample('已过期', copiedAtMs: DateTime.now().millisecondsSinceEpoch - 121000);
+    await tester.pumpAndSettle();
+    expect(chip, findsNothing);
+    hub.addSample('过期测试');
+    await tester.pumpAndSettle();
+    expect(chip, findsOneWidget);
+    await tester.pump(const Duration(minutes: 3));
+    await tester.pumpAndSettle();
+    expect(chip, findsNothing);
+    expect(host.commits.length, 1);
+  });
+
+  testWidgets('editing history preserves pins, syncs peers, and does not paste into the host',
+      (tester) async {
+    final hub = SharedMemoryClipboardHub();
+    final clips = BoximeClipboardStore(transport: hub.connect('ime'));
+    final peer = BoximeClipboardStore(transport: hub.connect('app'));
+    final host = _RecordingEditorHost();
+    final c = KeyboardController(MockBoximeBridge(), host, clipboardStore: clips);
+    addTearDown(() {
+      c.dispose();
+      clips.dispose();
+      peer.dispose();
+    });
+    hub.addSample('旧内容', pinned: true);
+    hub.addSample('当前内容');
+    c.toggleClipboardPanel();
+    await tester.pumpWidget(_wrapKeyboard(c));
+    await tester.pumpAndSettle();
+    final original = clips.items.first;
+    await tester.tap(find.byKey(ValueKey('clipboard_edit_${original.id}')));
+    await tester.pumpAndSettle();
+    final field = find.byKey(const Key('clipboard_editor'));
+    await tester.enterText(field, '   ');
+    await tester.tap(find.text('保存'));
+    await tester.pump();
+    expect(find.text('内容不能为空'), findsOneWidget);
+    await tester.enterText(field, '更新\n内容');
+    await tester.tap(find.text('保存'));
+    await tester.pumpAndSettle();
+    expect(peer.items.first.id, original.id);
+    expect(peer.items.first.pinned, isTrue);
+    expect(peer.items.first.text, '更新\n内容');
+    expect(clips.quickPaste?.text, '当前内容');
+    expect(host.commits, isEmpty);
+    expect(await peer.editItem(original, '覆盖'), isFalse);
+    expect(await peer.editItem(peer.items.last, '更新\n内容'), isTrue);
+    await tester.pumpAndSettle();
+    expect(clips.items.length, 1);
+    expect(clips.items.single.pinned, isTrue);
+    expect(clips.quickPaste?.text, '更新\n内容');
+    await clips.deleteItem(clips.items.single.id);
+    await tester.pumpAndSettle();
+    expect(clips.quickPaste, isNull);
+    expect(host.commits, isEmpty);
+  });
+
   testWidgets('ephemeral SMS OTP commits cleanly, disappears, and never enters clipboard history',
       (tester) async {
     final clipHub = SharedMemoryClipboardHub();

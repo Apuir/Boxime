@@ -97,6 +97,8 @@ class ImeHostChannel implements EditorHost {
   @override
   void openSettingsApp() => _fire('openSettingsApp');
 
+  void editClipboardItem(String id) => _fire('editClipboardItem', id);
+
   @override
   void syncWindowGeometry({
     required OrientationGeometry geometry,

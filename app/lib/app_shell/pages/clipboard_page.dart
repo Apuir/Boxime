@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../../keyboard/clipboard_editor.dart';
 import '../../settings/clipboard_store.dart';
 import '../../settings/phrase_store.dart';
 import '../../settings/settings_store.dart';
@@ -131,6 +132,7 @@ class _ClipboardSettingsPageState extends State<ClipboardSettingsPage> {
                         children: [
                           SwitchListTile.adaptive(
                             title: const Text('记录剪贴板历史'),
+                            subtitle: const Text('复制或剪切后，在键盘上保留 2 分钟快捷粘贴。'),
                             value: clipCfg.enabled,
                             onChanged: (v) => widget.settingsStore.update(
                               (cur) => cur.copyWith(clipboard: cur.clipboard.copyWith(enabled: v)),
@@ -210,42 +212,55 @@ class _ClipboardSettingsPageState extends State<ClipboardSettingsPage> {
                           ),
                           child: Card(
                             margin: const EdgeInsets.only(bottom: 8),
-                            child: ListTile(
-                              leading: Icon(
-                                entry.pinned ? Icons.push_pin_rounded : Icons.notes_rounded,
-                                color: entry.pinned ? Theme.of(context).colorScheme.primary : null,
-                              ),
-                              title: Text(entry.text, maxLines: 3, overflow: TextOverflow.ellipsis),
-                              trailing: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  IconButton(
-                                    tooltip: entry.pinned ? '取消置顶' : '置顶',
-                                    onPressed: () => widget.clipboardStore.togglePin(entry.id),
-                                    icon: Icon(
-                                      entry.pinned ? Icons.push_pin_rounded : Icons.push_pin_outlined,
+                            clipBehavior: Clip.antiAlias,
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                InkWell(
+                                  onTap: () => showClipboardEditor(context, widget.clipboardStore, entry),
+                                  child: Padding(
+                                    padding: const EdgeInsets.fromLTRB(16, 14, 16, 4),
+                                    child: Text(entry.text, maxLines: 3, overflow: TextOverflow.ellipsis),
+                                  ),
+                                ),
+                                Row(
+                                  mainAxisAlignment: MainAxisAlignment.end,
+                                  children: [
+                                    IconButton(
+                                      key: ValueKey('settings_clip_edit_${entry.id}'),
+                                      tooltip: '编辑',
+                                      onPressed: () =>
+                                          showClipboardEditor(context, widget.clipboardStore, entry),
+                                      icon: const Icon(Icons.edit_outlined),
                                     ),
-                                  ),
-                                  IconButton(
-                                    tooltip: '复制',
-                                    onPressed: () {
-                                      widget.clipboardStore.copyText(entry.text);
-                                      ScaffoldMessenger.of(context).showSnackBar(
-                                        const SnackBar(
-                                          content: Text('已复制到系统剪贴板'),
-                                          duration: Duration(seconds: 1),
-                                        ),
-                                      );
-                                    },
-                                    icon: const Icon(Icons.copy_rounded),
-                                  ),
-                                  IconButton(
-                                    tooltip: '删除',
-                                    onPressed: () => widget.clipboardStore.deleteItem(entry.id),
-                                    icon: const Icon(Icons.delete_outline_rounded),
-                                  ),
-                                ],
-                              ),
+                                    IconButton(
+                                      tooltip: entry.pinned ? '取消置顶' : '置顶',
+                                      onPressed: () => widget.clipboardStore.togglePin(entry.id),
+                                      icon: Icon(
+                                        entry.pinned ? Icons.push_pin_rounded : Icons.push_pin_outlined,
+                                      ),
+                                    ),
+                                    IconButton(
+                                      tooltip: '复制',
+                                      onPressed: () {
+                                        widget.clipboardStore.copyText(entry.text);
+                                        ScaffoldMessenger.of(context).showSnackBar(
+                                          const SnackBar(
+                                            content: Text('已复制到系统剪贴板'),
+                                            duration: Duration(seconds: 1),
+                                          ),
+                                        );
+                                      },
+                                      icon: const Icon(Icons.copy_rounded),
+                                    ),
+                                    IconButton(
+                                      tooltip: '删除',
+                                      onPressed: () => widget.clipboardStore.deleteItem(entry.id),
+                                      icon: const Icon(Icons.delete_outline_rounded),
+                                    ),
+                                  ],
+                                ),
+                              ],
                             ),
                           ),
                         ),

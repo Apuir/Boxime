@@ -380,14 +380,27 @@ fn t9_sidebar_initial_pinning_filters_abbrev_and_advances_sidebar() {
     assert_eq!(f.candidates[0].text, "后来");
     assert!(f.candidates.iter().all(|c| c.text != "根据" && c.text != "国家"));
     assert!(!f.preedit.bytes().any(|b| (b'2'..=b'9').contains(&b)));
-    assert!(f.possible_syllables.iter().any(|s| s.syllable == "l"));
+    let before_pin_l: Vec<String> = f
+        .possible_syllables
+        .iter()
+        .map(|s| s.syllable.clone())
+        .collect();
+    let l_idx = before_pin_l.iter().position(|s| s == "l").unwrap();
 
-    // Pinning 'l' on the second digit keeps sidebar anchored on 'l' (selected) instead of vanishing.
+    // Pinning 'l' on the second digit highlights 'l' in place without reordering the sidebar.
     let f = pin(&mut e, "l");
     assert_eq!(f.candidates[0].text, "后来");
-    assert!(!f.possible_syllables.is_empty());
-    assert_eq!(f.possible_syllables[0].syllable, "l");
-    assert!(f.possible_syllables[0].selected);
+    let after_pin_l: Vec<String> = f
+        .possible_syllables
+        .iter()
+        .map(|s| s.syllable.clone())
+        .collect();
+    assert_eq!(after_pin_l, before_pin_l);
+    assert!(f.possible_syllables[l_idx].selected);
+    assert_eq!(
+        f.possible_syllables.iter().filter(|s| s.selected).count(),
+        1
+    );
 
     // Backspace always clears manual syllable pins before deleting typed digits:
     // #1 pops 'l', #2 pops 'h', #3 deletes digit '5'.
@@ -527,17 +540,18 @@ fn t9_sidebar_exposes_all_keycap_letters_including_4_ghi_and_8_tuv() {
         .collect();
     assert_eq!(labels8, ["t", "u", "v"]);
 
-    // Pinning 'u' highlights 'u', keeps 't'/'v' visible, and commits 'u' (never '8' or 't').
+    // Pinning 'u' highlights 'u' in place (keeping ["t", "u", "v"] order) and commits 'u'.
     let pinned_u = pin(&mut e, "u");
     assert_eq!(pinned_u.preedit, "u");
-    assert_eq!(pinned_u.possible_syllables[0].syllable, "u");
-    assert!(pinned_u.possible_syllables[0].selected);
     let pinned_labels8: Vec<&str> = pinned_u
         .possible_syllables
         .iter()
         .map(|s| s.syllable.as_str())
         .collect();
-    assert!(pinned_labels8.contains(&"t") && pinned_labels8.contains(&"v"));
+    assert_eq!(pinned_labels8, ["t", "u", "v"]);
+    assert!(!pinned_u.possible_syllables[0].selected);
+    assert!(pinned_u.possible_syllables[1].selected);
+    assert!(!pinned_u.possible_syllables[2].selected);
     let committed_u = e.handle_input(Space);
     assert_eq!(committed_u.committed_text.as_deref(), Some("u"));
 

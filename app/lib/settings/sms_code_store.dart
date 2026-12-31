@@ -35,6 +35,7 @@ class BoximeSmsCodeStore extends ChangeNotifier {
   ActiveSmsCode? _active;
   Timer? _expiryTimer;
   bool _disposed = false;
+  int _revision = 0;
 
   BoximeSmsCodeStore({bool? bindPlatform}) : _bindPlatform = bindPlatform ?? Platform.isAndroid {
     if (_bindPlatform) {
@@ -51,8 +52,9 @@ class BoximeSmsCodeStore extends ChangeNotifier {
   Future<void> initialize() async {
     if (!_bindPlatform) return;
     try {
+      final revision = _revision;
       final raw = await _channel.invokeMapMethod<Object?, Object?>('getActiveCode');
-      _setFromMap(raw);
+      if (revision == _revision) _setFromMap(raw);
     } on MissingPluginException {
       // Ignore in tests.
     }
@@ -80,10 +82,12 @@ class BoximeSmsCodeStore extends ChangeNotifier {
   }
 
   Future<void> consume() async {
+    final expiresAt = _active?.expiresAtMs;
+    if (expiresAt == null) return;
     _setActive(null);
     if (_bindPlatform) {
       try {
-        await _channel.invokeMethod<void>('consumeCode');
+        await _channel.invokeMethod<void>('consumeCode', {'expires_at_ms': expiresAt});
       } on MissingPluginException {
         // Ignore.
       }
@@ -110,6 +114,7 @@ class BoximeSmsCodeStore extends ChangeNotifier {
 
   void _setActive(ActiveSmsCode? next) {
     if (_disposed) return;
+    _revision++;
     _expiryTimer?.cancel();
     _active = next;
     if (next != null && next.expiresAtMs > 0) {

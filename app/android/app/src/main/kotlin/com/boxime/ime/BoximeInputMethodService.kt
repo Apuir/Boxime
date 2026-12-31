@@ -9,6 +9,7 @@ import android.os.Build
 import android.os.Debug
 import android.os.Process
 import android.os.SystemClock
+import android.text.InputType
 import android.util.Log
 import android.view.Gravity
 import android.view.KeyEvent
@@ -77,6 +78,10 @@ class BoximeInputMethodService : InputMethodService() {
     private var popupStart = 0L
     private var keyStart = 0L
     private var cold = true
+    private var lastSyncedCursorContext: String? = null
+    private val composition = EditorComposition()
+    private var privateContext = false
+    private var viewActive = false
     private val position = IntArray(2)
     private val containerPosition = IntArray(2)
     private val screenLoc = IntArray(2)
@@ -627,15 +632,33 @@ class BoximeInputMethodService : InputMethodService() {
             candidatesStart,
             candidatesEnd,
         )
-        if (candidatesStart >= 0 && candidatesEnd > candidatesStart) {
-            val outsideComposing = newSelStart < candidatesStart ||
-                newSelStart > candidatesEnd ||
-                newSelEnd < candidatesStart ||
-                newSelEnd > candidatesEnd
-            if (outsideComposing) {
+        if (!viewActive) return
+        val cursorMovedOutside = composition.endedExternally(
+            oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd,
+        )
+        if (cursorMovedOutside) {
+            if (candidatesStart >= 0 && candidatesEnd > candidatesStart) {
                 currentInputConnection?.finishComposingText()
-                channel.invokeMethod("externalCursorMoved", null)
             }
+            composition.reset()
+            channel.invokeMethod("externalCursorMoved", null)
+        }
+        val notComposing = (candidatesStart < 0 && candidatesEnd < 0) || cursorMovedOutside
+        if (notComposing && newSelStart == newSelEnd && newSelStart >= 0) {
+            val leftContext = readLeftContext()
+            if (cursorMovedOutside || leftContext != lastSyncedCursorContext) {
+                lastSyncedCursorContext = leftContext
+                channel.invokeMethod("cursorContextChanged", leftContext)
+            }
+        }
+    }
+
+    private fun readLeftContext(): String {
+        if (privateContext) return ""
+        return try {
+            currentInputConnection?.getTextBeforeCursor(48, 0)?.toString().orEmpty()
+        } catch (_: RuntimeException) {
+            ""
         }
     }
 
@@ -643,6 +666,21 @@ class BoximeInputMethodService : InputMethodService() {
         popupStart = SystemClock.uptimeMillis()
         super.onStartInputView(info, restarting)
         engine.lifecycleChannel.appIsResumed()
+        val resumedView = viewActive
+        viewActive = true
+        val inputType = info?.inputType ?: 0
+        val variation = inputType and InputType.TYPE_MASK_VARIATION
+        val password = when (inputType and InputType.TYPE_MASK_CLASS) {
+            InputType.TYPE_CLASS_TEXT -> variation == InputType.TYPE_TEXT_VARIATION_PASSWORD ||
+                variation == InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD ||
+                variation == InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD
+            InputType.TYPE_CLASS_NUMBER -> variation == InputType.TYPE_NUMBER_VARIATION_PASSWORD
+            else -> false
+        }
+        privateContext = password ||
+            ((info?.imeOptions ?: 0) and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING) != 0 ||
+            (resumedView && restarting && privateContext)
+        channel.invokeMethod("inputViewStarted", mapOf("password" to password))
         currentImeAction = resolveImeActionName(info)
         activeGeometry = NativeOrientationGeometry.fromSettingsJson(
             BoximeSettingsStore.currentJson(),
@@ -656,12 +694,10 @@ class BoximeInputMethodService : InputMethodService() {
                 pushHostMetrics()
             }
         }
-        val leftContext = try {
-            currentInputConnection?.getTextBeforeCursor(24, 0)?.toString() ?: ""
-        } catch (_: Exception) {
-            ""
-        }
-        if (!restarting) {
+        val leftContext = readLeftContext()
+        lastSyncedCursorContext = leftContext
+        if (!restarting || !resumedView || composition.lostOnRestart(leftContext)) {
+            composition.reset()
             undoStack.clear()
             redoStack.clear()
             channel.invokeMethod("resetSession", mapOf("leftContext" to leftContext))
@@ -673,6 +709,7 @@ class BoximeInputMethodService : InputMethodService() {
     override fun onFinishInputView(finishingInput: Boolean) {
         popupStart = 0
         keyStart = 0
+        lastSyncedCursorContext = null
         draggingFloating = false
         BoximeVoiceManager.stopListening(commit = false)
         val wasTransientFull = resizeEditing || handwritingFullScreen
@@ -681,9 +718,21 @@ class BoximeInputMethodService : InputMethodService() {
             handwritingFullScreen = false
             applyWindowLayout()
         }
-        channel.invokeMethod("sessionHidden", null)
+        endViewSession()
         engine.lifecycleChannel.appIsPaused()
         super.onFinishInputView(finishingInput)
+    }
+
+    override fun onFinishInput() {
+        endViewSession()
+        super.onFinishInput()
+    }
+
+    private fun endViewSession() {
+        if (!viewActive) return
+        viewActive = false
+        composition.reset()
+        channel.invokeMethod("sessionHidden", null)
     }
 
     private fun recordEditOp(
@@ -853,7 +902,9 @@ class BoximeInputMethodService : InputMethodService() {
 
     private fun commitSmsCodeSafely(code: String) {
         val ic = currentInputConnection ?: return
-        val selected = ic.getSelectedText(0)?.toString() ?: ""
+        // Do not send an inserted code back through context prediction or undo.
+        privateContext = true
+        composition.reset()
         ic.finishComposingText()
         ic.commitText(code, 1)
         // Multi-cell OTP fields sometimes accept only the first character on batch commit;
@@ -866,8 +917,6 @@ class BoximeInputMethodService : InputMethodService() {
                 }
             }
         }
-        recordEditOp(deleted = selected, inserted = code)
-        BoximeSmsCodeManager.clearCurrentCode()
     }
 
     private fun dispatchKeyEventWithMeta(keyCode: Int, metaState: Int) {
@@ -994,6 +1043,7 @@ class BoximeInputMethodService : InputMethodService() {
                 if (cmd.isNotEmpty()) handleEditorCommand(cmd, extend)
             }
             "commitText" -> {
+                composition.reset()
                 val text = call.arguments as String
                 if (ic != null) {
                     val selected = ic.getSelectedText(0)?.toString() ?: ""
@@ -1005,7 +1055,11 @@ class BoximeInputMethodService : InputMethodService() {
                 val code = call.arguments as? String
                 if (!code.isNullOrEmpty()) commitSmsCodeSafely(code)
             }
-            "setComposingText" -> ic?.setComposingText(call.arguments as String, 1)
+            "setComposingText" -> {
+                val text = call.arguments as String
+                composition.preview(text.isNotEmpty())
+                ic?.setComposingText(text, 1)
+            }
             "deleteSurroundingText" -> {
                 if (ic == null) {
                     result.success(mapOf("deleted" to false, "hasMore" to false))
@@ -1041,6 +1095,15 @@ class BoximeInputMethodService : InputMethodService() {
             "performHaptic" -> BoximeFeedbackController.performKeyFeedback(keyboard)
             "requestSwitchIme" -> getSystemService(InputMethodManager::class.java).showInputMethodPicker()
             "dismissKeyboard" -> requestHideSelf(0)
+            "editClipboardItem" -> {
+                val id = call.arguments as? String
+                if (id != null) {
+                    startActivity(Intent(this, ClipboardEditActivity::class.java).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        putExtra("id", id)
+                    })
+                }
+            }
             "openSettingsApp" -> {
                 val intent = Intent(this, MainActivity::class.java).apply {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
@@ -1090,6 +1153,7 @@ class BoximeInputMethodService : InputMethodService() {
     }
 
     override fun onDestroy() {
+        endViewSession()
         BoximeSettingsStore.removeListener(settingsListener)
         channel.setMethodCallHandler(null)
         keyboard?.detachFromFlutterEngine()

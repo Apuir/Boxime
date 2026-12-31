@@ -61,11 +61,12 @@ object BoximeClipboardStore {
     const val CHANNEL_NAME = "com.boxime.ime/clipboard"
     private const val TAG = "BoximeClipboard"
     private const val FILE_NAME = "boxime_clipboard.json"
-    private const val MAX_ITEM_CHARS = 8192
+    private val policy = ClipboardPolicy()
 
     interface Listener {
         val origin: String
         fun onClipboardChanged(items: List<Map<String, Any>>)
+        fun onQuickPasteChanged(clip: Map<String, Any>?)
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -86,6 +87,9 @@ object BoximeClipboardStore {
 
     @Volatile
     private var enabled = true
+
+    @Volatile
+    private var extractCopiedCodes = false
 
     @Volatile
     private var maxItems = 50
@@ -140,11 +144,14 @@ object BoximeClipboardStore {
 
     private fun applyClipboardSettings(json: String?) {
         var nextEnabled = true
+        var nextCodes = false
         var nextMax = 50
         var nextDays = 7
         if (!json.isNullOrBlank()) {
             try {
-                val clipObj = JSONObject(json).optJSONObject("clipboard")
+                val settings = JSONObject(json)
+                nextCodes = settings.optJSONObject("sms_code")?.optBoolean("enabled", false) == true
+                val clipObj = settings.optJSONObject("clipboard")
                 if (clipObj != null) {
                     nextEnabled = clipObj.optBoolean("enabled", true)
                     nextMax = clipObj.optInt("max_items", 50).coerceIn(10, 200)
@@ -154,7 +161,9 @@ object BoximeClipboardStore {
                 // Keep defaults on malformed payload.
             }
         }
+        if ((enabled && !nextEnabled) || extractCopiedCodes != nextCodes) pushQuickPaste(null)
         enabled = nextEnabled
+        extractCopiedCodes = nextCodes
         maxItems = nextMax
         retentionDays = nextDays
         synchronized(this) {
@@ -179,17 +188,12 @@ object BoximeClipboardStore {
         if (isSensitiveClip(clip.description)) return null
         if (clip.itemCount <= 0) return null
         val rawText = clip.getItemAt(0)?.text?.toString() ?: return null
-        val text = if (rawText.length > MAX_ITEM_CHARS) rawText.substring(0, MAX_ITEM_CHARS) else rawText
-        if (text.isBlank()) return null
-        val ts = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            clip.description?.timestamp ?: 0L
-        } else {
-            0L
-        }
-        return text to ts
+        if (rawText.isBlank()) return null
+        return rawText to clip.description.timestamp
     }
 
     private fun tryClearSystemPrimaryClip(expectedText: String) {
+        pushQuickPaste(null)
         lastDeletedSystemText = expectedText
         lastDeleteWallMs = System.currentTimeMillis()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -204,24 +208,31 @@ object BoximeClipboardStore {
     @Synchronized
     private fun captureCurrentPrimaryClip(fromListener: Boolean) {
         if (!enabled) return
-        val (text, clipTs) = readPrimaryClip() ?: return
-        if (fromListener &&
-            text == lastDeletedSystemText &&
-            System.currentTimeMillis() - lastDeleteWallMs < 1500L
-        ) {
-            return
+        val (text, clipTs) = readPrimaryClip() ?: return pushQuickPaste(null)
+        val now = System.currentTimeMillis()
+        if (text == lastDeletedSystemText && (clipTs == 0L || clipTs == lastSystemClipTs) &&
+            (!fromListener || now - lastDeleteWallMs < 1500L)) return pushQuickPaste(null)
+        val alreadyHandled = text == lastSystemClipText && clipTs == lastSystemClipTs &&
+            (clipTs > 0 || !fromListener)
+        if (alreadyHandled && items.none { it.text == text }) {
+            return pushQuickPaste(null)
         }
-        if (text == lastSystemClipText) {
-            if (!fromListener && (clipTs == 0L || clipTs == lastSystemClipTs)) {
-                return
-            }
-            if (fromListener && clipTs > 0L && clipTs == lastSystemClipTs) {
-                return
-            }
-        }
+
+        // History is sorted by pin status. Only the actual primary clip may appear
+        // as a shortcut, even if a different entry heads the history.
+        val decision = policy.inspect(text, clipTs, fromListener, extractCopiedCodes, now)
+        pushQuickPaste(decision.shortcut)
+        // Keep OTPs out of both history and its persisted de-duplication marker.
+        if (!decision.saveToHistory || alreadyHandled) return
         lastSystemClipText = text
         lastSystemClipTs = clipTs
         addEntryLocked(text, origin = "system")
+    }
+
+    private fun pushQuickPaste(clip: Map<String, Any>?) {
+        for (listener in listeners) {
+            if (listener.origin == "ime") listener.onQuickPasteChanged(clip)
+        }
     }
 
     private fun isSensitiveClip(desc: ClipDescription?): Boolean {
@@ -240,16 +251,7 @@ object BoximeClipboardStore {
         return false
     }
 
-    @Synchronized
-    fun addEntry(rawText: String, origin: String) {
-        addEntryLocked(rawText, origin)
-    }
-
-    private fun addEntryLocked(rawText: String, origin: String) {
-        if (!enabled && origin == "system") return
-        val text = if (rawText.length > MAX_ITEM_CHARS) rawText.substring(0, MAX_ITEM_CHARS) else rawText
-        if (text.isBlank()) return
-
+    private fun addEntryLocked(text: String, origin: String) {
         val now = System.currentTimeMillis()
         val existingIdx = items.indexOfFirst { it.text == text }
         val pinned = if (existingIdx >= 0) items[existingIdx].pinned else false
@@ -263,6 +265,39 @@ object BoximeClipboardStore {
         val maps = snapshotMapsLocked()
         persistAsync(snapshot)
         broadcast(maps, senderOrigin = origin)
+    }
+
+    @Synchronized
+    fun findItem(id: String): ClipboardRecord? = items.firstOrNull { it.id == id }
+
+    @Synchronized
+    fun edit(id: String, previous: String, text: String, origin: String): List<Map<String, Any>>? {
+        if (text.isBlank() || text.length > ClipboardPolicy.MAX_ITEM_CHARS) return null
+        val old = findItem(id)?.takeIf { it.text == previous } ?: return null
+        if (text == old.text) return snapshotMapsLocked()
+        val duplicate = items.firstOrNull { it.text == text }
+        val isPrimary = enabled && readPrimaryClip()?.first == old.text
+        items.removeAll { it.id == id || it.text == text }
+        items.add(old.copy(text = text, pinned = old.pinned || duplicate?.pinned == true,
+            createdAtMs = System.currentTimeMillis()))
+        sortAndPruneLocked()
+        if (isPrimary) {
+            copyToSystem(text)
+            val updated = readPrimaryClip()
+            if (updated?.first == text) {
+                lastSystemClipText = text
+                lastSystemClipTs = updated.second
+                pushQuickPaste(policy.inspect(
+                    text, updated.second, true, extractCopiedCodes, System.currentTimeMillis(),
+                ).shortcut)
+            } else {
+                pushQuickPaste(null)
+            }
+        }
+        val maps = snapshotMapsLocked()
+        persistAsync(items.toList())
+        broadcast(maps, senderOrigin = origin)
+        return maps
     }
 
     @Synchronized
@@ -285,12 +320,8 @@ object BoximeClipboardStore {
     fun delete(id: String, origin: String): List<Map<String, Any>> {
         val target = items.firstOrNull { it.id == id }
         val currentSystem = readPrimaryClip()
-        if (currentSystem != null) {
-            lastSystemClipText = currentSystem.first
-            lastSystemClipTs = currentSystem.second
-            if (target != null && currentSystem.first == target.text) {
-                tryClearSystemPrimaryClip(target.text)
-            }
+        if (target != null && currentSystem?.first == target.text) {
+            tryClearSystemPrimaryClip(target.text)
         }
         val removed = items.removeAll { it.id == id }
         val maps = snapshotMapsLocked()
@@ -309,12 +340,8 @@ object BoximeClipboardStore {
         } else {
             items.filter { !it.pinned }.map { it.text }.toSet()
         }
-        if (currentSystem != null) {
-            lastSystemClipText = currentSystem.first
-            lastSystemClipTs = currentSystem.second
-            if (currentSystem.first in willRemoveTexts) {
-                tryClearSystemPrimaryClip(currentSystem.first)
-            }
+        if (currentSystem != null && currentSystem.first in willRemoveTexts) {
+            tryClearSystemPrimaryClip(currentSystem.first)
         }
         val removed = if (includePinned) {
             val had = items.isNotEmpty()
@@ -355,6 +382,9 @@ object BoximeClipboardStore {
             override fun onClipboardChanged(items: List<Map<String, Any>>) {
                 channel.invokeMethod("onClipboardChanged", items)
             }
+            override fun onQuickPasteChanged(clip: Map<String, Any>?) {
+                channel.invokeMethod("onQuickPasteChanged", clip)
+            }
         }
         listeners.addIfAbsent(listener)
         channel.setMethodCallHandler { call: MethodCall, result: MethodChannel.Result ->
@@ -364,6 +394,20 @@ object BoximeClipboardStore {
                     // clips that were already imported or explicitly deleted by the user).
                     captureCurrentPrimaryClip(fromListener = false)
                     result.success(currentItems())
+                }
+                "refreshQuickPaste" -> {
+                    captureCurrentPrimaryClip(fromListener = false)
+                    result.success(null)
+                }
+                "editItem" -> {
+                    val updated = edit(
+                        call.argument<String>("id").orEmpty(),
+                        call.argument<String>("previous").orEmpty(),
+                        call.argument<String>("text").orEmpty(),
+                        origin,
+                    )
+                    if (updated == null) result.error("EDIT_FAILED", "记录已变更或内容无效", null)
+                    else result.success(updated)
                 }
                 "togglePin" -> {
                     val id = call.argument<String>("id")

@@ -2,11 +2,10 @@ package com.boxime.ime
 
 import android.Manifest
 import android.content.BroadcastReceiver
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
-import android.content.IntentFilter
 import android.content.pm.PackageManager
-import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.provider.Telephony
@@ -41,18 +40,6 @@ data class EphemeralSmsCode(
 object BoximeSmsCodeManager {
     const val CHANNEL_NAME = "com.boxime.ime/sms_code"
     private const val TAG = "BoximeSmsCode"
-    private const val TTL_MS = 180_000L
-
-    private val keywordRegex = Regex(
-        "(验证码|校验码|动态码|确认码|安全码|口令|verification|verify|otp|passcode|security\\s*code|one[- ]time)",
-        RegexOption.IGNORE_CASE
-    )
-    private val sourceRegex = Regex("【([^】]{1,16})】")
-    private val codeNearKeywordRegex = Regex(
-        "(?:验证码|校验码|动态码|确认码|安全码|code|otp|passcode)[^0-9A-Za-z]{0,10}([0-9]{4,8})",
-        RegexOption.IGNORE_CASE
-    )
-    private val fallbackDigitsRegex = Regex("(?<![0-9A-Za-z])([0-9]{4,8})(?![0-9A-Za-z])")
 
     interface Listener {
         fun onSmsCodeChanged(code: Map<String, Any>?)
@@ -68,24 +55,9 @@ object BoximeSmsCodeManager {
     private var enabled = false
 
     @Volatile
-    private var receiverRegistered = false
-
-    @Volatile
     private var currentCode: EphemeralSmsCode? = null
 
     private val expireRunnable = Runnable { clearCurrentCode() }
-
-    private val smsReceiver = object : BroadcastReceiver() {
-        override fun onReceive(context: Context?, intent: Intent?) {
-            if (!enabled || intent?.action != Telephony.Sms.Intents.SMS_RECEIVED_ACTION) return
-            val messages = Telephony.Sms.Intents.getMessagesFromIntent(intent) ?: return
-            if (messages.isEmpty()) return
-            val fullBody = messages.joinToString("") { it.messageBody ?: "" }
-            val sender = messages.firstOrNull()?.displayOriginatingAddress ?: ""
-            val extracted = extractCode(fullBody, sender) ?: return
-            publishCode(extracted.first, extracted.second)
-        }
-    }
 
     private val settingsListener = object : BoximeSettingsStore.Listener {
         override val origin: String = "sms_native"
@@ -118,57 +90,61 @@ object BoximeSmsCodeManager {
         }
         enabled = nextEnabled
         syncReceiverRegistration()
-        if (!enabled) {
-            clearCurrentCode()
-        }
     }
 
     fun syncReceiverRegistration() {
         val ctx = appContext ?: return
         val shouldListen = enabled && hasSmsPermission(ctx)
-        if (shouldListen && !receiverRegistered) {
-            try {
-                val filter = IntentFilter(Telephony.Sms.Intents.SMS_RECEIVED_ACTION)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    ctx.registerReceiver(smsReceiver, filter, Context.RECEIVER_EXPORTED)
-                } else {
-                    @Suppress("UnspecifiedRegisterReceiverFlag")
-                    ctx.registerReceiver(smsReceiver, filter)
-                }
-                receiverRegistered = true
-            } catch (e: Exception) {
-                Log.w(TAG, "Failed to register SMS receiver", e)
+        if (!shouldListen) clearCurrentCode()
+        val receiver = ComponentName(ctx, BoximeSmsReceiver::class.java)
+        val pm = ctx.packageManager
+        try {
+            val current = pm.getComponentEnabledSetting(receiver)
+            // The manifest default is disabled. Only opt-in users receive cold starts.
+            if ((current == PackageManager.COMPONENT_ENABLED_STATE_ENABLED) != shouldListen) {
+                pm.setComponentEnabledSetting(
+                    receiver,
+                    if (shouldListen) PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+                    else PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                    PackageManager.DONT_KILL_APP,
+                )
             }
-        } else if (!shouldListen && receiverRegistered) {
-            try {
-                ctx.unregisterReceiver(smsReceiver)
-            } catch (_: Exception) {
-            }
-            receiverRegistered = false
+        } catch (_: RuntimeException) {
+            Log.w(TAG, "SMS receiver state unavailable")
         }
     }
 
-    fun extractCode(body: String, fallbackSender: String = ""): Pair<String, String>? {
-        if (!keywordRegex.containsMatchIn(body)) return null
-        val code = codeNearKeywordRegex.find(body)?.groupValues?.getOrNull(1)
-            ?: fallbackDigitsRegex.find(body)?.groupValues?.getOrNull(1)
-            ?: return null
-        val source = sourceRegex.find(body)?.groupValues?.getOrNull(1)?.trim()
-            ?: fallbackSender.take(12).ifBlank { "短信" }
-        return code to source
+    fun receive(context: Context, intent: Intent) {
+        if (intent.action != Telephony.Sms.Intents.SMS_RECEIVED_ACTION ||
+            !enabled || !hasSmsPermission(context)) return
+        try {
+            val messages = Telephony.Sms.Intents.getMessagesFromIntent(intent) ?: return
+            val first = messages.firstOrNull() ?: return
+            val remaining = VerificationCode.remainingMs(first.timestampMillis, System.currentTimeMillis())
+            if (remaining == 0L) return
+            val currentExpiry = currentCode?.expiresAtMs
+            if (currentExpiry != null && first.timestampMillis > 0 &&
+                first.timestampMillis + VerificationCode.TTL_MS < currentExpiry) return
+            val body = messages.joinToString("") { it.messageBody ?: it.displayMessageBody.orEmpty() }
+            val (code, source) = VerificationCode.extract(body, first.displayOriginatingAddress.orEmpty()) ?: return
+            publishCode(code, source, remaining)
+        } catch (_: RuntimeException) {
+            // Never log PDUs, senders or message bodies.
+            return
+        }
     }
 
-    fun publishCode(code: String, source: String) {
+    private fun publishCode(code: String, source: String, ttl: Long = VerificationCode.TTL_MS) {
         val now = System.currentTimeMillis()
         val entry = EphemeralSmsCode(
             code = code,
             source = source.ifBlank { "短信" },
             receivedAtMs = now,
-            expiresAtMs = now + TTL_MS,
+            expiresAtMs = now + ttl,
         )
         currentCode = entry
         mainHandler.removeCallbacks(expireRunnable)
-        mainHandler.postDelayed(expireRunnable, TTL_MS)
+        mainHandler.postDelayed(expireRunnable, ttl)
         broadcast(entry.toMap())
     }
 
@@ -201,7 +177,9 @@ object BoximeSmsCodeManager {
             when (call.method) {
                 "getActiveCode" -> result.success(activeCodeMap())
                 "consumeCode" -> {
-                    clearCurrentCode()
+                    if (currentCode?.expiresAtMs == call.argument<Number>("expires_at_ms")?.toLong()) {
+                        clearCurrentCode()
+                    }
                     result.success(null)
                 }
                 "simulateCode" -> {
@@ -230,5 +208,11 @@ object BoximeSmsCodeManager {
             }
         }
         if (Looper.myLooper() == Looper.getMainLooper()) task.run() else mainHandler.post(task)
+    }
+}
+
+class BoximeSmsReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        BoximeSmsCodeManager.receive(context, intent)
     }
 }

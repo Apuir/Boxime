@@ -196,6 +196,18 @@ class _CandidateBarState extends State<CandidateBar> {
     if (c.overlay == KeyboardOverlay.voiceOverlay) {
       return _VoiceHeader(c, barHeight: bh);
     }
+    if (c.overlay == KeyboardOverlay.none &&
+        c.snapshot.rawInput.isEmpty &&
+        c.handwritingCandidates.isEmpty &&
+        (c.activeSmsCode != null || c.quickPaste != null)) {
+      return SizedBox(
+        height: bh,
+        child: Padding(
+          padding: EdgeInsets.symmetric(vertical: vPad, horizontal: 7),
+          child: _shortcutRow(c.palette),
+        ),
+      );
+    }
     if (c.kind == KeyboardKind.symbol || c.kind == KeyboardKind.emoji) {
       return _SymbolToolbar(c, barHeight: bh);
     }
@@ -435,54 +447,71 @@ class _CandidateBarState extends State<CandidateBar> {
     ]);
   }
 
-  Widget _idleToolbar(ThemePalette p) {
+  Widget _shortcutRow(ThemePalette p) {
     final sms = c.activeSmsCode;
-    if (sms != null) {
-      return Row(
-        children: [
-          Expanded(
-            child: Material(
-              key: const Key('sms_code_chip'),
-              color: p.accent,
+    final clip = c.quickPaste;
+    if (sms == null && clip == null) return _idleToolbar(p);
+    final isCode = sms != null || clip?.isCode == true;
+    final color = isCode ? p.accentText : p.keyText;
+    final text = sms != null
+        ? '${sms.code}  ·  ${sms.source}'
+        : clip!.text.replaceAll(RegExp(r'[\r\n]+'), ' ⏎ ');
+    return Row(
+      children: [
+        _ToolIcon(
+          key: const Key('toolbar_expand_btn'),
+          palette: p,
+          icon: Icons.grid_view_rounded,
+          tooltip: '展开更多工具',
+          onTap: c.toggleToolDrawer,
+        ),
+        const SizedBox(width: 4),
+        Expanded(
+          child: Material(
+            key: Key(sms == null ? 'quick_paste_chip' : 'sms_code_chip'),
+            color: isCode ? p.accent : p.keyBg,
+            borderRadius: BorderRadius.circular(12),
+            child: InkWell(
+              onTap: sms == null ? c.commitQuickPaste : c.commitActiveSmsCode,
               borderRadius: BorderRadius.circular(12),
-              child: InkWell(
-                onTap: c.commitActiveSmsCode,
-                borderRadius: BorderRadius.circular(12),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-                  child: Row(
-                    children: [
-                      Icon(Icons.sms_outlined, size: 17, color: p.accentText),
-                      const SizedBox(width: 6),
-                      Expanded(
-                        child: Text(
-                          '来自「${sms.source}」：${sms.code}  点击填入',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            color: p.accentText,
-                            fontSize: 13.5,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 10),
+                child: Row(
+                  children: [
+                    Icon(sms == null ? Icons.content_paste_rounded : Icons.sms_outlined,
+                        size: 17, color: color),
+                    const SizedBox(width: 6),
+                    Text(isCode ? '填入' : '粘贴',
+                        style: TextStyle(color: isCode ? color : p.accent,
+                            fontWeight: FontWeight.w700, fontSize: 13)),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        text,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(color: color, fontSize: 14, fontWeight: FontWeight.w600),
                       ),
-                    ],
-                  ),
+                    ),
+                  ],
                 ),
               ),
             ),
           ),
-          const SizedBox(width: 4),
-          _ToolIcon(
-            key: const Key('sms_code_dismiss_btn'),
-            palette: p,
-            icon: Icons.close_rounded,
-            tooltip: '忽略验证码',
-            onTap: c.dismissActiveSmsCode,
-          ),
-        ],
-      );
-    }
+        ),
+        const SizedBox(width: 4),
+        _ToolIcon(
+          key: Key(sms == null ? 'quick_paste_dismiss_btn' : 'sms_code_dismiss_btn'),
+          palette: p,
+          icon: Icons.close_rounded,
+          tooltip: sms == null ? '忽略快捷粘贴' : '忽略验证码',
+          onTap: sms == null ? c.dismissQuickPaste : c.dismissActiveSmsCode,
+        ),
+      ],
+    );
+  }
+
+  Widget _idleToolbar(ThemePalette p) {
     final pinned = c.settings.toolbar.pinnedTools;
     final notice = c.statusNotice;
     return Row(

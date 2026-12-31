@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 
+import '../ime/ime_host_channel.dart';
 import '../settings/clipboard_store.dart';
+import 'clipboard_editor.dart';
 import '../settings/phrase_store.dart';
 import 'keyboard_controller.dart';
 
@@ -198,6 +200,21 @@ class _ClipboardCard extends StatelessWidget {
                 ),
               ),
             ),
+          ),
+          IconButton(
+            key: ValueKey('clipboard_edit_${entry.id}'),
+            tooltip: '编辑此条',
+            visualDensity: VisualDensity.compact,
+            padding: EdgeInsets.zero,
+            constraints: const BoxConstraints.tightFor(width: 38, height: 38),
+            onPressed: () {
+              if (controller.editor case final ImeHostChannel host) {
+                host.editClipboardItem(entry.id);
+              } else {
+                showClipboardEditor(context, controller.clipboardStore, entry);
+              }
+            },
+            icon: Icon(Icons.edit_outlined, size: 18, color: p.hintText),
           ),
           IconButton(
             tooltip: entry.pinned ? '取消置顶' : '置顶收藏',

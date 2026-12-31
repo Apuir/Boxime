@@ -112,6 +112,9 @@ class _ImeState extends State<_ImeSurface> with WidgetsBindingObserver {
     });
     ImeHostChannel.channel.setMethodCallHandler((call) async {
       switch (call.method) {
+        case 'inputViewStarted':
+          final args = call.arguments;
+          controller.onInputViewStarted(password: args is Map && args['password'] == true);
         case 'resetSession':
           final args = call.arguments;
           final leftCtx = args is Map ? args['leftContext']?.toString() : null;
@@ -122,6 +125,10 @@ class _ImeState extends State<_ImeSurface> with WidgetsBindingObserver {
           if (call.arguments is String) {
             controller.setLeftContext(call.arguments as String);
             controller.syncWindowState();
+          }
+        case 'cursorContextChanged':
+          if (call.arguments is String) {
+            controller.onCursorContextChanged(call.arguments as String);
           }
         case 'externalCursorMoved':
           controller.onExternalCursorMoved();

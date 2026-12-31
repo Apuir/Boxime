@@ -9,6 +9,9 @@ class MockBoximeBridge implements BoximeBridge {
   final Set<String> _demoted = {};
   static const _samples={
     '64':'你 尼 拟 泥 妮 倪 逆 迷 米 秘 密 蜜',
+    'mi':'米 迷 秘 密 蜜',
+    '5426':'叫 连 见 聊',
+    'jian':'见 间 件', 'jiao':'叫 交 教', 'lian':'连 脸 练', 'liao':'聊 了 料',
     'ni':'你 尼 拟 泥 妮 倪 逆 倪好 霓 腻',
     '64426':'你好 你号 拟好','nihao':'你好 你号 拟好',
     '6666':'默默 陌陌 嬷嬷 摸摸 脉脉 墨墨',
@@ -20,9 +23,15 @@ class MockBoximeBridge implements BoximeBridge {
     '94664486':'中国 中国人','zhongguo':'中国 中国人',
   };
   static const _preedits={
-    '64':'ni','ni':'ni','64426':"ni'hao",'nihao':"ni'hao",
+    '5426':'jiao','64':'ni','ni':'ni','64426':"ni'hao",'nihao':"ni'hao",
     '6666':"mo'mo",'45':"h'l",'426':'hao','hao':'hao','94664':'zhong',
     '94664486':"zhong'guo",'zhongguo':"zhong'guo",
+  };
+  static const _sidebarSamples = {
+    '45': ['g', 'h'],
+    '64': ['mi', 'ni'],
+    '6666': ['mo', 'no', 'o'],
+    '5426': ['jian', 'jiao', 'lian', 'liao'],
   };
   static const _t9Fallback={'2':'a','3':'d','4':'g','5':'j','6':'m','7':'p','8':'t','9':'w'};
   static String _t9Pinyin(String raw)=>raw.split('').map((c)=>_t9Fallback[c]??c).join("'");
@@ -57,10 +66,10 @@ class MockBoximeBridge implements BoximeBridge {
       case 'clear':_raw='';
       case 'load_more_singles':_more=true;
       case 'select_possible_syllable':
-        if (_raw == '45') {
-          _raw = ['hl', 'gj'][input['index'] as int];
-        } else {
-          _raw = ['ni', 'mi'][input['index'] as int];
+        final options = _sidebarSamples[_raw] ?? const <String>[];
+        final idx = input['index'] as int;
+        if (idx >= 0 && idx < options.length) {
+          _raw = _raw == '45' ? ['gj', 'hl'][idx] : options[idx];
         }
       case 'select_candidate':commit=_choices[input['index'] as int];
       case 'demote_candidate':
@@ -82,10 +91,10 @@ class MockBoximeBridge implements BoximeBridge {
     final candidates=List.generate(choices.length,(i)=>Candidate(id:i,text:choices[i],consumedLen:_raw.length));
     final preedit=_mode['type']=='english'?_raw:(_preedits[_raw]??(_mode['type']=='pinyin_t9'?_t9Pinyin(_raw):_raw));
     return EngineSnapshot(generation:++_generation,mode:_mode,rawInput:_raw,preedit:preedit,
-      candidates:candidates,possibleSyllables:_raw=='64'?const [
-        PossibleSyllable(0,2,'ni',1),PossibleSyllable(0,2,'mi',0.8)]:_raw=='6666'?const [
-        PossibleSyllable(0,2,'mo',1),PossibleSyllable(0,2,'no',0.8),PossibleSyllable(0,1,'o',0.5)]:_raw=='45'?const [
-        PossibleSyllable(0,1,'h',1),PossibleSyllable(0,1,'g',0.8)]:const [],
+      candidates:candidates,possibleSyllables:[
+        for (final s in _sidebarSamples[_raw] ?? const <String>[])
+          PossibleSyllable(0, s.length, s, s.length.toDouble()),
+      ],
       hasMoreSingles:!_more&&choices.length>1,committedText:commit,
       latencyUs:clock.elapsedMicroseconds,backendTag:'preview');
   }

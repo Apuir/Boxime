@@ -484,6 +484,38 @@ void main() {
     expect(editor.commits, isEmpty);
   });
 
+  testWidgets('sending English outside the keyboard never replays a stale composition',
+      (tester) async {
+    final host = _TestEditorHost();
+    final c = KeyboardController(MockBoximeBridge(), host);
+    addTearDown(c.dispose);
+    c.selectEnglishSlot();
+    for (final ch in 'hello'.split('')) {
+      c.input({'kind': 'char', 'ch': ch});
+    }
+    expect(c.snapshot.preedit, 'hello');
+    expect(host.composing, 'hello');
+    host.composing = '';
+    c.onExternalCursorMoved();
+    c.onCursorContextChanged('');
+    c.switchLayout(KeyboardKind.t9);
+    expect(host.commits, isEmpty);
+    expect(c.snapshot.rawInput, isEmpty);
+
+    c.selectEnglishSlot();
+    c.input({'kind': 'char', 'ch': 'a'});
+    c.expand(true);
+    c.onSessionHidden();
+    expect(c.snapshot.preedit, isEmpty);
+    expect(c.snapshot.candidates, isEmpty);
+    expect(c.expanded, isFalse);
+    expect(host.composing, 'a', reason: 'closing must not overwrite the host');
+    c.setLeftContext('');
+    c.input({'kind': 'char', 'ch': 'b'});
+    expect(c.snapshot.preedit, 'b');
+    expect(host.commits, isEmpty);
+  });
+
   testWidgets('switching layouts mid-composition commits cleanly without leaking preedit or T9 digits',
       (tester) async {
     final editor = _TestEditorHost();
@@ -603,7 +635,7 @@ void main() {
       }
       expect(snap.candidates.first.text, '后来');
       expect(snap.preedit, "h'l");
-      expect(snap.possibleSyllables.first.syllable, 'h');
+      expect(snap.possibleSyllables.first.syllable, 'g');
 
       final gIdx = snap.possibleSyllables.indexWhere((s) => s.syllable == 'g');
       expect(gIdx, greaterThanOrEqualTo(0));
@@ -646,6 +678,13 @@ void main() {
       bridge.handleInput({'kind': 'clear'});
       snap = bridge.handleInput({'kind': 't9_digit', 'digit': 8});
       expect(snap.possibleSyllables.map((s) => s.syllable).toList(), ['t', 'u', 'v']);
+
+      bridge.handleInput({'kind': 'clear'});
+      for (final d in [5, 4, 2, 6]) {
+        snap = bridge.handleInput({'kind': 't9_digit', 'digit': d});
+      }
+      expect(snap.possibleSyllables.map((s) => s.syllable).take(4),
+          ['jian', 'jiao', 'lian', 'liao']);
 
       bridge.handleInput({'kind': 'clear'});
       snap = bridge.handleInput({'kind': 't9_digit', 'digit': 4});

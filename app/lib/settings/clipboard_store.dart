@@ -5,6 +5,22 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 @immutable
+class QuickPaste {
+  final String text;
+  final int copiedAtMs;
+  final bool isCode;
+  final bool systemPaste;
+
+  const QuickPaste(this.text, this.copiedAtMs, {this.isCode = false, this.systemPaste = false});
+
+  static QuickPaste? fromMap(Object? raw) {
+    if (raw is! Map || raw['text'] is! String || raw['copied_at_ms'] is! int) return null;
+    return QuickPaste(raw['text'] as String, raw['copied_at_ms'] as int,
+        isCode: raw['is_code'] == true, systemPaste: raw['system_paste'] == true);
+  }
+}
+
+@immutable
 class ClipboardEntry {
   final String id;
   final String text;
@@ -27,9 +43,9 @@ class ClipboardEntry {
     );
   }
 
-  ClipboardEntry copyWith({bool? pinned, int? createdAtMs}) => ClipboardEntry(
+  ClipboardEntry copyWith({String? text, bool? pinned, int? createdAtMs}) => ClipboardEntry(
         id: id,
-        text: text,
+        text: text ?? this.text,
         createdAtMs: createdAtMs ?? this.createdAtMs,
         pinned: pinned ?? this.pinned,
       );
@@ -49,6 +65,9 @@ class ClipboardEntry {
 
 abstract interface class ClipboardTransport {
   Future<List<ClipboardEntry>> listItems();
+  Future<List<ClipboardEntry>> editItem(ClipboardEntry original, String text);
+  Future<void> refreshQuickPaste();
+  Stream<QuickPaste?> get quickPastes;
   Future<List<ClipboardEntry>> togglePin(String id);
   Future<List<ClipboardEntry>> deleteItem(String id);
   Future<List<ClipboardEntry>> clearItems({bool includePinned = false});
@@ -61,6 +80,7 @@ class PlatformClipboardTransport implements ClipboardTransport {
   static const channelName = 'com.boxime.ime/clipboard';
   final MethodChannel _channel = const MethodChannel(channelName);
   final StreamController<List<ClipboardEntry>> _updates = StreamController.broadcast();
+  final _quick = StreamController<QuickPaste?>.broadcast();
   bool _disposed = false;
 
   PlatformClipboardTransport() {
@@ -70,8 +90,12 @@ class PlatformClipboardTransport implements ClipboardTransport {
   }
 
   Future<void> _handleIncoming(MethodCall call) async {
-    if (_disposed || call.method != 'onClipboardChanged') return;
-    _updates.add(_decodeList(call.arguments));
+    if (_disposed) return;
+    if (call.method == 'onQuickPasteChanged') {
+      _quick.add(QuickPaste.fromMap(call.arguments));
+    } else if (call.method == 'onClipboardChanged') {
+      _updates.add(_decodeList(call.arguments));
+    }
   }
 
   static List<ClipboardEntry> _decodeList(Object? raw) {
@@ -96,6 +120,23 @@ class PlatformClipboardTransport implements ClipboardTransport {
     } on MissingPluginException {
       return const [];
     }
+  }
+
+  @override
+  Stream<QuickPaste?> get quickPastes => _quick.stream;
+
+  @override
+  Future<void> refreshQuickPaste() async {
+    if (Platform.isAndroid) await _channel.invokeMethod<void>('refreshQuickPaste');
+  }
+
+  @override
+  Future<List<ClipboardEntry>> editItem(ClipboardEntry original, String text) async {
+    return _decodeList(await _channel.invokeMethod<Object?>('editItem', {
+      'id': original.id,
+      'previous': original.text,
+      'text': text,
+    }));
   }
 
   @override
@@ -154,6 +195,7 @@ class PlatformClipboardTransport implements ClipboardTransport {
       _channel.setMethodCallHandler(null);
     }
     _updates.close();
+    _quick.close();
   }
 }
 
@@ -161,7 +203,14 @@ class PlatformClipboardTransport implements ClipboardTransport {
 class SharedMemoryClipboardHub {
   final List<ClipboardEntry> _entries = [];
   final Map<String, StreamController<List<ClipboardEntry>>> _peers = {};
+  final _quick = StreamController<QuickPaste?>.broadcast();
+  QuickPaste? _primary;
   int _seq = 0;
+
+  void _setPrimary(QuickPaste? value) {
+    _primary = value;
+    _quick.add(value);
+  }
 
   ClipboardTransport connect(String origin) => _ClipboardHubTransport(this, origin);
 
@@ -173,16 +222,19 @@ class SharedMemoryClipboardHub {
     _peers.remove(origin);
   }
 
-  void addSample(String text, {bool pinned = false, String origin = 'system'}) {
+  void addSample(String text, {bool pinned = false, String origin = 'system', int? copiedAtMs}) {
     if (text.trim().isEmpty) return;
+    final existing = _entries.where((e) => e.text == text).firstOrNull;
     _entries.removeWhere((e) => e.text == text);
+    final now = copiedAtMs ?? DateTime.now().millisecondsSinceEpoch + ++_seq;
+    _setPrimary(QuickPaste(text, now));
     _entries.insert(
       0,
       ClipboardEntry(
-        id: 'clip_${++_seq}',
+        id: existing?.id ?? 'clip_${++_seq}',
         text: text,
-        createdAtMs: DateTime.now().millisecondsSinceEpoch + _seq,
-        pinned: pinned,
+        createdAtMs: now,
+        pinned: pinned || (existing?.pinned ?? false),
       ),
     );
     _sort();
@@ -190,6 +242,20 @@ class SharedMemoryClipboardHub {
   }
 
   List<ClipboardEntry> _list() => List.unmodifiable(_entries);
+
+  List<ClipboardEntry> _edit(String origin, ClipboardEntry original, String text) {
+    final current = _entries.where((e) => e.id == original.id && e.text == original.text).firstOrNull;
+    if (current == null) throw StateError('记录已变更');
+    if (current.text == text) return _list();
+    final pinned = current.pinned || _entries.any((e) => e.text == text && e.pinned);
+    _entries.removeWhere((e) => e.id == current.id || e.text == text);
+    final now = DateTime.now().millisecondsSinceEpoch + ++_seq;
+    _entries.add(current.copyWith(text: text, pinned: pinned, createdAtMs: now));
+    if (_primary?.text == original.text) _setPrimary(QuickPaste(text, now));
+    _sort();
+    _broadcast(origin);
+    return _list();
+  }
 
   List<ClipboardEntry> _togglePin(String origin, String id) {
     final idx = _entries.indexWhere((e) => e.id == id);
@@ -203,6 +269,7 @@ class SharedMemoryClipboardHub {
 
   List<ClipboardEntry> _delete(String origin, String id) {
     _entries.removeWhere((e) => e.id == id);
+    if (!_entries.any((e) => e.text == _primary?.text)) _setPrimary(null);
     _broadcast(origin);
     return _list();
   }
@@ -213,6 +280,7 @@ class SharedMemoryClipboardHub {
     } else {
       _entries.removeWhere((e) => !e.pinned);
     }
+    if (!_entries.any((e) => e.text == _primary?.text)) _setPrimary(null);
     _broadcast(origin);
     return _list();
   }
@@ -243,7 +311,23 @@ class _ClipboardHubTransport implements ClipboardTransport {
   }
 
   @override
-  Future<List<ClipboardEntry>> listItems() async => _hub._list();
+  Future<List<ClipboardEntry>> listItems() async {
+    await refreshQuickPaste();
+    return _hub._list();
+  }
+
+  @override
+  Stream<QuickPaste?> get quickPastes =>
+      _origin == 'app' ? const Stream.empty() : _hub._quick.stream;
+
+  @override
+  Future<void> refreshQuickPaste() async {
+    if (_origin != 'app') _hub._quick.add(_hub._primary);
+  }
+
+  @override
+  Future<List<ClipboardEntry>> editItem(ClipboardEntry original, String text) async =>
+      _hub._edit(_origin, original, text);
 
   @override
   Future<List<ClipboardEntry>> togglePin(String id) async => _hub._togglePin(_origin, id);
@@ -256,7 +340,7 @@ class _ClipboardHubTransport implements ClipboardTransport {
       _hub._clear(_origin, includePinned: includePinned);
 
   @override
-  Future<void> copyText(String text) async => _hub.addSample(text, origin: _origin);
+  Future<void> copyText(String text) async => _hub.addSample(text);
 
   @override
   Stream<List<ClipboardEntry>> get remoteUpdates => _controller.stream;
@@ -271,17 +355,67 @@ class _ClipboardHubTransport implements ClipboardTransport {
 class BoximeClipboardStore extends ChangeNotifier {
   final ClipboardTransport _transport;
   StreamSubscription<List<ClipboardEntry>>? _sub;
+  late final StreamSubscription<QuickPaste?> _quickSub;
+  QuickPaste? _quickPaste;
+  Timer? _expiry;
+  int? _dismissedAtMs;
+  static const maxChars = 8192;
+  static const quickPasteDuration = Duration(minutes: 2);
   List<ClipboardEntry> _items = const [];
   bool _disposed = false;
 
   BoximeClipboardStore({ClipboardTransport? transport})
       : _transport = transport ?? PlatformClipboardTransport() {
     _sub = _transport.remoteUpdates.listen(_setItems);
+    _quickSub = _transport.quickPastes.listen(_setQuickPaste);
   }
 
   List<ClipboardEntry> get items => _items;
 
+  QuickPaste? get quickPaste {
+    final clip = _quickPaste;
+    if (clip == null || _remainingMs(clip) <= 0) return null;
+    return clip;
+  }
+
+  int _remainingMs(QuickPaste clip) =>
+      clip.copiedAtMs + quickPasteDuration.inMilliseconds - DateTime.now().millisecondsSinceEpoch;
+
+  void _setQuickPaste(QuickPaste? value) {
+    if (_disposed) return;
+    final remaining = value == null ? 0 : _remainingMs(value);
+    if (value != null && (remaining <= 0 || value.copiedAtMs == _dismissedAtMs)) value = null;
+    if (_quickPaste?.copiedAtMs == value?.copiedAtMs && _quickPaste?.text == value?.text &&
+        _quickPaste?.isCode == value?.isCode && _quickPaste?.systemPaste == value?.systemPaste) return;
+    _expiry?.cancel();
+    _quickPaste = value;
+    if (value != null) {
+      _expiry = Timer(Duration(milliseconds: remaining), () => _setQuickPaste(null));
+    }
+    notifyListeners();
+  }
+
+  void dismissQuickPaste() {
+    if (_quickPaste == null) return;
+    _dismissedAtMs = _quickPaste!.copiedAtMs;
+    _setQuickPaste(null);
+  }
+
+  Future<void> refreshQuickPaste() => _transport.refreshQuickPaste();
+
   Future<void> initialize() => refresh();
+
+  Future<bool> editItem(ClipboardEntry original, String text) async {
+    if (text.trim().isEmpty || text.length > maxChars) return false;
+    try {
+      _setItems(await _transport.editItem(original, text));
+      return true;
+    } on PlatformException {
+      return false;
+    } on StateError {
+      return false;
+    }
+  }
 
   Future<void> refresh() async {
     final next = await _transport.listItems();
@@ -317,6 +451,8 @@ class BoximeClipboardStore extends ChangeNotifier {
     if (_disposed) return;
     _disposed = true;
     _sub?.cancel();
+    _quickSub.cancel();
+    _expiry?.cancel();
     _transport.dispose();
     super.dispose();
   }

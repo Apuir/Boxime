@@ -138,6 +138,7 @@ class KeyboardController extends ChangeNotifier {
   Timer? _poll;
   DateTime? _lastShiftTap;
   bool _disposed = false;
+  bool _passwordField = false;
   VoidCallback? onReloadEngineRequested;
 
   BoximeSettingsStore get settingsStore => _settingsStore;
@@ -160,6 +161,12 @@ class KeyboardController extends ChangeNotifier {
   List<ClipboardEntry> get clipboardItems => _clipboardStore.items;
   List<PhraseEntry> get phraseItems => _phraseStore.items;
   ActiveSmsCode? get activeSmsCode => _smsCodeStore.activeCode;
+  QuickPaste? get quickPaste {
+    if (_passwordField || !settings.clipboard.enabled) return null;
+    final clip = _clipboardStore.quickPaste;
+    if (clip != null && clip.isCode && !settings.smsCode.enabled) return null;
+    return clip;
+  }
   BoximeSettings get settings => _settingsStore.settings;
   HostDisplayMetrics get hostMetrics => _hostMetrics;
   bool get isLandscape => _hostMetrics.isLandscape;
@@ -1092,11 +1099,29 @@ class KeyboardController extends ChangeNotifier {
     }
   }
 
+  void commitQuickPaste() {
+    final clip = quickPaste;
+    if (clip == null || snapshot.rawInput.isNotEmpty) return;
+    editor.performHaptic();
+    dismissPredictions();
+    _clipboardStore.dismissQuickPaste();
+    if (clip.systemPaste) {
+      editor.performTextEditCommand('paste');
+    } else if (clip.isCode) {
+      editor.commitSmsCode(clip.text);
+    } else {
+      editor.commitText(clip.text);
+    }
+  }
+
+  void dismissQuickPaste() => _clipboardStore.dismissQuickPaste();
+
   void pasteClipboardEntry(ClipboardEntry entry) {
     editor.performHaptic();
     if (snapshot.rawInput.isNotEmpty) {
       _flushComposing(commitRawForAscii: false);
     }
+    if (quickPaste?.text == entry.text) dismissQuickPaste();
     editor.commitText(entry.text);
     setOverlay(KeyboardOverlay.none);
   }
@@ -1117,12 +1142,15 @@ class KeyboardController extends ChangeNotifier {
     if (snapshot.rawInput.isNotEmpty) {
       _flushComposing(commitRawForAscii: false);
     }
+    dismissPredictions();
+    if (quickPaste?.text == active.code) dismissQuickPaste();
     editor.commitSmsCode(active.code);
     unawaited(_smsCodeStore.consume());
     notifyListeners();
   }
 
   void dismissActiveSmsCode() {
+    if (quickPaste?.text == activeSmsCode?.code) dismissQuickPaste();
     unawaited(_smsCodeStore.consume());
     notifyListeners();
   }
@@ -1636,6 +1664,8 @@ class KeyboardController extends ChangeNotifier {
     bridge.handleInput({'kind': 'set_context', 'left_context': context});
   }
 
+  void onCursorContextChanged(String context) => setLeftContext(context);
+
   void onExternalCursorMoved() {
     if (snapshot.rawInput.isEmpty) return;
     _poll?.cancel();
@@ -1644,6 +1674,13 @@ class KeyboardController extends ChangeNotifier {
     if (overlay == KeyboardOverlay.candidateGrid) {
       overlay = KeyboardOverlay.none;
     }
+    notifyListeners();
+  }
+
+  void onInputViewStarted({required bool password}) {
+    _passwordField = password;
+    if (!password && settings.clipboard.enabled) unawaited(_clipboardStore.refreshQuickPaste());
+    unawaited(_smsCodeStore.initialize());
     notifyListeners();
   }
 
@@ -1664,6 +1701,11 @@ class KeyboardController extends ChangeNotifier {
     }
     _handwritingCandidates = const [];
     _handwritingClearEpoch += 1;
+    // The Flutter engine outlives its InputConnection. Never edit or re-commit
+    // text into a host that may already have sent the message.
+    snapshot = bridge.handleInput(const {'kind': 'clear'});
+    overlay = KeyboardOverlay.none;
+    candidateSingleOnly = false;
     notifyListeners();
   }
 
@@ -1675,10 +1717,7 @@ class KeyboardController extends ChangeNotifier {
       editor.setComposingText('');
     }
     bridge.handleInput({'kind': 'clear'});
-    if (leftContext != null && leftContext.isNotEmpty) {
-      bridge.handleInput({'kind': 'set_context', 'left_context': leftContext});
-    }
-    snapshot = EngineSnapshot(mode: _mode);
+    snapshot = bridge.handleInput({'kind': 'set_context', 'left_context': leftContext ?? ''});
     overlay = KeyboardOverlay.none;
     candidateSingleOnly = false;
     shiftMode = ShiftMode.off;

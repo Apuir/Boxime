@@ -217,7 +217,15 @@ fn sidebar_advances_past_lock_and_delimiter() {
     let first = &out.possible_syllables[0];
     assert_eq!(
         (first.raw_start, first.raw_end, first.syllable.as_str()),
-        (3, 6, "hao")
+        (3, 6, "gan")
+    );
+    assert_eq!(
+        out.possible_syllables
+            .iter()
+            .take(4)
+            .map(|s| s.syllable.as_str())
+            .collect::<Vec<_>>(),
+        ["gan", "gao", "han", "hao"]
     );
     assert_eq!(out[0].text, "你好");
 }
@@ -310,7 +318,7 @@ fn t9_pinned_initial_restricts_candidates_and_advances_sidebar() {
     let raw = decode_t9(&lex, "45", &[], &cfg, 0);
     assert_eq!(raw[0].text, "后来");
     assert_eq!(raw.preedit, "h'l");
-    assert_eq!(raw.possible_syllables[0].syllable, "h");
+    assert_eq!(raw.possible_syllables[0].syllable, "g");
 
     let pin_g = PinnedSyllable {
         raw_start: 0,
@@ -362,7 +370,10 @@ fn t9_96_sidebar_includes_both_full_syllables_and_all_digit_initials() {
         .map(|s| s.syllable.as_str())
         .collect();
     for initial in ["m", "n", "o"] {
-        assert!(next_labels.contains(&initial), "missing {initial} in {next_labels:?}");
+        assert!(
+            next_labels.contains(&initial),
+            "missing {initial} in {next_labels:?}"
+        );
     }
 
     // Pinning 'x' resolves "项目".
@@ -497,4 +508,158 @@ fn t9_sidebar_includes_every_keycap_letter_for_digits_2_through_9() {
             );
         }
     }
+}
+
+#[test]
+fn t9_sidebar_highlights_selected_syllable_in_place_without_reordering() {
+    let mut b = LexiconBuilder::new();
+    for (word, code, w) in [
+        ("天", "tian", 900000.0),
+        ("跳", "tiao", 500000.0),
+        ("提", "ti", 400000.0),
+        ("安", "an", 800000.0),
+        ("波", "bo", 500000.0),
+        ("奥", "ao", 300000.0),
+        ("后来", "hou lai", 90000.0),
+        ("根据", "gen ju", 80000.0),
+        ("后", "hou", 50000.0),
+        ("来", "lai", 50000.0),
+        ("根", "gen", 50000.0),
+        ("据", "ju", 50000.0),
+    ] {
+        b.add_pinyin(word, code, w).unwrap();
+    }
+    let lex = Lexicon::from_bytes(b.build().unwrap()).unwrap();
+    let cfg = EngineConfig::default();
+
+    // 1. "8426": selecting "tiao" highlights it at its original position instead of moving it to index 0.
+    let raw_8426 = decode_t9(&lex, "8426", &[], &cfg, 0);
+    let before_8426: Vec<String> = raw_8426
+        .possible_syllables
+        .iter()
+        .map(|s| s.syllable.clone())
+        .collect();
+    let tiao_idx = before_8426.iter().position(|s| s == "tiao").unwrap();
+    assert!(tiao_idx > 0, "expected tiao after tian: {before_8426:?}");
+    let pin_tiao = PinnedSyllable {
+        raw_start: 0,
+        raw_end: 4,
+        syllable: "tiao".into(),
+    };
+    let after_tiao = decode_t9(&lex, "8426", &[pin_tiao], &cfg, 0);
+    let after_tiao_labels: Vec<String> = after_tiao
+        .possible_syllables
+        .iter()
+        .map(|s| s.syllable.clone())
+        .collect();
+    assert_eq!(after_tiao_labels, before_8426);
+    for (idx, item) in after_tiao.possible_syllables.iter().enumerate() {
+        assert_eq!(item.selected, idx == tiao_idx);
+    }
+
+    // 2. "8426" + pin "ti" advances to "26", and selecting "ao" highlights "ao" in place.
+    let pin_ti = PinnedSyllable {
+        raw_start: 0,
+        raw_end: 2,
+        syllable: "ti".into(),
+    };
+    let after_ti = decode_t9(&lex, "8426", &[pin_ti.clone()], &cfg, 0);
+    assert_eq!(after_ti.possible_syllables[0].raw_start, 2);
+    let before_26: Vec<String> = after_ti
+        .possible_syllables
+        .iter()
+        .map(|s| s.syllable.clone())
+        .collect();
+    let ao_idx = before_26.iter().position(|s| s == "ao").unwrap();
+    assert!(ao_idx > 0, "expected ao after an/bo: {before_26:?}");
+    let pin_ao = PinnedSyllable {
+        raw_start: 2,
+        raw_end: 4,
+        syllable: "ao".into(),
+    };
+    let after_ao = decode_t9(&lex, "8426", &[pin_ti, pin_ao], &cfg, 0);
+    let after_ao_labels: Vec<String> = after_ao
+        .possible_syllables
+        .iter()
+        .map(|s| s.syllable.clone())
+        .collect();
+    assert_eq!(after_ao_labels, before_26);
+    for (idx, item) in after_ao.possible_syllables.iter().enumerate() {
+        assert_eq!(item.selected, idx == ao_idx);
+    }
+
+    // A preferred abbreviation must not rearrange individual keycap letters.
+    let pin_h = PinnedSyllable {
+        raw_start: 0,
+        raw_end: 1,
+        syllable: "h".into(),
+    };
+    let after_h = decode_t9(&lex, "45", &[pin_h.clone()], &cfg, 0);
+    let before_5: Vec<String> = after_h
+        .possible_syllables
+        .iter()
+        .map(|s| s.syllable.clone())
+        .collect();
+    assert_eq!(before_5, ["j", "k", "l"]);
+    for (expected_idx, sym) in [(0, "j"), (1, "k"), (2, "l")] {
+        let pin_tail = PinnedSyllable {
+            raw_start: 1,
+            raw_end: 2,
+            syllable: sym.into(),
+        };
+        let pinned_out = decode_t9(&lex, "45", &[pin_h.clone(), pin_tail], &cfg, 0);
+        let labels: Vec<String> = pinned_out
+            .possible_syllables
+            .iter()
+            .map(|s| s.syllable.clone())
+            .collect();
+        assert_eq!(labels, before_5, "pinning {sym} reordered sidebar");
+        for (idx, item) in pinned_out.possible_syllables.iter().enumerate() {
+            assert_eq!(item.selected, idx == expected_idx);
+        }
+    }
+}
+
+#[test]
+fn t9_sidebar_groups_by_spelling_independently_of_word_frequency() {
+    let mut b = LexiconBuilder::new();
+    for (word, reading, weight) in [
+        ("叫", "jiao", 900000.0),
+        ("连", "lian", 400000.0),
+        ("见", "jian", 5000.0),
+        ("聊", "liao", 1000.0),
+        ("家", "jia", 1000000.0),
+    ] {
+        b.add_pinyin(word, reading, weight).unwrap();
+    }
+    let lex = Lexicon::from_bytes(b.build().unwrap()).unwrap();
+    let out = decode_t9(&lex, "5426", &[], &Default::default(), 0);
+    assert_eq!(out[0].text, "叫");
+    assert_eq!(out.preedit, "jiao");
+    let labels: Vec<_> = out
+        .possible_syllables
+        .iter()
+        .map(|s| s.syllable.as_str())
+        .collect();
+    assert_eq!(
+        labels,
+        [
+            "jian", "jiao", "lian", "liao", "jia", "lia", "ji", "li", "j", "k", "l"
+        ]
+    );
+    let pin = PinnedSyllable {
+        raw_start: 0,
+        raw_end: 4,
+        syllable: "lian".into(),
+    };
+    let pinned = decode_t9(&lex, "5426", &[pin], &Default::default(), 0);
+    assert!(pinned.possible_syllables[2].selected);
+    assert_eq!(pinned[0].text, "连");
+    assert!(
+        pinned
+            .possible_syllables
+            .iter()
+            .map(|s| s.syllable.as_str())
+            .eq(labels)
+    );
 }

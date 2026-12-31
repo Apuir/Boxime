@@ -2,6 +2,8 @@ package com.boxime.ime
 
 import android.Manifest
 import android.content.Intent
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.view.inputmethod.InputMethodManager
@@ -150,6 +152,20 @@ class MainActivity : FlutterActivity() {
                                 "audioPermissionGranted" to BoximeVoiceManager.hasAudioPermission(this),
                             ) + nwp
                         )
+                    }
+                    "getSmsStatus" -> {
+                        BoximeSmsCodeManager.syncReceiverRegistration()
+                        result.success(mapOf(
+                            "granted" to BoximeSmsCodeManager.hasSmsPermission(this),
+                            "brand" to Build.BRAND,
+                        ))
+                    }
+                    "openAppSettings" -> {
+                        val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            Uri.fromParts("package", packageName, null))
+                        if (intent.resolveActivity(packageManager) != null) startActivity(intent)
+                        else startActivity(Intent(Settings.ACTION_SETTINGS))
+                        result.success(null)
                     }
                     "requestSmsPermission" -> {
                         if (BoximeSmsCodeManager.hasSmsPermission(this)) {

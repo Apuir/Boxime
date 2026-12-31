@@ -316,13 +316,7 @@ impl Lattice {
         reachable[self.end()]
     }
 
-    fn sidebar(
-        &self,
-        lex: &Lexicon,
-        raw: &str,
-        pins: &[PinnedSyllable],
-        preferred_first: Option<&str>,
-    ) -> Vec<PossibleSyllable> {
+    fn next_unpinned_start(&self) -> usize {
         let mut i = self.start;
         while i < self.end() && self.nodes[i].pinned {
             if let Some(edge) = self.nodes[i].edges.first() {
@@ -333,34 +327,35 @@ impl Lattice {
                 break;
             }
         }
-        // When every typed T9 digit has been manually pinned (e.g. "wo" + "de" on "9633"),
-        // keep the sidebar anchored on the last pinned segment with that syllable highlighted
-        // so the user can adjust the final syllable instead of watching the sidebar vanish.
-        if i == self.end() && self.t9 && !pins.is_empty() {
-            return self.pinned_tail_sidebar(lex, raw, pins);
-        }
-        let remaining = self.end().saturating_sub(i);
+        i
+    }
+
+    fn sidebar(&self, lex: &Lexicon, preferred_first: Option<&str>) -> Vec<PossibleSyllable> {
+        let i = self.next_unpinned_start();
         let mut choices = Vec::new();
         for edge in &self.nodes[i].edges {
             if edge.cost != 0.0 {
                 continue;
             }
             let syllable = SYLLABLES[edge.id as usize];
-            let word = lex
-                .lookup_single_chars(edge.id, 0, 1)
-                .first()
-                .or_else(|| lex.lookup_exact_syllables(&[edge.id], 1).first());
-            let mut score = log_freq(word.map_or(0.0, |w| w.weight))
-                + (edge.end - i) as f32 * 2.2
-                + if edge.end == self.end() { 1.5 } else { 0.0 };
-            // Marginal single-consonant readings (m/n) shouldn't crowd out full CV syllables
-            // like "mo"/"no" when more than one digit has been entered.
-            if remaining > 1 && matches!(syllable, "m" | "n" | "ng") {
-                score -= 4.5;
-            }
-            if preferred_first == Some(syllable) {
-                score += 3.5;
-            }
+            let score = if self.t9 {
+                syllable.len() as f32
+            } else {
+                let word = lex
+                    .lookup_single_chars(edge.id, 0, 1)
+                    .first()
+                    .or_else(|| lex.lookup_exact_syllables(&[edge.id], 1).first());
+                let mut score = log_freq(word.map_or(0.0, |w| w.weight))
+                    + (edge.end - i) as f32 * 2.2
+                    + if edge.end == self.end() { 1.5 } else { 0.0 };
+                if self.end() - i > 1 && matches!(syllable, "m" | "n" | "ng") {
+                    score -= 4.5;
+                }
+                if preferred_first == Some(syllable) {
+                    score += 3.5;
+                }
+                score
+            };
             choices.push(PossibleSyllable {
                 raw_start: i,
                 raw_end: edge.end,
@@ -375,107 +370,31 @@ impl Lattice {
         {
             // Expose every letter printed on the current T9 key alongside multi-letter
             // syllables (e.g. "4" -> g, h, i; "8" -> t, u, v; "96" -> wo, yo, w, x, y, z).
-            let letters = t9_digit_letters(digit);
-            let base = if choices.is_empty() { 0.0 } else { -12.0 };
-            for (rank, &sym) in letters.iter().enumerate() {
+            for &sym in t9_digit_letters(digit) {
                 if choices.iter().any(|c| c.syllable == sym) {
                     continue;
-                }
-                let mut score = base - (rank as f32) * 0.1;
-                if preferred_first == Some(sym) {
-                    score = 100.0;
                 }
                 choices.push(PossibleSyllable {
                     raw_start: i,
                     raw_end: end,
                     syllable: sym.into(),
-                    score,
+                    score: 1.0,
                     selected: false,
                 });
             }
         }
-        choices.sort_by(|a, b| b.score.total_cmp(&a.score));
-        choices
-    }
-
-    fn pinned_tail_sidebar(&self, lex: &Lexicon, raw: &str, pins: &[PinnedSyllable]) -> Vec<PossibleSyllable> {
-        let Some(last_pin) = pins.iter().max_by_key(|p| p.raw_start) else {
-            return Vec::new();
-        };
-        let slot_start = last_pin.raw_start;
-        let bytes = raw.as_bytes();
-        if slot_start >= bytes.len() {
-            return Vec::new();
+        // T9 uses spelling length (excluding delimiters) and pinyin dictionary order.
+        // Candidate weights must never move a tap target between or within prefix groups.
+        if self.t9 {
+            choices.sort_unstable_by(|a, b| {
+                b.syllable
+                    .len()
+                    .cmp(&a.syllable.len())
+                    .then_with(|| a.syllable.cmp(&b.syllable))
+            });
+        } else {
+            choices.sort_by(|a, b| b.score.total_cmp(&a.score));
         }
-        let skip = |mut pos: usize| {
-            while bytes.get(pos) == Some(&b'\'') {
-                pos += 1;
-            }
-            pos
-        };
-        let boundary = bytes[slot_start..]
-            .iter()
-            .position(|&b| b == b'\'')
-            .map_or(bytes.len(), |offset| slot_start + offset);
-        let segment = &raw[slot_start..boundary.min(slot_start + MAX_SYLLABLE_LEN)];
-        let remaining = boundary.saturating_sub(slot_start);
-        let active = last_pin.syllable.to_ascii_lowercase();
-        let mut choices = Vec::new();
-        for (len, ids) in t9_prefixes(segment) {
-            let end = skip(slot_start + len);
-            for &id in ids {
-                let syllable = SYLLABLES[id as usize];
-                if len == 1 && remaining > 1 && matches!(syllable, "m" | "n") {
-                    continue;
-                }
-                let word = lex
-                    .lookup_single_chars(id, 0, 1)
-                    .first()
-                    .or_else(|| lex.lookup_exact_syllables(&[id], 1).first());
-                let is_selected = syllable == active;
-                let mut score = log_freq(word.map_or(0.0, |w| w.weight))
-                    + len as f32 * 2.2
-                    + if end == self.end() { 1.5 } else { 0.0 };
-                if remaining > 1 && matches!(syllable, "m" | "n" | "ng") {
-                    score -= 4.5;
-                }
-                if is_selected {
-                    score += 200.0;
-                }
-                choices.push(PossibleSyllable {
-                    raw_start: slot_start,
-                    raw_end: end,
-                    syllable: syllable.into(),
-                    score,
-                    selected: is_selected,
-                });
-            }
-        }
-        let digit = bytes[slot_start];
-        if (b'2'..=b'9').contains(&digit) {
-            let letters = t9_digit_letters(digit);
-            let single_end = skip(slot_start + 1);
-            let base = if choices.is_empty() { 0.0 } else { -12.0 };
-            for (rank, &sym) in letters.iter().enumerate() {
-                if choices.iter().any(|c| c.syllable == sym) {
-                    continue;
-                }
-                let is_selected = sym == active;
-                let score = if is_selected {
-                    200.0
-                } else {
-                    base - (rank as f32) * 0.1
-                };
-                choices.push(PossibleSyllable {
-                    raw_start: slot_start,
-                    raw_end: single_end,
-                    syllable: sym.into(),
-                    score,
-                    selected: is_selected,
-                });
-            }
-        }
-        choices.sort_by(|a, b| b.score.total_cmp(&a.score));
         choices
     }
 }
@@ -1269,15 +1188,41 @@ fn decode(
     });
     let mut texts = FxHashSet::default();
     candidates.retain(|c| texts.insert(c.text.clone()));
-    let top_pinyin = candidates
-        .first()
-        .and_then(|c| c.pinyin.as_deref())
-        .unwrap_or("");
-    let preferred_first = top_pinyin
-        .split('\'')
-        .nth(pinned.len())
-        .filter(|s| !s.is_empty());
-    let possible_syllables = graph.sidebar(lex, raw, pinned, preferred_first);
+    let possible_syllables =
+        if t9 && !pinned.is_empty() && graph.next_unpinned_start() == graph.end() {
+            // Keep the last pinned slot's pre-pin sidebar order intact so selecting a
+            // syllable only highlights it in place instead of moving it to the top.
+            pinned
+                .iter()
+                .max_by_key(|p| p.raw_start)
+                .and_then(|last_pin| {
+                    let prev_pins: Vec<PinnedSyllable> = pinned
+                        .iter()
+                        .filter(|p| p.raw_start != last_pin.raw_start)
+                        .cloned()
+                        .collect();
+                    let prev_graph = Lattice::build(raw, &prev_pins, cfg, true)?;
+                    let mut choices = prev_graph.sidebar(lex, None);
+                    let active = last_pin.syllable.to_ascii_lowercase();
+                    for choice in &mut choices {
+                        choice.selected = choice.syllable == active;
+                    }
+                    Some(choices)
+                })
+                .unwrap_or_default()
+        } else if t9 {
+            graph.sidebar(lex, None)
+        } else {
+            let top_pinyin = candidates
+                .first()
+                .and_then(|c| c.pinyin.as_deref())
+                .unwrap_or("");
+            let preferred_first = top_pinyin
+                .split('\'')
+                .nth(pinned.len())
+                .filter(|s| !s.is_empty());
+            graph.sidebar(lex, preferred_first)
+        };
     let mut preedit = if let Some(head) = candidates.first()
         && let Some(py) = head.pinyin.as_deref()
         && !py.is_empty()
