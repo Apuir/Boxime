@@ -33,7 +33,7 @@ pub fn decode_english(lex: &Lexicon, raw: &str, cfg: &EngineConfig) -> DecodeRes
             let mut text = if upper {
                 word.to_ascii_uppercase()
             } else {
-                word.to_ascii_lowercase()
+                word.to_owned()
             };
             if title && let Some(first) = text.get_mut(..1) {
                 first.make_ascii_uppercase();
