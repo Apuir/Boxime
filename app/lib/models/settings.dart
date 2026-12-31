@@ -1366,6 +1366,8 @@ class BoximeSettings {
   static const int currentSchemaVersion = 1;
 
   final int schemaVersion;
+  final bool incognito;
+  final List<String> incognitoPackages;
   final ThemeStyle themeStyle;
   final String selectedThemeId;
   final BoximeThemeMode darkMode;
@@ -1385,6 +1387,8 @@ class BoximeSettings {
 
   const BoximeSettings({
     this.schemaVersion = currentSchemaVersion,
+    this.incognito = false,
+    this.incognitoPackages = const [],
     this.themeStyle = ThemeStyle.craft,
     this.selectedThemeId = BuiltinThemePresets.craftId,
     this.darkMode = BoximeThemeMode.system,
@@ -1424,6 +1428,17 @@ class BoximeSettings {
     return KeyboardKind.t9;
   }
 
+  static final _packageName = RegExp(r'^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z][a-zA-Z0-9_]*)+$');
+
+  static bool validPackageName(String name) => name.length <= 255 && _packageName.hasMatch(name);
+
+  static List<String> _packageList(Object? value) {
+    if (value is! List) return const [];
+    return List.unmodifiable(
+      value.whereType<String>().map((s) => s.trim()).where(validPackageName).toSet(),
+    );
+  }
+
   factory BoximeSettings.fromJson(Json? j) {
     if (j == null) return const BoximeSettings();
     final appearance = j['appearance'] as Json?;
@@ -1443,6 +1458,8 @@ class BoximeSettings {
         : style.wire;
     return BoximeSettings(
       schemaVersion: (j['schema_version'] as num?)?.toInt() ?? currentSchemaVersion,
+      incognito: j['incognito'] == true,
+      incognitoPackages: _packageList(j['incognito_packages']),
       themeStyle: style,
       selectedThemeId: selectedId,
       darkMode: BoximeThemeMode.fromWire(appearance?['dark_mode']),
@@ -1465,6 +1482,8 @@ class BoximeSettings {
 
   Json toJson() => {
         'schema_version': schemaVersion,
+        'incognito': incognito,
+        'incognito_packages': incognitoPackages,
         'appearance': {
           'theme_style': themeStyle.wire,
           'selected_theme_id': selectedThemeId,
@@ -1492,6 +1511,8 @@ class BoximeSettings {
       };
 
   BoximeSettings copyWith({
+    bool? incognito,
+    List<String>? incognitoPackages,
     ThemeStyle? themeStyle,
     String? selectedThemeId,
     BoximeThemeMode? darkMode,
@@ -1519,6 +1540,10 @@ class BoximeSettings {
         (themeStyle != null ? themeStyle.wire : this.selectedThemeId);
     return BoximeSettings(
       schemaVersion: schemaVersion,
+      incognito: incognito ?? this.incognito,
+      incognitoPackages: incognitoPackages == null
+          ? this.incognitoPackages
+          : _packageList(incognitoPackages),
       themeStyle: nextStyle,
       selectedThemeId: nextSelectedId,
       darkMode: darkMode ?? this.darkMode,
@@ -1543,6 +1568,8 @@ class BoximeSettings {
       identical(this, other) ||
       other is BoximeSettings &&
           schemaVersion == other.schemaVersion &&
+          incognito == other.incognito &&
+          listEquals(incognitoPackages, other.incognitoPackages) &&
           themeStyle == other.themeStyle &&
           selectedThemeId == other.selectedThemeId &&
           darkMode == other.darkMode &&
@@ -1562,7 +1589,7 @@ class BoximeSettings {
 
   @override
   int get hashCode => Object.hash(
-        schemaVersion,
+        Object.hash(schemaVersion, incognito, Object.hashAll(incognitoPackages)),
         themeStyle,
         selectedThemeId,
         darkMode,

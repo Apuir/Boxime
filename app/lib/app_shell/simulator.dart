@@ -24,6 +24,7 @@ import 'pages/input_engine_page.dart';
 import 'pages/key_mapping_page.dart';
 import 'pages/layout_size_page.dart';
 import 'pages/playground_page.dart';
+import 'pages/privacy_page.dart';
 import 'pages/scheme_manager_page.dart';
 import 'pages/sms_code_page.dart';
 import 'pages/toolbar_nav_page.dart';
@@ -81,7 +82,8 @@ class _BoximeAppState extends State<BoximeApp> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    _platformDark = WidgetsBinding.instance.platformDispatcher.platformBrightness == Brightness.dark;
+    _platformDark =
+        WidgetsBinding.instance.platformDispatcher.platformBrightness == Brightness.dark;
     _ownsStore = widget.settingsStore == null;
     _store = widget.settingsStore ?? BoximeSettingsStore();
     _ownsClipboardStore = widget.clipboardStore == null;
@@ -310,9 +312,7 @@ class _SettingsHomeScreen extends StatelessWidget {
     if (confirmed == true) {
       await store.resetAll();
       if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('已恢复默认设置')),
-        );
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('已恢复默认设置')));
       }
     }
   }
@@ -320,271 +320,325 @@ class _SettingsHomeScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final s = store.settings;
-    final cs = Theme.of(context).colorScheme;
-    final ready = imeEnabled && imeSelected;
 
-    void push(Widget page) => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => page));
+    void push(Widget page) {
+      FocusManager.instance.primaryFocus?.unfocus();
+      Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => page));
+    }
 
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text('纸箱输入法', style: TextStyle(fontWeight: FontWeight.w700)),
-        actions: [
-          TextButton.icon(
-            onPressed: () => push(
-              InputPlaygroundPage(
-                settingsStore: store,
-                clipboardStore: clipboardStore,
-                phraseStore: phraseStore,
-                smsCodeStore: smsCodeStore,
-                bridge: bridge,
-              ),
-            ),
-            icon: const Icon(Icons.keyboard_alt_outlined, size: 19),
-            label: const Text('输入测试'),
-          ),
-        ],
+    final banner = _ImeStatusBanner(
+      enabled: imeEnabled,
+      selected: imeSelected,
+      ready: imeEnabled && imeSelected,
+      onOpenSettings: () async {
+        await _setupChannel.invokeMethod<void>('openImeSettings');
+        await onRefreshImeStatus();
+      },
+      onShowPicker: () async {
+        await _setupChannel.invokeMethod<void>('showImePicker');
+        await Future<void>.delayed(const Duration(milliseconds: 500));
+        await onRefreshImeStatus();
+      },
+      onOpenPlayground: () => push(
+        InputPlaygroundPage(
+          settingsStore: store,
+          clipboardStore: clipboardStore,
+          phraseStore: phraseStore,
+          smsCodeStore: smsCodeStore,
+          bridge: bridge,
+        ),
       ),
-      body: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 8, 16, 28),
-        children: [
-          _ImeStatusBanner(
-            enabled: imeEnabled,
-            selected: imeSelected,
-            ready: ready,
-            onOpenSettings: () async {
-              await _setupChannel.invokeMethod<void>('openImeSettings');
-              await onRefreshImeStatus();
-            },
-            onShowPicker: () async {
-              await _setupChannel.invokeMethod<void>('showImePicker');
-              await Future<void>.delayed(const Duration(milliseconds: 500));
-              await onRefreshImeStatus();
-            },
-            onOpenPlayground: () => push(
-              InputPlaygroundPage(
+    );
+
+    return _SettingsMenu(
+      banner: banner,
+      groups: {
+        '键盘': [
+          _SettingsEntry(
+            'layout',
+            '布局与尺寸',
+            Icons.aspect_ratio_rounded,
+            () => push(LayoutSizeSettingsPage(store: store)),
+            summary: _layoutSummary(s),
+            keywords: '九键 9键 T9 26键 全键 全拼 拼音 手写 高度 宽度 单手 横屏 悬浮',
+          ),
+          _SettingsEntry(
+            'appearance',
+            '外观与主题',
+            Icons.palette_outlined,
+            () => push(
+              AppearanceSettingsPage(
+                store: store,
+                bridge: bridge,
+                dynamicSeedArgb: dynamicSeedArgb,
+              ),
+            ),
+            summary: _themeSummary(s),
+            keywords: '皮肤 深色 浅色 动态 颜色 自定义 暗色 夜间',
+          ),
+          _SettingsEntry(
+            'key_mapping',
+            '键位映射',
+            Icons.keyboard_command_key_rounded,
+            () => push(KeyMappingSettingsPage(store: store)),
+            keywords: '上滑 按键 符号 九键 侧栏 字母',
+          ),
+          _SettingsEntry(
+            'toolbar',
+            '工具栏与底栏',
+            Icons.tune_rounded,
+            () => push(ToolbarNavSettingsPage(store: store)),
+            summary: _toolbarSummary(s),
+            keywords: '快捷栏 导航 固定 自定义 撤销 重做 工具箱',
+          ),
+        ],
+        '输入偏好': [
+          _SettingsEntry(
+            'engine',
+            '输入与引擎',
+            Icons.translate_rounded,
+            () => push(
+              InputEngineSettingsPage(
+                store: store,
+                bridge: bridge,
+                schemeStore: schemeStore,
+                nwpInstalled: nwpInstalled,
+                nwpDir: nwpDir,
+                nwpBytes: nwpBytes,
+                lmInstalled: lmInstalled,
+                lmBytes: lmBytes,
+                onRefreshStatus: onRefreshImeStatus,
+              ),
+            ),
+            summary: _engineSummary(s),
+            keywords: '候选 字号 预测 预编辑 纠错 简拼 词频 重置 联想 模糊音 表情 标点 模型 拼音',
+          ),
+          _SettingsEntry(
+            'feedback',
+            '反馈与手势',
+            Icons.vibration_rounded,
+            () => push(FeedbackGestureSettingsPage(store: store)),
+            summary: _feedbackSummary(s),
+            keywords: '音效 声音 振动 震动 长按 空格 光标 气泡 上滑',
+          ),
+          _SettingsEntry(
+            'privacy',
+            '隐私与无痕输入',
+            Icons.shield_outlined,
+            () => push(PrivacyPage(store: store)),
+            summary: s.incognito
+                ? '无痕已开启'
+                : s.incognitoPackages.isEmpty
+                ? '按输入框自动保护'
+                : '${s.incognitoPackages.length} 个应用启用无痕',
+            keywords: '密码 学习 包名 指定应用 个人数据',
+          ),
+        ],
+        '语音与手写': [
+          _SettingsEntry(
+            'handwriting',
+            '手写输入',
+            Icons.draw_outlined,
+            () => push(HandwritingSettingsPage(store: store, service: handwritingService)),
+            summary: handwritingService.status.ready ? '已就绪' : '未就绪',
+            keywords: '模型 笔画 笔迹 全屏 生僻字',
+          ),
+          _SettingsEntry(
+            'voice',
+            '离线语音',
+            Icons.mic_none_rounded,
+            () => push(VoiceSettingsPage(store: store, service: voiceService)),
+            summary: voiceService.status.modelReady ? '已就绪' : '未安装',
+            keywords: '模型 说话 录音 麦克风',
+          ),
+        ],
+        '实用工具': [
+          _SettingsEntry(
+            'clipboard',
+            '剪贴板与常用语',
+            Icons.content_paste_rounded,
+            () => push(
+              ClipboardSettingsPage(
                 settingsStore: store,
                 clipboardStore: clipboardStore,
                 phraseStore: phraseStore,
-                smsCodeStore: smsCodeStore,
-                bridge: bridge,
               ),
             ),
+            summary: _clipboardSummary(s),
+            keywords: '剪切板 快捷粘贴 历史 收藏 复制 短语',
           ),
-          const SizedBox(height: 18),
-          _GroupHeader('键盘'),
-          Card(
-            color: cs.surfaceContainerLow,
-            clipBehavior: Clip.antiAlias,
-            child: Column(
-              children: [
-                ListTile(
-                  key: const Key('settings_tile_appearance'),
-                  leading: const Icon(Icons.palette_outlined),
-                  title: const Text('外观与主题'),
-                  subtitle: Text(_themeSummary(s)),
-                  trailing: const Icon(Icons.chevron_right_rounded),
-                  onTap: () => push(
-                    AppearanceSettingsPage(
-                      store: store,
-                      bridge: bridge,
-                      dynamicSeedArgb: dynamicSeedArgb,
-                    ),
-                  ),
-                ),
-                const Divider(height: 1, indent: 56),
-                ListTile(
-                  key: const Key('settings_tile_layout'),
-                  leading: const Icon(Icons.aspect_ratio_rounded),
-                  title: const Text('布局与尺寸'),
-                  subtitle: Text(_layoutSummary(s)),
-                  trailing: const Icon(Icons.chevron_right_rounded),
-                  onTap: () => push(LayoutSizeSettingsPage(store: store)),
-                ),
-                const Divider(height: 1, indent: 56),
-                ListTile(
-                  key: const Key('settings_tile_key_mapping'),
-                  leading: const Icon(Icons.keyboard_command_key_rounded),
-                  title: const Text('键位映射'),
-                  trailing: const Icon(Icons.chevron_right_rounded),
-                  onTap: () => push(KeyMappingSettingsPage(store: store)),
-                ),
-                const Divider(height: 1, indent: 56),
-                ListTile(
-                  key: const Key('settings_tile_toolbar'),
-                  leading: const Icon(Icons.tune_rounded),
-                  title: const Text('工具栏与底栏'),
-                  subtitle: Text(_toolbarSummary(s)),
-                  trailing: const Icon(Icons.chevron_right_rounded),
-                  onTap: () => push(ToolbarNavSettingsPage(store: store)),
-                ),
-              ],
+          _SettingsEntry(
+            'sms_code',
+            '短信验证码',
+            Icons.sms_outlined,
+            () => push(
+              SmsCodeSettingsPage(
+                settingsStore: store,
+                smsCodeStore: smsCodeStore,
+                initialPermissionGranted: smsPermissionGranted,
+              ),
             ),
-          ),
-          const SizedBox(height: 18),
-          _GroupHeader('输入'),
-          Card(
-            color: cs.surfaceContainerLow,
-            clipBehavior: Clip.antiAlias,
-            child: Column(
-              children: [
-                ListTile(
-                  key: const Key('settings_tile_feedback'),
-                  leading: const Icon(Icons.vibration_rounded),
-                  title: const Text('反馈与手势'),
-                  subtitle: Text(_feedbackSummary(s)),
-                  trailing: const Icon(Icons.chevron_right_rounded),
-                  onTap: () => push(FeedbackGestureSettingsPage(store: store)),
-                ),
-                const Divider(height: 1, indent: 56),
-                ListTile(
-                  key: const Key('settings_tile_schemes'),
-                  leading: const Icon(Icons.folder_special_outlined),
-                  title: const Text('Rime 方案管理'),
-                  subtitle: Text(schemeStore.status.activeSchemeName),
-                  trailing: const Icon(Icons.chevron_right_rounded),
-                  onTap: () => push(SchemeManagerPage(schemeStore: schemeStore)),
-                ),
-                const Divider(height: 1, indent: 56),
-                ListTile(
-                  key: const Key('settings_tile_engine'),
-                  leading: const Icon(Icons.translate_rounded),
-                  title: const Text('输入与引擎'),
-                  subtitle: Text(_engineSummary(s)),
-                  trailing: const Icon(Icons.chevron_right_rounded),
-                  onTap: () => push(
-                    InputEngineSettingsPage(
-                      store: store,
-                      bridge: bridge,
-                      schemeStore: schemeStore,
-                      nwpInstalled: nwpInstalled,
-                      nwpDir: nwpDir,
-                      nwpBytes: nwpBytes,
-                      lmInstalled: lmInstalled,
-                      lmBytes: lmBytes,
-                      onRefreshStatus: onRefreshImeStatus,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 18),
-          _GroupHeader('手写与语音'),
-          Card(
-            color: cs.surfaceContainerLow,
-            clipBehavior: Clip.antiAlias,
-            child: Column(
-              children: [
-                ListTile(
-                  key: const Key('settings_tile_handwriting'),
-                  leading: const Icon(Icons.draw_outlined),
-                  title: const Text('手写输入'),
-                  subtitle: Text(handwritingService.status.ready ? '已就绪' : '未下载'),
-                  trailing: const Icon(Icons.chevron_right_rounded),
-                  onTap: () => push(
-                    HandwritingSettingsPage(
-                      store: store,
-                      service: handwritingService,
-                    ),
-                  ),
-                ),
-                const Divider(height: 1, indent: 56),
-                ListTile(
-                  key: const Key('settings_tile_voice'),
-                  leading: const Icon(Icons.mic_none_rounded),
-                  title: const Text('离线语音'),
-                  subtitle: Text(voiceService.status.modelReady ? '已就绪' : '未安装'),
-                  trailing: const Icon(Icons.chevron_right_rounded),
-                  onTap: () => push(
-                    VoiceSettingsPage(
-                      store: store,
-                      service: voiceService,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 18),
-          _GroupHeader('实用工具'),
-          Card(
-            color: cs.surfaceContainerLow,
-            clipBehavior: Clip.antiAlias,
-            child: Column(
-              children: [
-                ListTile(
-                  key: const Key('settings_tile_clipboard'),
-                  leading: const Icon(Icons.content_paste_rounded),
-                  title: const Text('剪贴板与常用语'),
-                  subtitle: Text(_clipboardSummary(s)),
-                  trailing: const Icon(Icons.chevron_right_rounded),
-                  onTap: () => push(
-                    ClipboardSettingsPage(
-                      settingsStore: store,
-                      clipboardStore: clipboardStore,
-                      phraseStore: phraseStore,
-                    ),
-                  ),
-                ),
-                const Divider(height: 1, indent: 56),
-                ListTile(
-                  key: const Key('settings_tile_sms_code'),
-                  leading: const Icon(Icons.sms_outlined),
-                  title: const Text('短信验证码'),
-                  subtitle: Text(s.smsCode.enabled ? '已开启' : '已关闭'),
-                  trailing: const Icon(Icons.chevron_right_rounded),
-                  onTap: () => push(
-                    SmsCodeSettingsPage(
-                      settingsStore: store,
-                      smsCodeStore: smsCodeStore,
-                      initialPermissionGranted: smsPermissionGranted,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 18),
-          _GroupHeader('其他'),
-          Card(
-            color: cs.surfaceContainerLow,
-            clipBehavior: Clip.antiAlias,
-            child: Column(
-              children: [
-                ListTile(
-                  key: const Key('settings_tile_backup'),
-                  leading: const Icon(Icons.import_export_rounded),
-                  title: const Text('备份与日志'),
-                  trailing: const Icon(Icons.chevron_right_rounded),
-                  onTap: () => push(BackupDiagnosticsPage(store: store)),
-                ),
-                const Divider(height: 1, indent: 56),
-                ListTile(
-                  key: const Key('settings_tile_playground'),
-                  leading: const Icon(Icons.edit_note_rounded),
-                  title: const Text('输入测试'),
-                  trailing: const Icon(Icons.chevron_right_rounded),
-                  onTap: () => push(
-                    InputPlaygroundPage(
-                      settingsStore: store,
-                      clipboardStore: clipboardStore,
-                      phraseStore: phraseStore,
-                      smsCodeStore: smsCodeStore,
-                      bridge: bridge,
-                    ),
-                  ),
-                ),
-                const Divider(height: 1, indent: 56),
-                ListTile(
-                  key: const Key('settings_tile_reset'),
-                  leading: Icon(Icons.restart_alt_rounded, color: cs.error),
-                  title: Text('恢复默认设置', style: TextStyle(color: cs.error)),
-                  onTap: () => _confirmReset(context),
-                ),
-              ],
-            ),
+            summary: s.smsCode.enabled ? '已开启' : '已关闭',
+            keywords: '填入 OTP 权限',
           ),
         ],
+        '高级设置': [
+          _SettingsEntry(
+            'schemes',
+            'Rime 方案管理',
+            Icons.folder_special_outlined,
+            () => push(SchemeManagerPage(schemeStore: schemeStore)),
+            summary: schemeStore.status.activeSchemeName,
+            keywords: '词典 词库 文件 导入 编译 部署',
+          ),
+          _SettingsEntry(
+            'backup',
+            '备份与日志',
+            Icons.import_export_rounded,
+            () => push(BackupDiagnosticsPage(store: store)),
+            keywords: '恢复 备份 迁移 导入 导出 诊断 隐私 关于 版本',
+          ),
+          _SettingsEntry(
+            'reset',
+            '恢复默认设置',
+            Icons.restart_alt_rounded,
+            () => _confirmReset(context),
+            keywords: '重置 全部 还原',
+          ),
+        ],
+      },
+    );
+  }
+}
+
+class _SettingsEntry {
+  final String id;
+  final String title;
+  final IconData icon;
+  final VoidCallback onTap;
+  final String? summary;
+  final String keywords;
+
+  const _SettingsEntry(
+    this.id,
+    this.title,
+    this.icon,
+    this.onTap, {
+    this.summary,
+    required this.keywords,
+  });
+
+  bool matches(String group, List<String> terms) {
+    final haystack = '$group $title $keywords ${summary ?? ''}'.toLowerCase();
+    return terms.every(haystack.contains);
+  }
+
+  Widget tile(BuildContext context) {
+    final reset = id == 'reset';
+    final color = reset ? Theme.of(context).colorScheme.error : null;
+    return ListTile(
+      key: Key('settings_tile_$id'),
+      leading: Icon(icon, color: color),
+      title: Text(
+        title,
+        style: TextStyle(color: color, fontWeight: FontWeight.w500),
+      ),
+      subtitle: summary != null
+          ? Text(summary!, maxLines: 2, overflow: TextOverflow.ellipsis)
+          : null,
+      trailing: reset ? null : const Icon(Icons.chevron_right_rounded, size: 21),
+      onTap: onTap,
+    );
+  }
+}
+
+class _SettingsMenu extends StatefulWidget {
+  final Widget banner;
+  final Map<String, List<_SettingsEntry>> groups;
+  const _SettingsMenu({required this.banner, required this.groups});
+
+  @override
+  State<_SettingsMenu> createState() => _SettingsMenuState();
+}
+
+class _SettingsMenuState extends State<_SettingsMenu> {
+  String? _query;
+
+  @override
+  Widget build(BuildContext context) {
+    final searching = _query != null;
+    final terms = searching ? _query!.trim().toLowerCase().split(RegExp(r'\s+')) : const <String>[];
+    final children = <Widget>[];
+    if (!searching) children.add(widget.banner);
+    for (final group in widget.groups.entries) {
+      final rows = [
+        for (final item in group.value)
+          if (!searching || item.matches(group.key, terms)) item.tile(context),
+      ];
+      if (rows.isEmpty) continue;
+      children.add(
+        Padding(padding: const EdgeInsets.only(top: 16), child: _GroupHeader(group.key)),
+      );
+      children.add(
+        Card(
+          color: Theme.of(context).colorScheme.surfaceContainerLow,
+          clipBehavior: Clip.antiAlias,
+          child: Column(
+            children: [
+              for (var i = 0; i < rows.length; i++) ...[
+                if (i > 0) const Divider(height: 1, indent: 56),
+                rows[i],
+              ],
+            ],
+          ),
+        ),
+      );
+    }
+    if (children.isEmpty) {
+      children.add(
+        const Padding(
+          padding: EdgeInsets.only(top: 64),
+          child: Center(child: Text('没有找到相关设置，请换个关键词')),
+        ),
+      );
+    }
+
+    void closeSearch() => setState(() => _query = null);
+    return PopScope(
+      canPop: !searching,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && searching) closeSearch();
+      },
+      child: Scaffold(
+        appBar: AppBar(
+          title: searching
+              ? TextField(
+                  key: const Key('settings_search_field'),
+                  autofocus: true,
+                  decoration: const InputDecoration(hintText: '搜索设置', border: InputBorder.none),
+                  enableIMEPersonalizedLearning: false,
+                  onChanged: (value) => setState(() => _query = value),
+                )
+              : const Text('纸箱输入法', style: TextStyle(fontWeight: FontWeight.w700)),
+          actions: [
+            IconButton(
+              tooltip: searching ? '退出搜索' : '搜索设置',
+              onPressed: searching ? closeSearch : () => setState(() => _query = ''),
+              icon: Icon(searching ? Icons.close_rounded : Icons.search_rounded),
+            ),
+          ],
+        ),
+        body: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 720),
+            child: ListView(
+              key: PageStorageKey(searching ? 'settings_results' : 'settings_menu'),
+              keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+              padding: const EdgeInsets.fromLTRB(16, 6, 16, 28),
+              children: children,
+            ),
+          ),
+        ),
       ),
     );
   }
@@ -622,15 +676,15 @@ class _ImeStatusBanner extends StatelessWidget {
               Expanded(
                 child: Text(
                   '纸箱输入法已启用',
-                  style: TextStyle(
-                    fontWeight: FontWeight.w700,
-                    color: cs.onPrimaryContainer,
-                  ),
+                  style: TextStyle(fontWeight: FontWeight.w700, color: cs.onPrimaryContainer),
                 ),
               ),
-              FilledButton.tonal(
-                onPressed: onOpenPlayground,
-                child: const Text('测试'),
+              Flexible(
+                child: FilledButton.tonal(
+                  key: const Key('settings_tile_playground'),
+                  onPressed: onOpenPlayground,
+                  child: const Text('输入测试'),
+                ),
               ),
             ],
           ),
@@ -655,28 +709,14 @@ class _ImeStatusBanner extends StatelessWidget {
             ),
             const SizedBox(height: 4),
             Text(
-              !enabled ? '第 1 步：在系统设置中勾选纸箱输入法' : '第 2 步：将纸箱输入法切换为当前默认输入法',
+              !enabled ? '在系统设置中启用纸箱输入法，然后将它设为默认。' : '切换为默认输入法，即可试用下方的键盘设置。',
               style: TextStyle(fontSize: 13, color: cs.onSecondaryContainer),
             ),
             const SizedBox(height: 12),
-            Row(
-              children: [
-                Expanded(
-                  child: FilledButton.icon(
-                    onPressed: onOpenSettings,
-                    icon: const Icon(Icons.settings_outlined, size: 18),
-                    label: Text(enabled ? '已启用' : '去启用'),
-                  ),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: OutlinedButton.icon(
-                    onPressed: onShowPicker,
-                    icon: const Icon(Icons.keyboard_alt_outlined, size: 18),
-                    label: const Text('切换默认'),
-                  ),
-                ),
-              ],
+            FilledButton.icon(
+              onPressed: enabled ? onShowPicker : onOpenSettings,
+              icon: Icon(enabled ? Icons.keyboard_alt_outlined : Icons.settings_outlined, size: 18),
+              label: Text(enabled ? '选择默认输入法' : '去启用'),
             ),
           ],
         ),

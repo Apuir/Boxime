@@ -985,10 +985,11 @@ void main() {
 
     for (final tileKey in const [
       Key('settings_tile_key_mapping'),
-      Key('settings_tile_feedback'),
-      Key('settings_tile_schemes'),
       Key('settings_tile_engine'),
+      Key('settings_tile_feedback'),
+      Key('settings_tile_privacy'),
       Key('settings_tile_sms_code'),
+      Key('settings_tile_schemes'),
       Key('settings_tile_backup'),
     ]) {
       await tester.scrollUntilVisible(
