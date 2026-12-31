@@ -1,6 +1,7 @@
 //! Joint syllable and word lattice with bounded N-best search.
 mod english;
 pub mod lattice;
+mod mixed;
 
 use boxime_core::{Candidate, CandidateKind, CandidateSource, PossibleSyllable};
 use rustc_hash::FxHasher;

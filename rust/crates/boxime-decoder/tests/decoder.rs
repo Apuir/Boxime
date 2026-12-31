@@ -663,3 +663,19 @@ fn t9_sidebar_groups_by_spelling_independently_of_word_frequency() {
             .eq(labels)
     );
 }
+
+#[test]
+fn literal_edges_respect_pins_and_preserve_spelling() {
+    let lex = fixture();
+    let pin = PinnedSyllable {
+        raw_start: 0,
+        raw_end: 2,
+        syllable: "ni".into(),
+    };
+    for (s, expected) in [("ni123hao", "你123好"), ("ni'hello", "你hello")] {
+        let out = decode_qwerty(&lex, s, std::slice::from_ref(&pin), &Default::default(), 0);
+        assert_eq!(out[0].text, expected);
+        assert_eq!(out[0].consumed_len, s.len());
+        assert_eq!(out.preedit.replace('\'', ""), s.replace('\'', ""));
+    }
+}

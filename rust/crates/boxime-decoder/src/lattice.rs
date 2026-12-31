@@ -170,7 +170,7 @@ impl Lattice {
                 || if t9 {
                     (b'2'..=b'9').contains(&b)
                 } else {
-                    b.is_ascii_lowercase()
+                    b.is_ascii_lowercase() || crate::mixed::is_symbol(b)
                 }
         }) {
             return None;
@@ -229,7 +229,7 @@ impl Lattice {
         // correction edges may cross a delimiter or even enter a locked span.
         let mut boundary = s.len();
         for i in (start..s.len()).rev() {
-            if bytes[i] == b'\'' || locked[i] {
+            if bytes[i] == b'\'' || locked[i] || (!t9 && crate::mixed::is_symbol(bytes[i])) {
                 boundary = i;
                 continue;
             }
@@ -468,6 +468,12 @@ fn format_word_readings(
     seq: &SyllableSeq,
 ) -> (Option<String>, Option<String>) {
     if seq.len == 0 {
+        if !graph.t9 && text.bytes().any(|c| c.is_ascii_alphanumeric()) {
+            return (
+                Some(raw[start..end].trim_end_matches('\'').to_owned()),
+                None,
+            );
+        }
         let abbrev = format_raw_abbrev(lex, graph, text, raw, start, end);
         return ((!abbrev.is_empty()).then_some(abbrev), None);
     }
@@ -768,7 +774,7 @@ fn insert<'a>(beam: &mut Vec<Path<'a>>, path: Path<'a>) {
 fn search<'a>(
     graph: &Lattice,
     lex: &'a Lexicon,
-    raw: &str,
+    raw: &'a str,
     pins: &[PinnedSyllable],
     initial_cost: Option<f32>,
 ) -> (Beams<'a>, Vec<Candidate>) {
@@ -789,6 +795,30 @@ fn search<'a>(
             continue;
         }
         let (past, future) = beams.split_at_mut(start + 1);
+        if !graph.t9 {
+            crate::mixed::visit(lex, raw, pins, start, |end, text, score| {
+                let target = &mut future[end - start - 1];
+                for (index, prev) in past[start].iter().enumerate() {
+                    if prev.typing != Typing::Full {
+                        continue;
+                    }
+                    let first = prev.count == 0;
+                    insert(
+                        target,
+                        Path {
+                            previous: (!first).then_some((start, index)),
+                            last: text,
+                            score: prev.score + score - if first { 0.0 } else { SEGMENT_COST },
+                            count: prev.count + 1,
+                            typing: Typing::Full,
+                            syllables: SyllableSeq::default(),
+                            raw_start: start,
+                            raw_end: end,
+                        },
+                    );
+                }
+            });
+        }
         for word in graph.words(lex, start, initial_cost) {
             let target = &mut future[word.end - start - 1];
             for entry in word.entries {
