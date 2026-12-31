@@ -477,7 +477,11 @@ fn t9_sidebar_initial_pinning_filters_abbrev_and_advances_sidebar() {
     let f = pin(&mut e, "h");
     assert!(!f.candidates.is_empty());
     assert_eq!(f.candidates[0].text, "后来");
-    assert!(f.candidates.iter().all(|c| c.text != "根据" && c.text != "国家"));
+    assert!(
+        f.candidates
+            .iter()
+            .all(|c| c.text != "根据" && c.text != "国家")
+    );
     assert!(!f.preedit.bytes().any(|b| (b'2'..=b'9').contains(&b)));
     let before_pin_l: Vec<String> = f
         .possible_syllables

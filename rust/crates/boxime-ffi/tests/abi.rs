@@ -101,3 +101,21 @@ fn layout_palette_and_gesture_contract() {
         assert!(!boxime_is_swipe_up(100., 80., 50., 1., 1.5, 4.));
     }
 }
+
+#[test]
+fn password_policy_crosses_ffi() {
+    unsafe {
+        let h = boxime_engine_create(null(), null(), null(), null(), null(), null());
+        let _: EngineSnapshot = take(boxime_engine_handle_input(
+            h,
+            c"{\"kind\":\"begin_session\",\"privacy\":\"password\"}".as_ptr(),
+        ));
+        let f: EngineSnapshot = take(boxime_engine_handle_input(
+            h,
+            c"{\"kind\":\"char\",\"ch\":\"x\"}".as_ptr(),
+        ));
+        assert_eq!(f.committed_text.as_deref(), Some("x"));
+        assert!(f.preedit.is_empty() && f.candidates.is_empty());
+        boxime_engine_destroy(h);
+    }
+}

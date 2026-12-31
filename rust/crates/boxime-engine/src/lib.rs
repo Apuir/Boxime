@@ -7,7 +7,7 @@ mod native;
 use boxime_ai::{AiBackend, AiTask, AiTaskMode, AiWorker, BoximeLmBackend, QnnHtpConfig};
 use boxime_core::{
     BoximeResult, Candidate, CandidateKind, CandidateSource, EngineConfig, EngineSnapshot,
-    FrameStage, GenerationId, InputMode, KeyInput, PinnedSyllable,
+    FrameStage, GenerationId, InputMode, KeyInput, PinnedSyllable, SessionPrivacy,
 };
 use boxime_decoder::{DecodeResult, decode_english, decode_qwerty, decode_t9};
 use boxime_lexicon::MmapLexicon;
@@ -66,6 +66,7 @@ pub struct BoximeEngine {
     emoji_map: EmojiMap,
     static_lm: Option<Arc<StaticLm>>,
     user_lm: Learning,
+    privacy: SessionPrivacy,
     rime: Option<RimeWorker>,
     native_ready: bool,
     native_generation: GenerationId,
@@ -134,6 +135,7 @@ impl BoximeEngine {
             lexicon,
             emoji_map: EmojiMap::builtin(),
             static_lm,
+            privacy: SessionPrivacy::Normal,
             user_lm: Learning::open(user_db)?,
             rime: None,
             native_ready: false,
@@ -158,11 +160,16 @@ impl BoximeEngine {
     }
 
     fn can_predict_next_word(&self, allow_nwp: bool) -> bool {
-        allow_nwp
+        self.privacy == SessionPrivacy::Normal
+            && allow_nwp
             && self.cfg.enable_prediction
             && self.raw_input.is_empty()
             && matches!(self.mode, InputMode::PinyinQwerty | InputMode::PinyinT9)
-            && self.left_context.chars().last().is_some_and(is_cjk_ideograph)
+            && self
+                .left_context
+                .chars()
+                .last()
+                .is_some_and(is_cjk_ideograph)
     }
 
     /// Supply a worker with a device-specific backend and deadline before typing.
@@ -279,7 +286,14 @@ impl BoximeEngine {
         let start = Instant::now();
         self.advance();
         self.clear();
-        self.mode = mode;
+        self.mode = if self.privacy != SessionPrivacy::Normal
+            && matches!(mode, InputMode::RimeNative { .. })
+        {
+            // Third-party schemas may have their own learning and history.
+            InputMode::PinyinQwerty
+        } else {
+            mode
+        };
         self.native_ready = false;
         self.native_generation = self.generation;
         self.native_replies.clear();
@@ -305,6 +319,8 @@ impl BoximeEngine {
 
     pub fn reset_user_learning(&mut self) -> BoximeResult<()> {
         self.user_lm.reset()?;
+        self.history.clear();
+        self.left_context.clear();
         self.advance();
         self.single_batch = 0;
         self.fast(None, false, Instant::now());
@@ -330,6 +346,9 @@ impl BoximeEngine {
     }
 
     fn set_context(&mut self, context: String) {
+        if self.privacy != SessionPrivacy::Normal {
+            return;
+        }
         self.user_lm.check_context(&context);
         if self.left_context != context {
             self.history = context
@@ -344,7 +363,7 @@ impl BoximeEngine {
     }
 
     fn commit(&mut self, text: &str, learn: bool) {
-        if text.is_empty() {
+        if text.is_empty() || self.privacy != SessionPrivacy::Normal {
             return;
         }
         if learn {
@@ -384,6 +403,37 @@ impl BoximeEngine {
         use KeyInput::*;
         let start = Instant::now();
         self.advance();
+        if let BeginSession { privacy } = input {
+            self.privacy = privacy;
+            self.clear();
+            self.history.clear();
+            self.left_context.clear();
+            self.user_lm.check_context("");
+            self.native_replies.clear();
+            self.native_ready = false;
+            if matches!(self.mode, InputMode::RimeNative { .. }) {
+                self.mode = InputMode::PinyinQwerty;
+            }
+            return self.publish(
+                EngineSnapshot::empty(self.generation, self.mode.clone()),
+                start,
+            );
+        }
+        if self.privacy == SessionPrivacy::Password {
+            // Output is a one-shot edge. Even snapshot() must not retain it.
+            let mut frame = EngineSnapshot::empty(self.generation, self.mode.clone());
+            self.last_snapshot = frame.clone();
+            frame.committed_text = match input {
+                Char { ch } => Some(ch.to_string()),
+                T9Digit { digit: d @ 0..=9 } => Some(d.to_string()),
+                Space => Some(" ".into()),
+                Enter => Some("\n".into()),
+                CommitText { text } => Some(text),
+                CommitPair { open, close } => Some(open + &close),
+                _ => None,
+            };
+            return frame;
+        }
         if matches!(self.mode, InputMode::RimeNative { .. }) {
             return self.native_input(input, start);
         }
@@ -394,6 +444,7 @@ impl BoximeEngine {
             self.single_batch = 0;
         }
         match input {
+            BeginSession { .. } => unreachable!(),
             Char { ch } => self.raw_input.push(ch),
             T9Digit { digit: d @ 2..=9 } => self.raw_input.push((b'0' + d) as char),
             T9Digit { .. } => {}
@@ -425,7 +476,9 @@ impl BoximeEngine {
                         if self.raw_input.pop().is_some() {
                             self.pinned.retain(|p| p.raw_end <= self.raw_input.len());
                         } else {
-                            self.user_lm.undo(now_ms(), self.cfg.undo_window_ms);
+                            if self.privacy == SessionPrivacy::Normal {
+                                self.user_lm.undo(now_ms(), self.cfg.undo_window_ms);
+                            }
                             if let Some(deleted) = self.left_context.pop() {
                                 self.set_context_after_delete(deleted);
                             }
@@ -439,7 +492,9 @@ impl BoximeEngine {
                 allow_nwp = committed.is_some() && self.raw_input.is_empty();
             }
             DemoteCandidate { index } => {
-                if let Some(c) = self.last_snapshot.candidates.get(index) {
+                if self.privacy == SessionPrivacy::Normal
+                    && let Some(c) = self.last_snapshot.candidates.get(index)
+                {
                     let word = c.text.clone();
                     let prev = self.history.last().map_or("", String::as_str);
                     self.user_lm.demote(prev, &word, now_ms());
@@ -482,8 +537,10 @@ impl BoximeEngine {
                 // The editor replaces the composing span in one operation. Keep
                 // the separator out of both the learned word and word history.
                 word.push(' ');
-                self.left_context.push(' ');
-                self.user_lm.check_context(&self.left_context);
+                if self.privacy == SessionPrivacy::Normal {
+                    self.left_context.push(' ');
+                    self.user_lm.check_context(&self.left_context);
+                }
                 committed = Some(word);
             }
             Space if !self.raw_input.is_empty() && !self.last_snapshot.candidates.is_empty() => {
@@ -608,14 +665,18 @@ impl BoximeEngine {
         let mut candidates = self.last_fast_candidates.clone();
         let words: Vec<_> = self.history.iter().map(String::as_str).collect();
         let now = now_ms();
-        self.user_lm
-            .preferences(&mut candidates, words.last().copied(), now);
+        if self.privacy == SessionPrivacy::Normal {
+            self.user_lm
+                .preferences(&mut candidates, words.last().copied(), now);
+        }
         // Prefix scores omit the cost of the remaining input. Never compare
         // them directly to complete paths, especially for long sentences.
         let full = candidates.partition_point(|c| c.consumed_len == self.raw_input.len());
         let mut ctx = RankContext {
             context_words: &words,
-            static_lm: (!words.is_empty()).then_some(self.static_lm.as_deref()).flatten(),
+            static_lm: (!words.is_empty())
+                .then_some(self.static_lm.as_deref())
+                .flatten(),
             now_ms: now,
             ai_scores: scores,
             has_full_parse: candidates[..full].iter().any(|c| !c.is_abbreviation),
@@ -727,7 +788,12 @@ impl BoximeEngine {
         out
     }
 
-    fn fast(&mut self, committed: Option<String>, allow_nwp: bool, start: Instant) -> EngineSnapshot {
+    fn fast(
+        &mut self,
+        committed: Option<String>,
+        allow_nwp: bool,
+        start: Instant,
+    ) -> EngineSnapshot {
         self.fast_with_idle_mode(committed, allow_nwp, false, start)
     }
 
@@ -760,7 +826,8 @@ impl BoximeEngine {
             }
             .into();
         }
-        if self.cfg.npu_enabled
+        if self.privacy == SessionPrivacy::Normal
+            && self.cfg.npu_enabled
             && let Some(ai) = &self.ai
         {
             if !self.last_fast_candidates.is_empty() {
@@ -801,7 +868,12 @@ impl BoximeEngine {
     pub fn poll_ai_frame(&mut self) -> Option<EngineSnapshot> {
         self.sync_loaded_ai();
         let result = self.ai.as_ref()?.try_recv()?;
-        if result.generation != self.generation || !self.cfg.npu_enabled {
+        if self.privacy != SessionPrivacy::Normal
+            || result.generation != self.generation
+            || !self.cfg.npu_enabled
+            || !self.pinned.is_empty()
+            || self.page_prefix > 0
+        {
             return None;
         }
         let start = Instant::now();

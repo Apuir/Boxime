@@ -4,7 +4,9 @@ use thiserror::Error;
 /// Monotonic generation counter incremented on every state-mutating input event.
 /// Async workers (NPU rescorer/NWP, background Rime jobs) drop results whose
 /// generation no longer matches the engine's current generation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize,
+)]
 pub struct GenerationId(pub u64);
 
 impl GenerationId {
@@ -217,23 +219,53 @@ pub struct PossibleSyllable {
     pub selected: bool,
 }
 
+/// Per-editor policy, deliberately separate from persisted EngineConfig.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionPrivacy {
+    #[default]
+    Normal,
+    Private,
+    Password,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum KeyInput {
-    Char { ch: char },
-    T9Digit { digit: u8 },
+    BeginSession {
+        privacy: SessionPrivacy,
+    },
+    Char {
+        ch: char,
+    },
+    T9Digit {
+        digit: u8,
+    },
     Segment,
     Backspace,
     Space,
     Enter,
     Clear,
-    SelectCandidate { index: usize },
-    DemoteCandidate { index: usize },
-    SelectPossibleSyllable { index: usize },
+    SelectCandidate {
+        index: usize,
+    },
+    DemoteCandidate {
+        index: usize,
+    },
+    SelectPossibleSyllable {
+        index: usize,
+    },
     LoadMoreSingles,
-    CommitText { text: String },
-    CommitPair { open: String, close: String },
-    SetContext { left_context: String },
+    CommitText {
+        text: String,
+    },
+    CommitPair {
+        open: String,
+        close: String,
+    },
+    SetContext {
+        left_context: String,
+    },
     /// Explicitly triggers idle next-word prediction after the UI dwell timer elapses.
     RequestIdlePrediction,
 }
