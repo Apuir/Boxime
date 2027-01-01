@@ -1,3 +1,5 @@
+mod compare;
+
 use boxime_core::{CandidateKind, EngineConfig, InputMode, KeyInput};
 use boxime_engine::BoximeEngine;
 use boxime_lexicon::LexiconBuilder;
@@ -16,6 +18,7 @@ use std::{
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 const USAGE: &str = "boxime-bench compile --rime-dir DIR --out FILE.bxlex
 boxime-bench eval --lexicon FILE.bxlex --cases CASES.json [--lm FILE.bxlm]
+boxime-bench compare-typos --lexicon FILE.bxlex --cases FILE_OR_DIR [--lm FILE.bxlm]
 boxime-bench stress --lexicon FILE.bxlex [--rounds N]
 boxime-bench repl --lexicon FILE.bxlex [--mode qwerty|t9|english]";
 
@@ -33,7 +36,7 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
     let cmd = args.next().ok_or(USAGE)?;
     let allowed: &[&str] = match cmd.as_str() {
         "compile" => &["--rime-dir", "--out"],
-        "eval" => &["--lexicon", "--cases", "--lm"],
+        "eval" | "compare-typos" => &["--lexicon", "--cases", "--lm"],
         "repl" => &["--lexicon", "--mode"],
         "stress" => &["--lexicon", "--rounds"],
         "-h" | "--help" => {
@@ -86,14 +89,17 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
         ..Default::default()
     };
     let open_start = Instant::now();
-    let mut engine = BoximeEngine::open(
-        config,
-        Some(Path::new(need("--lexicon")?)),
-        flags.get("--lm").map(Path::new),
-        None,
-        None,
-        None,
-    )?;
+    let lexicon = Path::new(need("--lexicon")?);
+    let lm = flags.get("--lm").map(Path::new);
+    let open = |cfg| BoximeEngine::open(cfg, Some(lexicon), lm, None, None, None);
+    let mut engine = open(config.clone())?;
+    if cmd == "compare-typos" {
+        let mut disabled = open(EngineConfig {
+            enable_typo_correction: false,
+            ..config
+        })?;
+        return compare::report(&mut disabled, &mut engine, Path::new(need("--cases")?));
+    }
     if cmd == "stress" {
         let open_us = open_start.elapsed().as_micros();
         let rounds = flags
@@ -307,6 +313,53 @@ fn stress(engine: &mut BoximeEngine, rounds: usize) -> Result<()> {
     Ok(())
 }
 
+fn run_case(engine: &mut BoximeEngine, case: &Case, times: &mut Vec<u64>) -> Result<Option<usize>> {
+    let mode = parse_mode(&case.mode)?;
+    let expected = case.expected.words();
+    if case.input.is_empty()
+        || case.bucket.is_empty()
+        || expected.is_empty()
+        || expected.iter().any(String::is_empty)
+        || case.max_rank == 0
+    {
+        return Err(format!("invalid case {}", case.input).into());
+    }
+    type_input(engine, &mode, &case.input, times)?;
+    let mut locked = true;
+    for pin in &case.pinned {
+        let Some(index) = engine
+            .snapshot()
+            .possible_syllables
+            .iter()
+            .position(|s| s.syllable == *pin)
+        else {
+            locked = false;
+            break;
+        };
+        times.push(
+            engine
+                .handle_input(KeyInput::SelectPossibleSyllable { index })
+                .latency_us,
+        );
+    }
+    let candidates = &engine.snapshot().candidates;
+    if !case.pinned.is_empty()
+        && engine
+            .pinned()
+            .last()
+            .is_some_and(|p| p.raw_end == case.input.len())
+    {
+        locked &= candidates
+            .iter()
+            .all(|c| c.syllable_count <= case.pinned.len() && !c.is_abbreviation);
+    }
+    let rank = candidates
+        .iter()
+        .position(|c| locked && c.consumed_len == case.input.len() && expected.contains(&c.text))
+        .map(|i| i + 1);
+    Ok(rank)
+}
+
 fn evaluate(engine: &mut BoximeEngine, cases: Vec<Case>) -> Result<()> {
     if cases.is_empty() {
         return Err("empty case set".into());
@@ -315,59 +368,16 @@ fn evaluate(engine: &mut BoximeEngine, cases: Vec<Case>) -> Result<()> {
     let mut total = Stats::default();
     let (mut singles, mut slots, mut failures) = (0, 0, 0);
     for case in cases {
-        let mode = parse_mode(&case.mode)?;
-        let expected = case.expected.words();
-        if case.input.is_empty()
-            || case.bucket.is_empty()
-            || expected.is_empty()
-            || expected.iter().any(String::is_empty)
-            || case.max_rank == 0
-        {
-            return Err(format!("invalid case {}", case.input).into());
-        }
         let mut times = vec![];
-        type_input(engine, &mode, &case.input, &mut times)?;
-        let mut locked = true;
-        for pin in &case.pinned {
-            let Some(index) = engine
-                .snapshot()
-                .possible_syllables
-                .iter()
-                .position(|s| s.syllable == *pin)
-            else {
-                locked = false;
-                break;
-            };
-            times.push(
-                engine
-                    .handle_input(KeyInput::SelectPossibleSyllable { index })
-                    .latency_us,
-            );
-        }
+        let rank = run_case(engine, &case, &mut times)?;
         let candidates = &engine.snapshot().candidates;
-        if !case.pinned.is_empty()
-            && engine
-                .pinned()
-                .last()
-                .is_some_and(|p| p.raw_end == case.input.len())
-        {
-            locked &= candidates
-                .iter()
-                .all(|c| c.syllable_count <= case.pinned.len() && !c.is_abbreviation);
-        }
-        let rank = candidates
-            .iter()
-            .position(|c| {
-                locked && c.consumed_len == case.input.len() && expected.contains(&c.text)
-            })
-            .map(|i| i + 1);
         if case.required && rank.is_none_or(|r| r > case.max_rank) {
             failures += 1;
             eprintln!(
                 "{} {} expected {:?} within top {}, got {:?}",
                 case.bucket,
                 case.input,
-                expected,
+                case.expected.words(),
                 case.max_rank,
                 candidates
                     .iter()
@@ -376,7 +386,9 @@ fn evaluate(engine: &mut BoximeEngine, cases: Vec<Case>) -> Result<()> {
                     .collect::<Vec<_>>()
             );
         }
-        if mode == InputMode::PinyinT9 && (case.bucket == "short_t9" || case.input.len() <= 3) {
+        if engine.snapshot().mode == InputMode::PinyinT9
+            && (case.bucket == "short_t9" || case.input.len() <= 3)
+        {
             for candidate in candidates.iter().take(5) {
                 slots += 1;
                 singles += usize::from(candidate.kind == CandidateKind::SingleChar);
