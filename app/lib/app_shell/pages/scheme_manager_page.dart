@@ -37,6 +37,7 @@ class _SchemeManagerPageState extends State<SchemeManagerPage> {
   }
 
   Future<void> _loadDir(String relPath) async {
+    if (!mounted) return;
     setState(() {
       _currentRelDir = relPath;
       _loadingFiles = true;
@@ -72,46 +73,32 @@ class _SchemeManagerPageState extends State<SchemeManagerPage> {
       final dir = widget.schemeStore.status.rootDir;
       if (dir.isNotEmpty) {
         await Clipboard.setData(ClipboardData(text: dir));
+        _snack('已复制目录路径');
+      } else {
+        _snack('无法打开目录');
       }
-      _snack('已复制目录路径');
     }
   }
 
-  Future<void> _importFile() async {
+  Future<void> _import({bool folder = false}) async {
     setState(() {
       _busy = true;
       _busyMessage = '正在导入…';
     });
     try {
-      final res = await widget.schemeStore.importFile();
+      final store = widget.schemeStore;
+      final res = await (folder ? store.importFolder() : store.importFile());
       if (res['cancelled'] == true) return;
-      if (res['ok'] == true) {
-        final count = (res['importedFiles'] as num?)?.toInt() ?? 1;
-        await _loadDir(_currentRelDir);
-        _snack('已导入 $count 个文件');
+      final count = (res['importedFiles'] as num?)?.toInt() ?? 0;
+      if (res['ok'] == true && count > 0) {
+        await _loadDir('');
+        final activated = res['path']?.toString().toLowerCase().endsWith('.bxlex') == true;
+        _snack(activated ? '已导入并选用词库' : '已导入 $count 个文件，请部署所需方案');
       } else {
-        _snack('导入失败：${res['error'] ?? ''}');
+        _snack('导入失败，${res['error'] ?? '没有可用文件'}');
       }
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-  }
-
-  Future<void> _importFolder() async {
-    setState(() {
-      _busy = true;
-      _busyMessage = '正在导入…';
-    });
-    try {
-      final res = await widget.schemeStore.importFolder();
-      if (res['cancelled'] == true) return;
-      if (res['ok'] == true) {
-        final count = (res['importedFiles'] as num?)?.toInt() ?? 0;
-        await _loadDir(_currentRelDir);
-        _snack('已导入 $count 个文件');
-      } else {
-        _snack('导入失败：${res['error'] ?? ''}');
-      }
+    } on PlatformException catch (e) {
+      _snack(e.message ?? '导入失败');
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -166,9 +153,10 @@ class _SchemeManagerPageState extends State<SchemeManagerPage> {
           _snack('部署失败：${res['error'] ?? ''}');
         }
       } else {
-        await widget.schemeStore.reloadEngine();
-        _snack('已重载');
+        _snack('找不到可编译词典，请先导入方案文件');
       }
+    } on PlatformException catch (e) {
+      _snack(e.message ?? '部署失败');
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -219,7 +207,15 @@ class _SchemeManagerPageState extends State<SchemeManagerPage> {
     nameCtrl.dispose();
     if (createdName == null || createdName.isEmpty) return;
     final rel = _currentRelDir.isEmpty ? createdName : '$_currentRelDir/$createdName';
-    await widget.schemeStore.writeFile(rel, '');
+    if (createdName.contains('/') || createdName.contains('\\') ||
+        _files.any((file) => file.name == createdName) || !_isEditableText(createdName)) {
+      _snack('请选择未使用的文本文件名');
+      return;
+    }
+    if (!await widget.schemeStore.writeFile(rel, '')) {
+      _snack('创建失败');
+      return;
+    }
     await _loadDir(_currentRelDir);
     if (mounted) {
       await _openTextEditor(rel, createdName);
@@ -258,7 +254,12 @@ class _SchemeManagerPageState extends State<SchemeManagerPage> {
       ),
     );
     if (ok == true) {
-      await widget.schemeStore.deleteFile(entry.relativePath);
+      final deleted = await widget.schemeStore.deleteFile(entry.relativePath);
+      if (!deleted) {
+        _snack('删除失败');
+      } else if (entry.name.toLowerCase().endsWith('.boxime.tsv')) {
+        _snack('词包文件已删除，请重新部署方案');
+      }
       await _loadDir(_currentRelDir);
     }
   }
@@ -268,6 +269,7 @@ class _SchemeManagerPageState extends State<SchemeManagerPage> {
     return lower.endsWith('.yaml') ||
         lower.endsWith('.yml') ||
         lower.endsWith('.txt') ||
+        lower.endsWith('.boxime.tsv') ||
         lower.endsWith('.dict') ||
         lower.endsWith('.json') ||
         lower.endsWith('.lua') ||
@@ -350,14 +352,15 @@ class _SchemeManagerPageState extends State<SchemeManagerPage> {
                           leading: const Icon(Icons.archive_outlined),
                           title: const Text('导入文件 / 压缩包'),
                           trailing: const Icon(Icons.chevron_right_rounded),
-                          onTap: _busy ? null : _importFile,
+                          subtitle: const Text('支持词典和 .boxime.tsv 词包。部署后生效。'),
+                          onTap: _busy ? null : () => _import(),
                         ),
                         const Divider(height: 1, indent: 56),
                         ListTile(
                           leading: const Icon(Icons.drive_folder_upload_outlined),
                           title: const Text('导入目录'),
                           trailing: const Icon(Icons.chevron_right_rounded),
-                          onTap: _busy ? null : _importFolder,
+                          onTap: _busy ? null : () => _import(folder: true),
                         ),
                         const Divider(height: 1, indent: 56),
                         ListTile(
@@ -561,7 +564,9 @@ class _SchemeFileEditorPageState extends State<_SchemeFileEditorPage> {
   Future<void> _save() async {
     setState(() => _saving = true);
     try {
-      await widget.schemeStore.writeFile(widget.relativePath, _controller.text);
+      if (!await widget.schemeStore.writeFile(widget.relativePath, _controller.text)) {
+        throw StateError('无法写入此文件');
+      }
       if (!mounted) return;
       setState(() {
         _dirty = false;

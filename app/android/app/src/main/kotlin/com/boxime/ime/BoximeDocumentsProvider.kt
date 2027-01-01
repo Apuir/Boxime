@@ -86,10 +86,13 @@ class BoximeDocumentsProvider : DocumentsProvider() {
         documentId: String,
         mode: String,
         signal: CancellationSignal?,
-    ): ParcelFileDescriptor = ParcelFileDescriptor.open(
-        fileFromDocumentId(documentId),
-        ParcelFileDescriptor.parseMode(mode),
-    )
+    ): ParcelFileDescriptor {
+        val file = fileFromDocumentId(documentId)
+        if (mode != "r" && file.isMappedAsset) {
+            throw FileNotFoundException("请从方案管理导入，不能原地修改正在使用的词库")
+        }
+        return ParcelFileDescriptor.open(file, ParcelFileDescriptor.parseMode(mode))
+    }
 
     override fun openDocumentThumbnail(
         documentId: String,
@@ -138,7 +141,9 @@ class BoximeDocumentsProvider : DocumentsProvider() {
         validateDisplayName(displayName)
         val source = fileFromDocumentId(documentId)
         val target = source.resolveSibling(displayName)
-        if (target.exists() || !source.renameTo(target)) {
+        if (source == filesRoot || (source.isMappedAsset && !target.isMappedAsset)
+            || target.exists() || !source.renameTo(target)
+        ) {
             throw FileNotFoundException("rename failed: $documentId -> $displayName")
         }
         notifyChanged(parentDocumentId(documentId))
@@ -233,7 +238,7 @@ class BoximeDocumentsProvider : DocumentsProvider() {
         } else {
             0
         }
-        if (file.canWrite()) {
+        if (file.canWrite() && !file.isMappedAsset) {
             flags = flags or if (file.isDirectory) {
                 Document.FLAG_DIR_SUPPORTS_CREATE
             } else {
@@ -276,6 +281,9 @@ class BoximeDocumentsProvider : DocumentsProvider() {
         )
     }
 
+    private val File.isMappedAsset: Boolean
+        get() = extension.lowercase() in setOf("bxlex", "bxlm")
+
     private val File.mimeType: String
         get() = when {
             isDirectory -> Document.MIME_TYPE_DIR
@@ -293,7 +301,7 @@ class BoximeDocumentsProvider : DocumentsProvider() {
         private const val MIME_TYPE_BIN = "application/octet-stream"
 
         private val TEXT_EXTENSIONS = setOf(
-            "txt", "dict", "yaml", "yml", "json", "conf", "ini", "lua", "md", "mb",
+            "txt", "tsv", "dict", "yaml", "yml", "json", "conf", "ini", "lua", "md", "mb",
         )
 
         private val DEFAULT_ROOT_PROJECTION = arrayOf(
@@ -315,12 +323,13 @@ class BoximeDocumentsProvider : DocumentsProvider() {
         )
 
         fun appRootDir(context: Context): File {
-            val base = context.getExternalFilesDir(null) ?: context.filesDir
-            return base.apply { mkdirs() }
+            // Never expose filesDir (personal LM, clipboard, settings) when
+            // removable storage is unavailable. Preserve the old Rime path.
+            return context.getExternalFilesDir(null) ?: schemeRootDir(context)
         }
 
         fun schemeRootDir(context: Context): File {
-            return File(appRootDir(context), "rime").apply { mkdirs() }
+            return File(context.getExternalFilesDir(null) ?: context.filesDir, "rime").apply { mkdirs() }
         }
     }
 }

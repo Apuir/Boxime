@@ -6,6 +6,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.os.ParcelFileDescriptor
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import android.util.Log
@@ -18,7 +19,6 @@ import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
-import java.util.zip.ZipInputStream
 import kotlin.concurrent.thread
 
 /**
@@ -326,6 +326,7 @@ object BoximeSchemeManager {
     private fun detectDefaultSchema(root: File): Pair<String, String> {
         val preferred = parseDefaultSchemaOrder(root)
         for (sid in preferred) {
+            if (sid.contains('/') || sid.contains('\\')) continue
             val f = File(root, "$sid.schema.yaml")
             if (f.isFile) return parseSchemaMeta(f)
         }
@@ -478,6 +479,7 @@ object BoximeSchemeManager {
 
     fun writeFileText(relativePath: String, content: String) {
         val file = resolveRelative(relativePath)
+        require(file.extension.lowercase() !in setOf("bxlex", "bxlm")) { "请通过文件导入替换二进制词库" }
         file.parentFile?.mkdirs()
         file.writeText(content)
     }
@@ -547,105 +549,71 @@ object BoximeSchemeManager {
         }
     }
 
-    fun importDocumentUri(uri: Uri, onDone: (Map<String, Any?>) -> Unit) {
+    private external fun validateLexicon(fd: Int): Boolean
+
+    private fun validLexicon(file: File): Boolean {
+        try {
+            System.loadLibrary("boxime_ffi")
+            return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use {
+                validateLexicon(it.fd)
+            }
+        } catch (e: LinkageError) {
+            throw IllegalStateException("无法加载词库校验模块", e)
+        }
+    }
+
+    private fun importFiles(
+        onDone: (Map<String, Any?>) -> Unit,
+        stage: (SchemeImport) -> Pair<String, File?>,
+    ) {
         thread(name = "boxime-scheme-import") {
-            try {
+            val result = try {
                 awaitSeedIfInitialized()
-                val ctx = requireCtx()
-                val name = queryDisplayName(uri) ?: "imported_file"
                 val root = schemeDir()
-                val lower = name.lowercase()
-                var importedFiles = 0
-                if (lower.endsWith(".zip")) {
-                    ctx.contentResolver.openInputStream(uri)?.use { raw ->
-                        ZipInputStream(raw.buffered()).use { zis ->
-                            var entry = zis.nextEntry
-                            val rootCanon = root.canonicalPath
-                            while (entry != null) {
-                                val cleanName = entry.name.trimStart('/')
-                                if (cleanName.isNotEmpty() && !cleanName.contains("..")) {
-                                    val outFile = File(root, cleanName)
-                                    if (outFile.canonicalPath.startsWith(rootCanon)) {
-                                        if (entry.isDirectory) {
-                                            outFile.mkdirs()
-                                        } else {
-                                            outFile.parentFile?.mkdirs()
-                                            outFile.outputStream().buffered().use { out ->
-                                                zis.copyTo(out)
-                                            }
-                                            importedFiles += 1
-                                        }
-                                    }
-                                }
-                                zis.closeEntry()
-                                entry = zis.nextEntry
-                            }
-                        }
+                SchemeImport(root, ::validLexicon).use { batch ->
+                    val (name, dest) = stage(batch)
+                    val count = batch.install()
+                    if (dest != null && dest.extension.equals("bxlex", ignoreCase = true)) {
+                        activateScheme("bxlex:${dest.name}", dest.nameWithoutExtension, dest.absolutePath)
                     }
-                    mainHandler.post {
-                        onDone(mapOf("ok" to true, "importedFiles" to importedFiles, "name" to name))
-                    }
-                } else {
-                    val dest = when {
-                        lower.endsWith(".dict.yaml") -> File(File(root, "dicts").apply { mkdirs() }, name)
-                        lower.endsWith(".txt") && lower.contains("emoji") ->
-                            File(File(root, "opencc").apply { mkdirs() }, name)
-                        else -> File(root, name)
-                    }
-                    ctx.contentResolver.openInputStream(uri)?.use { input ->
-                        dest.outputStream().buffered().use { output -> input.copyTo(output) }
-                    }
-                    if (lower.endsWith(".bxlex")) {
-                        val rel = dest.relativeTo(root).path
-                        activateScheme("bxlex:$rel", name.removeSuffix(".bxlex"), dest.absolutePath)
-                    }
-                    mainHandler.post {
-                        onDone(mapOf("ok" to true, "importedFiles" to 1, "name" to name, "path" to dest.absolutePath))
-                    }
+                    mapOf("ok" to true, "importedFiles" to count, "name" to name, "path" to dest?.absolutePath)
                 }
             } catch (e: Exception) {
-                Log.e(TAG, "Import failed", e)
-                mainHandler.post { onDone(mapOf("ok" to false, "error" to (e.message ?: "导入失败"))) }
+                Log.w(TAG, "Import failed: ${e.javaClass.simpleName}")
+                mapOf("ok" to false, "error" to (e.message ?: "导入失败"))
             }
+            mainHandler.post { onDone(result) }
+        }
+    }
+
+    fun importDocumentUri(uri: Uri, onDone: (Map<String, Any?>) -> Unit) {
+        importFiles(onDone) { batch ->
+            val name = checkNotNull(queryDisplayName(uri)) { "无法读取文件名" }
+            val target = requireCtx().contentResolver.openInputStream(uri).use { batch.document(name, it) }
+            name to target
         }
     }
 
     fun importTreeUri(treeUri: Uri, onDone: (Map<String, Any?>) -> Unit) {
-        thread(name = "boxime-scheme-folder-import") {
-            try {
-                awaitSeedIfInitialized()
-                val ctx = requireCtx()
-                val srcRoot = DocumentFile.fromTreeUri(ctx, treeUri)
-                    ?: throw IllegalStateException("无法读取所选目录")
-                val dstRoot = schemeDir()
-                var count = 0
-                fun copyNode(doc: DocumentFile, dstDir: File, depth: Int) {
-                    if (depth > 4) return
-                    val name = doc.name ?: return
-                    if (name.startsWith(".")) return
-                    if (doc.isDirectory) {
-                        val sub = File(dstDir, name).apply { mkdirs() }
-                        for (child in doc.listFiles()) {
-                            copyNode(child, sub, depth + 1)
-                        }
-                    } else if (doc.isFile) {
-                        val target = File(dstDir, name)
-                        ctx.contentResolver.openInputStream(doc.uri)?.use { input ->
-                            target.outputStream().buffered().use { output -> input.copyTo(output) }
-                        }
-                        count += 1
+        importFiles(onDone) { batch ->
+            val ctx = requireCtx()
+            val srcRoot = checkNotNull(DocumentFile.fromTreeUri(ctx, treeUri)) { "无法读取所选目录" }
+            fun copyNode(doc: DocumentFile, prefix: String, depth: Int) {
+                require(depth <= 24) { "方案目录超过 24 层" }
+                val name = SchemeImport.checkName(checkNotNull(doc.name) { "无法读取文件名" })
+                if (name.startsWith(".")) return
+                val path = prefix + name
+                if (doc.isDirectory) {
+                    for (child in doc.listFiles()) copyNode(child, "$path/", depth + 1)
+                } else {
+                    check(doc.isFile) { "无法读取所选文件" }
+                    checkNotNull(ctx.contentResolver.openInputStream(doc.uri)) { "无法读取所选文件" }.use {
+                        batch.add(path, it)
                     }
                 }
-                for (child in srcRoot.listFiles()) {
-                    copyNode(child, dstRoot, 0)
-                }
-                mainHandler.post {
-                    onDone(mapOf("ok" to true, "importedFiles" to count, "name" to (srcRoot.name ?: "目录")))
-                }
-            } catch (e: Exception) {
-                Log.e(TAG, "Folder import failed", e)
-                mainHandler.post { onDone(mapOf("ok" to false, "error" to (e.message ?: "导入失败"))) }
             }
+            for (child in srcRoot.listFiles()) copyNode(child, "", 1)
+            (srcRoot.name ?: "目录") to null
         }
     }
 
