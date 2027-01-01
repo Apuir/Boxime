@@ -1,5 +1,6 @@
 //! C ABI for Dart and JNI. See include/boxime_ffi.h for the ownership contract.
 mod scheme;
+mod strokes;
 
 use boxime_core::EngineConfig;
 use boxime_engine::{BoximeEngine, layout_spec, theme_palette};
