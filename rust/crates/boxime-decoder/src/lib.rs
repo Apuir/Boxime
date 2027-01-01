@@ -3,6 +3,7 @@ mod correction;
 mod english;
 pub mod lattice;
 mod mixed;
+mod shuangpin;
 
 use boxime_core::{Candidate, CandidateKind, CandidateSource, PossibleSyllable};
 use rustc_hash::FxHasher;
@@ -10,6 +11,7 @@ use std::hash::{Hash, Hasher};
 
 pub use english::decode_english;
 pub use lattice::{decode_qwerty, decode_t9};
+pub use shuangpin::decode_shuangpin;
 
 #[derive(Default, Debug)]
 pub struct DecodeResult {
