@@ -171,6 +171,7 @@ pub enum CandidateSource {
     SingleCharStream,
     UserLm,
     UserPinned,
+    Revision,
     RimeEngine,
     NgramPrediction,
     NeuralNwp,
@@ -242,6 +243,10 @@ pub enum KeyInput {
     T9Digit {
         digit: u8,
     },
+    EditSyllable {
+        index: usize,
+    },
+    UndoRevision,
     Segment,
     Backspace,
     Space,

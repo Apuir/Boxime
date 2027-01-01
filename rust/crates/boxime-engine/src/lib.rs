@@ -5,6 +5,7 @@ mod layout;
 mod learning;
 mod native;
 mod personal;
+mod revision;
 
 use boxime_ai::{AiBackend, AiTask, AiTaskMode, AiWorker, BoximeLmBackend, QnnHtpConfig};
 use boxime_core::{
@@ -69,6 +70,7 @@ pub struct BoximeEngine {
     static_lm: Option<Arc<StaticLm>>,
     user_lm: Learning,
     personal: personal::PersonalIndex,
+    revision: revision::Revision,
     privacy: SessionPrivacy,
     rime: Option<RimeWorker>,
     native_ready: bool,
@@ -143,6 +145,7 @@ impl BoximeEngine {
             privacy: SessionPrivacy::Normal,
             user_lm,
             personal,
+            revision: Default::default(),
             rime: None,
             native_ready: false,
             native_generation: generation,
@@ -282,6 +285,7 @@ impl BoximeEngine {
     }
 
     fn clear(&mut self) {
+        self.revision = Default::default();
         self.personal.partial = None;
         self.raw_input.clear();
         self.pinned.clear();
@@ -447,6 +451,9 @@ impl BoximeEngine {
         if matches!(self.mode, InputMode::RimeNative { .. }) {
             return self.native_input(input, start);
         }
+        if let Some(frame) = self.revision_event(&input, start) {
+            return frame;
+        }
         let mut committed = None;
         let mut allow_nwp = false;
         let mut force_idle_predict = false;
@@ -454,7 +461,7 @@ impl BoximeEngine {
             self.single_batch = 0;
         }
         match input {
-            BeginSession { .. } => unreachable!(),
+            BeginSession { .. } | EditSyllable { .. } | UndoRevision => unreachable!(),
             Char { ch } => self.raw_input.push(ch),
             T9Digit { digit: d @ 2..=9 } => self.raw_input.push((b'0' + d) as char),
             T9Digit { .. } => {}
@@ -822,6 +829,7 @@ impl BoximeEngine {
         force_idle_predict: bool,
         start: Instant,
     ) -> EngineSnapshot {
+        self.revision = Default::default();
         self.sync_loaded_ai();
         if matches!(self.mode, InputMode::RimeNative { .. }) {
             return self.native_snapshot(None, committed, start);

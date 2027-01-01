@@ -860,3 +860,39 @@ fn selecting_several_parts_learns_reading_as_one_and_reset_clears_it() {
             .is_empty()
     );
 }
+
+#[test]
+fn local_edits_keep_surrounding_text_until_confirmed() {
+    for (mode, raw) in [
+        (InputMode::PinyinQwerty, "wonihao"),
+        (InputMode::PinyinT9, "9664426"),
+    ] {
+        let mut e = engine();
+        e.set_mode(mode);
+        let original = input(&mut e, raw);
+        assert_eq!(original.candidates[0].text, "我你好");
+        let alternatives = e.handle_input(EditSyllable { index: 1 });
+        let index = alternatives
+            .candidates
+            .iter()
+            .position(|c| c.text == "我拟好")
+            .unwrap();
+        let updated = e.handle_input(SelectCandidate { index });
+        assert_eq!(updated.candidates[0].text, "我拟好");
+        assert_eq!(updated.raw_input, raw);
+        assert!(updated.committed_text.is_none());
+        let options = e.handle_input(EditSyllable { index: 2 });
+        let index = options
+            .candidates
+            .iter()
+            .position(|c| c.text == "我拟号")
+            .unwrap();
+        e.handle_input(SelectCandidate { index });
+        assert_eq!(e.handle_input(UndoRevision).candidates[0].text, "我拟好");
+        assert_eq!(
+            e.handle_input(Space).committed_text.as_deref(),
+            Some("我拟好")
+        );
+        assert!(e.handle_input(UndoRevision).candidates.is_empty());
+    }
+}
