@@ -137,6 +137,14 @@ class FeedbackGestureSettingsPage extends StatelessWidget {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
+                      SwitchListTile.adaptive(
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text('长按空格打开语音'),
+                        subtitle: const Text('九键、全键和英文键盘均可用'),
+                        value: g.longPressSpaceVoice,
+                        onChanged: (v) => updateGesture((c) => c.copyWith(longPressSpaceVoice: v)),
+                      ),
+                      const SizedBox(height: 8),
                       const Text('符号手势', style: TextStyle(fontWeight: FontWeight.w600)),
                       const SizedBox(height: 8),
                       DropdownButtonFormField<SymbolGestureMode>(

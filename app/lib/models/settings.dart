@@ -451,6 +451,7 @@ class FeedbackSettings {
 class GestureSettings {
   final SymbolGestureMode symbolGestureMode;
   final int longPressDelayMs;
+  final bool longPressSpaceVoice;
   final double swipeUpRatio;
   final double swipeUpDirectionTan;
   final double cursorStepDp;
@@ -458,6 +459,7 @@ class GestureSettings {
   const GestureSettings({
     this.symbolGestureMode = SymbolGestureMode.both,
     this.longPressDelayMs = 220,
+    this.longPressSpaceVoice = true,
     this.swipeUpRatio = 1.0,
     this.swipeUpDirectionTan = 1.5,
     this.cursorStepDp = 12.0,
@@ -475,6 +477,7 @@ class GestureSettings {
 
     return GestureSettings(
       symbolGestureMode: SymbolGestureMode.fromWire(j['symbol_gesture_mode']),
+      longPressSpaceVoice: j['long_press_space_voice'] as bool? ?? true,
       longPressDelayMs: ((j['long_press_delay_ms'] as num?)?.toInt() ?? 220).clamp(140, 520),
       swipeUpRatio: d('swipe_up_ratio', 1.0, 0.4, 1.5),
       swipeUpDirectionTan: d('swipe_up_direction_tan', 1.5, 0.5, 4.0),
@@ -485,6 +488,7 @@ class GestureSettings {
   Json toJson() => {
         'symbol_gesture_mode': symbolGestureMode.wire,
         'long_press_delay_ms': longPressDelayMs,
+        'long_press_space_voice': longPressSpaceVoice,
         'swipe_up_ratio': swipeUpRatio,
         'swipe_up_direction_tan': swipeUpDirectionTan,
         'cursor_step_dp': cursorStepDp,
@@ -493,12 +497,14 @@ class GestureSettings {
   GestureSettings copyWith({
     SymbolGestureMode? symbolGestureMode,
     int? longPressDelayMs,
+    bool? longPressSpaceVoice,
     double? swipeUpRatio,
     double? swipeUpDirectionTan,
     double? cursorStepDp,
   }) {
     return GestureSettings(
       symbolGestureMode: symbolGestureMode ?? this.symbolGestureMode,
+      longPressSpaceVoice: longPressSpaceVoice ?? this.longPressSpaceVoice,
       longPressDelayMs: (longPressDelayMs ?? this.longPressDelayMs).clamp(140, 520),
       swipeUpRatio: (swipeUpRatio ?? this.swipeUpRatio).clamp(0.4, 1.5).toDouble(),
       swipeUpDirectionTan: (swipeUpDirectionTan ?? this.swipeUpDirectionTan).clamp(0.5, 4.0).toDouble(),
@@ -512,6 +518,7 @@ class GestureSettings {
       other is GestureSettings &&
           symbolGestureMode == other.symbolGestureMode &&
           longPressDelayMs == other.longPressDelayMs &&
+          longPressSpaceVoice == other.longPressSpaceVoice &&
           swipeUpRatio == other.swipeUpRatio &&
           swipeUpDirectionTan == other.swipeUpDirectionTan &&
           cursorStepDp == other.cursorStepDp;
@@ -520,6 +527,7 @@ class GestureSettings {
   int get hashCode => Object.hash(
         symbolGestureMode,
         longPressDelayMs,
+        longPressSpaceVoice,
         swipeUpRatio,
         swipeUpDirectionTan,
         cursorStepDp,

@@ -19,7 +19,8 @@ class PreeditStrip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final preedit = controller.isComposingLayout ? controller.snapshot.preedit : '';
+    final preedit = controller.isComposingLayout && !controller.passwordField
+        ? controller.snapshot.preedit : '';
     if (preedit.isEmpty) return const SizedBox(height: height);
     final p = controller.palette;
     final parts = preedit.split("'");
@@ -90,7 +91,10 @@ class _CandidateBarState extends State<CandidateBar> {
   KeyboardController get c => widget.controller;
 
   bool _scroll(ScrollNotification event) {
-    if (event is ScrollStartNotification) _requested = false;
+    if (event is ScrollStartNotification) {
+      c.freezeCandidateOrder();
+      _requested = false;
+    }
     if (event is OverscrollNotification &&
         event.overscroll > 0 &&
         !_requested &&
@@ -113,61 +117,65 @@ class _CandidateBarState extends State<CandidateBar> {
     final chipBg = c.expanded
         ? p.keyBg
         : (index == 0 ? p.keyBg : p.functionKeyBg.withValues(alpha: 0.85));
-    return Padding(
-      padding: EdgeInsets.symmetric(
-        horizontal: c.expanded ? 3 : 3,
-        vertical: c.expanded ? 3 : 2,
-      ),
-      child: Material(
-        color: chipBg,
-        borderRadius: chipRadius,
-        child: InkWell(
+    return Listener(
+      key: ValueKey((c.snapshot.generation, candidate.id, candidate.text)),
+      onPointerDown: (_) => c.freezeCandidateOrder(),
+      child: Padding(
+        padding: EdgeInsets.symmetric(
+          horizontal: 3,
+          vertical: c.expanded ? 3 : 2,
+        ),
+        child: Material(
+          color: chipBg,
           borderRadius: chipRadius,
-          onTap: () => c.dispatch(KeyAction.input('select_candidate', {'index': index})),
-          onLongPress: () => c.openCandidateActions(index),
-          child: Container(
-            alignment: Alignment.center,
-            constraints: BoxConstraints(minWidth: c.expanded ? 0 : 42),
-            padding: EdgeInsets.symmetric(horizontal: c.expanded ? 6 : 11),
-            decoration: BoxDecoration(
-              borderRadius: chipRadius,
-              border: behavior.showCandidateBorder
-                  ? Border.all(color: p.keyShadow.withValues(alpha: 0.45), width: 0.8)
-                  : null,
-            ),
-            child: FittedBox(
-              fit: BoxFit.scaleDown,
-              child: annotation != null && annotation.isNotEmpty
-                  ? Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Text(
-                          displayText,
-                          style: TextStyle(
-                            fontSize: behavior.candidateFontSizeSp * 0.9,
-                            fontWeight: index == 0 ? FontWeight.w600 : FontWeight.w400,
-                            color: p.keyText,
-                            height: 1.05,
+          child: InkWell(
+            borderRadius: chipRadius,
+            onTap: () => c.dispatch(KeyAction.input('select_candidate', {'index': index})),
+            onLongPress: () => c.openCandidateActions(index),
+            child: Container(
+              alignment: Alignment.center,
+              constraints: BoxConstraints(minWidth: c.expanded ? 0 : 42),
+              padding: EdgeInsets.symmetric(horizontal: c.expanded ? 6 : 11),
+              decoration: BoxDecoration(
+                borderRadius: chipRadius,
+                border: behavior.showCandidateBorder
+                    ? Border.all(color: p.keyShadow.withValues(alpha: 0.45), width: 0.8)
+                    : null,
+              ),
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: annotation != null && annotation.isNotEmpty
+                    ? Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            displayText,
+                            style: TextStyle(
+                              fontSize: behavior.candidateFontSizeSp * 0.9,
+                              fontWeight: index == 0 ? FontWeight.w600 : FontWeight.w400,
+                              color: p.keyText,
+                              height: 1.05,
+                            ),
                           ),
-                        ),
-                        Text(
-                          annotation,
-                          style: TextStyle(
-                            fontSize: 10,
-                            color: p.hintText,
-                            height: 1.0,
+                          Text(
+                            annotation,
+                            style: TextStyle(
+                              fontSize: 10,
+                              color: p.hintText,
+                              height: 1.0,
+                            ),
                           ),
+                        ],
+                      )
+                    : Text(
+                        displayText,
+                        style: TextStyle(
+                          fontSize: behavior.candidateFontSizeSp,
+                          fontWeight: index == 0 ? FontWeight.w600 : FontWeight.w400,
+                          color: p.keyText,
                         ),
-                      ],
-                    )
-                  : Text(
-                      displayText,
-                      style: TextStyle(
-                        fontSize: behavior.candidateFontSizeSp,
-                        fontWeight: index == 0 ? FontWeight.w600 : FontWeight.w400,
-                        color: p.keyText,
                       ),
-                    ),
+              ),
             ),
           ),
         ),
@@ -179,6 +187,31 @@ class _CandidateBarState extends State<CandidateBar> {
   Widget build(BuildContext context) {
     final bh = widget.barHeight;
     final vPad = bh < 48 ? 3.0 : 6.0;
+    if (c.passwordField && c.kind != KeyboardKind.symbol && c.kind != KeyboardKind.emoji) {
+      return SizedBox(
+        height: bh,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          child: Row(
+            children: [
+              Icon(Icons.lock_outline_rounded, size: 18, color: c.palette.hintText),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text('密码输入', maxLines: 1, overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 14, color: c.palette.keyText)),
+              ),
+              _ToolIcon(
+                key: const Key('toolbar_dismiss_btn'),
+                palette: c.palette,
+                icon: Icons.keyboard_hide_outlined,
+                tooltip: '收起键盘',
+                onTap: () => c.executeTool(BoximeToolId.dismiss),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
     if (c.overlay == KeyboardOverlay.toolDrawer) {
       return _ToolDrawerHeader(c, barHeight: bh);
     }
@@ -352,12 +385,12 @@ class _CandidateBarState extends State<CandidateBar> {
               style: TextStyle(color: p.keyText, fontWeight: FontWeight.w700, fontSize: 14),
             ),
           ),
-          _ToolPill(
+          if (!c.privateSession) _ToolPill(
             key: const Key('candidate_demote_btn'),
             palette: p,
             icon: Icons.arrow_downward_rounded,
-            label: '降权',
-            tooltip: '降低该词排序（忘记误选词）',
+            label: '减少推荐',
+            tooltip: '减少推荐这个词',
             active: true,
             onTap: c.demoteActionCandidate,
           ),
@@ -1270,12 +1303,12 @@ class _ExpandedCandidatePanelState extends State<_ExpandedCandidatePanel> {
                   style: TextStyle(color: p.keyText, fontWeight: FontWeight.w700, fontSize: 14),
                 ),
               ),
-              _ToolPill(
+              if (!c.privateSession) _ToolPill(
                 key: const Key('candidate_demote_btn'),
                 palette: p,
                 icon: Icons.arrow_downward_rounded,
-                label: '降权',
-                tooltip: '降低该词排序（忘记误选词）',
+                label: '减少推荐',
+                tooltip: '减少推荐这个词',
                 active: true,
                 onTap: c.demoteActionCandidate,
               ),
@@ -1311,6 +1344,8 @@ class _ExpandedCandidatePanelState extends State<_ExpandedCandidatePanel> {
     final item = c.snapshot.candidates[originalIndex];
     final isEmoji = item.kind == 'emoji';
     return InkWell(
+      key: ValueKey((c.snapshot.generation, item.id, item.text)),
+      onTapDown: (_) => c.freezeCandidateOrder(),
       onTap: () => c.dispatch(KeyAction.input('select_candidate', {'index': originalIndex})),
       onLongPress: () => c.openCandidateActions(originalIndex),
       child: Center(

@@ -97,8 +97,37 @@ class _KeyboardState extends State<BoximeKeyboardView> {
   final _press = ValueNotifier<_Press?>(null);
   final _bubble = ValueNotifier<BubblePainter?>(null);
 
+  late int _session;
+
+  @override
+  void initState() {
+    super.initState();
+    _session = c.sessionEpoch;
+    c.addListener(_checkSession);
+  }
+
+  @override
+  void didUpdateWidget(BoximeKeyboardView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller == c) return;
+    oldWidget.controller.removeListener(_checkSession);
+    _session = -1;
+    _checkSession();
+    c.addListener(_checkSession);
+  }
+
+  // A finger may still be down while Android replaces the active InputConnection.
+  void _checkSession() {
+    if (_session == c.sessionEpoch) return;
+    _session = c.sessionEpoch;
+    _press.value?.cancelTimers();
+    _press.value = null;
+    _bubble.value = null;
+  }
+
   @override
   void dispose() {
+    c.removeListener(_checkSession);
     _press.value?.cancelTimers();
     _press.dispose();
     _bubble.dispose();
@@ -274,9 +303,9 @@ class _KeyboardState extends State<BoximeKeyboardView> {
       });
       return;
     }
-    // T9 spacebar: tap = space, swipe-up = '0', horizontal drag = cursor scrub,
-    // stationary long-press = open offline voice input.
-    if (c.kind == KeyboardKind.t9 && _isSpaceKey(key)) {
+    if (c.passwordField) return;
+    if ((c.kind == KeyboardKind.t9 || c.kind == KeyboardKind.qwerty) && _isSpaceKey(key)) {
+      if (!c.settings.gesture.longPressSpaceVoice) return;
       press.longPressTimer = Timer(_longPressDelay, () {
         if (_press.value != press || press.spaceScrubbing || press.swipe) return;
         press.handledOnLongPress = true;
@@ -315,7 +344,7 @@ class _KeyboardState extends State<BoximeKeyboardView> {
     // Backspace swipe-up reveals "清空" popup and clears the entire host input field
     // on release (strictly distinct from the separate T9 "清空" key that clears preedit only).
     if (press.key.label == '⌫') {
-      if (press.backspaceRepeating) return;
+      if (c.passwordField || press.backspaceRepeating) return;
       final gestureCfg = c.settings.gesture;
       final swipeUp = c.bridge.isSwipeUp(
         delta.dx,
@@ -426,6 +455,7 @@ class _KeyboardState extends State<BoximeKeyboardView> {
   Widget build(BuildContext context) => ListenableBuilder(
         listenable: c,
         builder: (_, _) => Material(
+          key: ValueKey((c, c.sessionEpoch)),
           color: Colors.transparent,
           child: DefaultTextStyle(
             style: TextStyle(color: p.keyText, fontSize: 17),
@@ -802,7 +832,10 @@ class _KeyboardState extends State<BoximeKeyboardView> {
   }
 
   Widget _buildNavBarButton(NavBarAction action, {required bool isLeft}) {
-    if (action == NavBarAction.none) return const SizedBox.shrink();
+    if (action == NavBarAction.none ||
+        (c.passwordField && action != NavBarAction.switchIme && action != NavBarAction.dismiss)) {
+      return const SizedBox.shrink();
+    }
     final key = Key(isLeft ? 'nav_left_action_btn' : 'nav_right_action_btn');
     final (icon, tooltip, active) = switch (action) {
       NavBarAction.switchIme => (Icons.language_rounded, '切换输入法', false),
@@ -1017,6 +1050,25 @@ class _KeyboardState extends State<BoximeKeyboardView> {
     );
   }
 
+  String _semanticLabel(KeySpec key) {
+    if (_isSpaceKey(key)) return '空格';
+    return switch (key.label) {
+      '⌫' => '删除',
+      '⇧' => c.isCapsLock ? '关闭大写锁定' : '切换大小写',
+      '中/英' => c.english ? '切换到中文' : '切换到英文',
+      '↵' when c.settings.inputBehavior.enterFollowsEditorAction => switch (c.hostMetrics.imeAction) {
+        'search' => '搜索',
+        'send' => '发送',
+        'go' => '前往',
+        'next' => '下一项',
+        'done' => '完成',
+        _ => '换行',
+      },
+      '↵' => '换行',
+      _ => c.shift && key.label.length == 1 ? key.label.toUpperCase() : key.label,
+    };
+  }
+
   Widget _key(KeySpec key, Rect rect, double width) {
     final accent = key.visual.type == 'accent' || (key.label == '⇧' && c.shift);
     final function = key.visual.type == 'function';
@@ -1024,7 +1076,7 @@ class _KeyboardState extends State<BoximeKeyboardView> {
     final fb = c.settings.feedback;
     return Semantics(
       button: true,
-      label: key.label,
+      label: _semanticLabel(key),
       onTap: key.action == null ? null : () => c.dispatch(key.action!),
       child: Listener(
         behavior: HitTestBehavior.opaque,
