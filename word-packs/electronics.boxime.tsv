@@ -1,0 +1,61 @@
+# 电子设计、PCB、嵌入式与电力电子
+STM32	stm32	1200
+ESP32	esp32	1200
+GD32	gd32	1200
+RP2040	rp2040	1200
+RISC-V	risc-v	1200
+Cortex-M	cortex-m	1200
+FreeRTOS	freertos	1200
+Zephyr	zephyr	1200
+Arduino	arduino	1200
+KiCad	kicad	1200
+Altium Designer	altiumdesigner	1200
+Cadence	cadence	1200
+OrCAD	orcad	1200
+LTspice	ltspice	1200
+Verilog	verilog	1200
+SystemVerilog	systemverilog	1200
+VHDL	vhdl	1200
+Vivado	vivado	1200
+MOSFET	mosfet	1200
+IGBT	igbt	1200
+SiC	sic	1200
+GaN	gan	1200
+PCB	pcb	1200
+PCBA	pcba	1200
+BGA	bga	1200
+QFN	qfn	1200
+FPGA	fpga	1200
+MCU	mcu	1200
+USB	usb	1200
+Type-C	type-c	1200
+UART	uart	1200
+GPIO	gpio	1200
+I2C	i2c	1200
+SPI	spi	1200
+JTAG	jtag	1200
+PWM	pwm	1200
+ADC	adc	1200
+DAC	dac	1200
+EMC	emc	1200
+EMI	emi	1200
+ESD	esd	1200
+LDO	ldo	1200
+时钟树	shi zhong shu	8000
+看门狗	kan men gou	8000
+中断向量表	zhong duan xiang liang biao	8000
+印制电路板	yin zhi dian lu ban	8000
+焊盘	han pan	8000
+过孔	guo kong	8000
+阻焊层	zu han ceng	8000
+铺铜	pu tong	8000
+差分对	cha fen dui	8000
+阻抗匹配	zu kang pi pei	8000
+回流路径	hui liu lu jing	8000
+栅极驱动	shan ji qu dong	8000
+降压变换器	jiang ya bian huan qi	8000
+反激变换器	fan ji bian huan qi	8000
+同步整流	tong bu zheng liu	8000
+漏感	lou gan	8000
+死区时间	si qu shi jian	8000
+纹波电流	wen bo dian liu	8000

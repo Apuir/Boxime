@@ -1,0 +1,58 @@
+# 软件开发、Android、Rust 与 Python
+Android	android	1200
+Android Studio	androidstudio	1200
+Gradle	gradle	1200
+Kotlin	kotlin	1200
+Jetpack Compose	jetpackcompose	1200
+Flutter	flutter	1200
+Dart	dart	1200
+ADB	adb	1200
+AOSP	aosp	1200
+JNI	jni	1200
+APK	apk	1200
+SDK	sdk	1200
+NDK	ndk	1200
+WebView	webview	1200
+Rust	rust	1200
+Cargo	cargo	1200
+Clippy	clippy	1200
+Tokio	tokio	1200
+Serde	serde	1200
+Rustup	rustup	1200
+FFI	ffi	1200
+Python	python	1200
+NumPy	numpy	1200
+SciPy	scipy	1200
+PyPI	pypi	1200
+FastAPI	fastapi	1200
+Django	django	1200
+Jupyter	jupyter	1200
+PyCharm	pycharm	1200
+Git	git	1200
+GitHub	github	1200
+GitLab	gitlab	1200
+Docker	docker	1200
+Kubernetes	kubernetes	1200
+SQLite	sqlite	1200
+PostgreSQL	postgresql	1200
+JSON	json	1200
+YAML	yaml	1200
+TypeScript	typescript	1200
+JavaScript	javascript	1200
+C++	c++	1200
+C#	c#	1200
+VS Code	vscode	1200
+热重载	re chong zai	8000
+协程	xie cheng	8000
+可空类型	ke kong lei xing	8000
+生命周期	sheng ming zhou qi	8000
+内存泄漏	nei cun xie lou	8000
+借用检查器	jie yong jian cha qi	8000
+所有权	suo you quan	8000
+异步运行时	yi bu yun xing shi	8000
+闭包	bi bao	8000
+迭代器	die dai qi	8000
+生成器	sheng cheng qi	8000
+虚拟环境	xu ni huan jing	8000
+静态分析	jing tai fen xi	8000
+类型推断	lei xing tui duan	8000

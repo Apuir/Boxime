@@ -1,0 +1,53 @@
+# 科研、机械设计、仿真与机器学习
+MATLAB	matlab	1200
+Simulink	simulink	1200
+COMSOL	comsol	1200
+OpenFOAM	openfoam	1200
+ParaView	paraview	1200
+Gmsh	gmsh	1200
+SolidWorks	solidworks	1200
+AutoCAD	autocad	1200
+CATIA	catia	1200
+CAD	cad	1200
+CAE	cae	1200
+CFD	cfd	1200
+FEM	fem	1200
+LaTeX	latex	1200
+BibTeX	bibtex	1200
+arXiv	arxiv	1200
+DOI	doi	1200
+TensorFlow	tensorflow	1200
+PyTorch	pytorch	1200
+OpenCV	opencv	1200
+CUDA	cuda	1200
+ONNX	onnx	1200
+ONNX Runtime	onnxruntime	1200
+QNN	qnn	1200
+XNNPACK	xnnpack	1200
+Hexagon	hexagon	1200
+GPU	gpu	1200
+NPU	npu	1200
+LLM	llm	1200
+Transformer	transformer	1200
+ChatGPT	chatgpt	1200
+DeepSeek	deepseek	1200
+有限元法	you xian yuan fa	8000
+网格划分	wang ge hua fen	8000
+边界条件	bian jie tiao jian	8000
+应力集中	ying li ji zhong	8000
+疲劳强度	pi lao qiang du	8000
+屈服强度	qu fu qiang du	8000
+弹性模量	tan xing mo liang	8000
+泊松比	bo song bi	8000
+公差配合	gong cha pei he	8000
+表面粗糙度	biao mian cu cao du	8000
+齿轮啮合	chi lun nie he	8000
+轴承座	zhou cheng zuo	8000
+置信区间	zhi xin qu jian	8000
+消融实验	xiao rong shi yan	8000
+同行评议	tong hang ping yi	8000
+注意力机制	zhu yi li ji zhi	8000
+量化感知训练	liang hua gan zhi xun lian	8000
+梯度裁剪	ti du cai jian	8000
+大语言模型	da yu yan mo xing	8000
+推理延迟	tui li yan chi	8000

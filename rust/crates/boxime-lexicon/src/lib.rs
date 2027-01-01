@@ -1,5 +1,6 @@
 //! Wanxiang compiler and memory-mapped Boxime lexicon.
 pub mod binary;
+pub mod pack;
 pub mod pinyin;
 pub mod store;
 pub mod wanxiang;

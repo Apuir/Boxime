@@ -93,3 +93,41 @@ fn english_mode_keeps_brand_casing_and_a_raw_head() {
     assert_eq!(result[0].text, "cl");
     assert_eq!(result[1].text, "CLI");
 }
+
+#[test]
+fn bundled_example_packs_compile_into_the_normal_decoding_indexes() {
+    let mut builder = LexiconBuilder::new();
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../word-packs");
+    assert!(builder.load_dir(dir).unwrap() >= 200);
+    let lex = Lexicon::from_bytes(builder.build().unwrap()).unwrap();
+    for (code, word) in [
+        ("stm32", "STM32"),
+        ("altiumdesigner", "Altium Designer"),
+        ("kicad", "KiCad"),
+        ("excel", "Excel"),
+        ("c++", "C++"),
+        ("tensorflow", "TensorFlow"),
+        ("yi bu yun xing shi", "异步运行时"),
+    ] {
+        let out = decode_qwerty(
+            &lex,
+            &code.replace(' ', ""),
+            &[],
+            &EngineConfig::default(),
+            0,
+        );
+        assert_eq!(out[0].text, word, "{code}");
+    }
+}
+
+#[test]
+fn rare_english_words_do_not_hide_exact_pinyin_with_an_initial() {
+    let mut builder = LexiconBuilder::new();
+    builder.add_pinyin("破灭", "po mie", 1000.).unwrap();
+    builder.add_english("pom", 11.).unwrap();
+    let lex = Lexicon::from_bytes(builder.build().unwrap()).unwrap();
+    let result = decode_qwerty(&lex, "pom", &[], &EngineConfig::default(), 0);
+    assert_eq!(result[0].text, "破灭");
+    assert_eq!(result.preedit, "po'm");
+    assert!(result.iter().any(|c| c.text == "pom"));
+}

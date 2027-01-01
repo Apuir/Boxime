@@ -146,14 +146,14 @@ impl LexiconBuilder {
         if custom_dict.is_file() && seen_paths.insert(custom_dict.clone()) {
             files.push(custom_dict);
         }
-        let mut total = files
-            .into_iter()
-            .try_fold(0, |n, path| Ok::<usize, BoximeError>(n + self.load_file(path)?))?;
+        let mut total = files.into_iter().try_fold(0, |n, path| {
+            Ok::<usize, BoximeError>(n + self.load_file(path)?)
+        })?;
         let custom_phrase = dir.join("custom_phrase.txt");
         if custom_phrase.is_file() {
             total += self.load_custom_phrase(&custom_phrase)?;
         }
-        Ok(total)
+        Ok(total + self.load_packs(dir)?)
     }
 
     /// Loads optional Rime `custom_phrase.txt` (`word\tcode\tweight`).

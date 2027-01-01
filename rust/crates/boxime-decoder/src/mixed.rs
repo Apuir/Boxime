@@ -2,11 +2,8 @@
 use boxime_core::PinnedSyllable;
 use boxime_lexicon::{Lexicon, pinyin::MAX_SYLLABLE_LEN, syllable_id};
 
-const MAX_CODE: usize = 48;
-
-pub(crate) fn is_symbol(b: u8) -> bool {
-    b.is_ascii_digit() || matches!(b, b'-' | b'+' | b'.' | b'_' | b'#')
-}
+use boxime_lexicon::pack::MAX_LITERAL_CODE as MAX_CODE;
+pub(crate) use boxime_lexicon::pack::literal_symbol as is_symbol;
 
 // Proper nouns in an English dictionary often include romanized place names.
 // Preserve their spelling as an alternative without replacing an exact Hanzi path.
@@ -114,6 +111,15 @@ pub(crate) fn visit<'a>(
                 -7.
             } else if mixed {
                 -1.0
+            } else if !acronym
+                && !mixed
+                && entry.weight < 100.
+                && len >= 3
+                && (syllable_id(&code[..len - 1]).is_some() || syllable_id(&code[1..]).is_some())
+            {
+                // An infrequent English word can also be exact Pinyin followed
+                // by a single initial (or vice versa). Keep both selectable.
+                -9.
             } else if len == 2 {
                 -5.0
             } else if acronym {
