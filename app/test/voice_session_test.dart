@@ -38,6 +38,37 @@ void main() {
     messenger.setMockMethodCallHandler(channel, null);
   });
 
+  test('a later status broadcast cannot silently transfer the recording window', () async {
+    final requests = <int?>[];
+    const status = {'permissionGranted': true, 'modelReady': true};
+    var currentWindow = 12;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'getStatus') return {...status, 'window': currentWindow};
+      if (call.method == 'startListening') {
+        final token = call.arguments['window'] as int?;
+        requests.add(token);
+        if (token != currentWindow) throw PlatformException(code: 'window');
+        return true;
+      }
+      return null;
+    });
+    await voice.refreshStatus();
+    currentWindow++;
+    await messenger.handlePlatformMessage(
+      channel.name,
+      channel.codec.encodeMethodCall(
+        MethodCall('voiceStatusChanged', {...status, 'window': currentWindow}),
+      ),
+      (_) {},
+    );
+    expect(await voice.startListening(settings), isFalse);
+    expect(voice.pending, isFalse);
+    expect(voice.isListening, isFalse);
+    await voice.refreshStatus();
+    expect(await voice.startListening(settings), isTrue);
+    expect(requests, [12, 13]);
+  });
+
   test('starting is distinct from recording and cancellation rejects queued transcripts', () async {
     final settingsClient = BoximeVoiceService(initialStatus: ready);
     addTearDown(settingsClient.dispose);

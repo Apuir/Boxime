@@ -70,6 +70,7 @@ class BoximeVoiceService extends ChangeNotifier {
   final bool _bindPlatform;
   VoiceModelStatus _status;
   int? _session;
+  int? _window;
   bool _disposed = false;
   bool _review = false;
   bool _finishing = false;
@@ -176,7 +177,10 @@ class BoximeVoiceService extends ChangeNotifier {
     _lastError = null;
     try {
       final raw = await _channel.invokeMethod<Object?>(method);
-      if (!_disposed && raw is Map) _update(VoiceModelStatus.fromMap(raw));
+      if (!_disposed && raw is Map) {
+        if (method == 'getStatus') _window = (raw['window'] as num?)?.toInt();
+        _update(VoiceModelStatus.fromMap(raw));
+      }
     } on MissingPluginException {
       _lastError = '当前环境没有可用的离线语音服务';
     } on PlatformException catch (e) {
@@ -214,6 +218,7 @@ class BoximeVoiceService extends ChangeNotifier {
     try {
       final accepted = await _channel.invokeMethod<bool>('startListening', {
         'session': id,
+        'window': _window,
         'silenceTimeoutMs': settings.silenceTimeoutMs,
         'autoStopOnSilence': settings.autoStopOnSilence,
         'autoPunctuation': settings.autoPunctuation,

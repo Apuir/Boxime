@@ -13,6 +13,7 @@ import android.os.Looper
 import android.app.Activity
 import android.media.AudioManager
 import android.os.SystemClock
+import android.view.ViewTreeObserver
 import androidx.core.content.ContextCompat
 import com.k2fsa.sherpa.onnx.EndpointConfig
 import com.k2fsa.sherpa.onnx.EndpointRule
@@ -28,7 +29,6 @@ import java.io.File
 import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
-import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.Executors
 import kotlin.math.PI
 import kotlin.math.cos
@@ -53,7 +53,11 @@ object BoximeVoiceManager {
         val managed: Boolean,
     )
 
-    private class Capture(val owner: MethodChannel, val id: Long) {
+    private class Capture(
+        val owner: MethodChannel, val id: Long, val window: VoiceWindow, val token: Long,
+    ) {
+        fun canRecord() = !stop && window.permits(token)
+
         @Volatile var stop = false
         @Volatile var cancel = false
         @Volatile var recording = false
@@ -64,7 +68,8 @@ object BoximeVoiceManager {
     private val worker = Executors.newSingleThreadExecutor { r ->
         Thread(r, "boxime-voice").apply { isDaemon = true }
     }
-    private val channels = CopyOnWriteArraySet<MethodChannel>()
+    private val imeWindow = VoiceWindow()
+    private val channels = mutableMapOf<MethodChannel, VoiceWindow>()
     private lateinit var appContext: Context
     private val store by lazy { SpeechModelStore(File(appContext.filesDir, "model/speech-managed")) }
 
@@ -85,12 +90,32 @@ object BoximeVoiceManager {
         ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
 
+    fun updateImeWindow(visible: Boolean, allowed: Boolean, reset: Boolean) {
+        updateWindow(imeWindow, visible, allowed, reset)
+    }
+
+    private fun updateWindow(window: VoiceWindow, visible: Boolean, allowed: Boolean, reset: Boolean = false) {
+        if (window.update(visible, allowed, reset) && active?.window === window) {
+            stopListening(commit = false)
+        }
+    }
+
     fun attachChannel(messenger: BinaryMessenger, activity: Activity? = null): AutoCloseable {
         val channel = MethodChannel(messenger, CHANNEL_NAME)
-        channels.add(channel)
-        channel.setMethodCallHandler { call, result -> handleCall(call, result, channel, activity) }
+        val window = if (activity == null) imeWindow else VoiceWindow()
+        val decor = activity?.window?.decorView
+        val focus = ViewTreeObserver.OnWindowFocusChangeListener { focused ->
+            updateWindow(window, focused, allowed = true)
+        }
+        if (decor != null) {
+            updateWindow(window, decor.hasWindowFocus(), allowed = true)
+            decor.viewTreeObserver.addOnWindowFocusChangeListener(focus)
+        }
+        channels[channel] = window
+        channel.setMethodCallHandler { call, result -> handleCall(call, result, channel, activity, window) }
         return AutoCloseable {
             if (active?.owner === channel) stopListening(commit = false)
+            decor?.viewTreeObserver?.takeIf { it.isAlive }?.removeOnWindowFocusChangeListener(focus)
             channels.remove(channel)
             channel.setMethodCallHandler(null)
         }
@@ -176,14 +201,15 @@ object BoximeVoiceManager {
 
     private fun broadcastStatus() {
         mainHandler.post {
-            for (channel in channels) channel.invokeMethod("voiceStatusChanged", statusMap(channel))
+            for (channel in channels.keys) channel.invokeMethod("voiceStatusChanged", statusMap(channel))
         }
     }
 
     private fun emit(session: Capture, event: Map<String, Any?>) {
         // The settings engine must never receive IME transcription or microphone data.
         mainHandler.post {
-            if (active === session && !session.cancel && session.owner in channels) {
+            if (active === session && !session.cancel && session.window.permits(session.token) &&
+                session.owner in channels) {
                 session.owner.invokeMethod("voiceEvent", event + ("session" to session.id))
             }
         }
@@ -191,13 +217,17 @@ object BoximeVoiceManager {
 
     private fun handleCall(
         call: MethodCall, result: MethodChannel.Result, channel: MethodChannel, activity: Activity?,
+        window: VoiceWindow,
     ) {
         when (call.method) {
             "getStatus" -> {
-                if (active != null || downloading) return result.success(statusMap(channel))
+                // A delayed disk probe must not issue a ticket for the next editor.
+                val token = window.token
+                fun reply() = result.success(statusMap(channel) + ("window" to token))
+                if (active != null || downloading) return reply()
                 worker.execute {
                     refreshModel()
-                    mainHandler.post { result.success(statusMap(channel)) }
+                    mainHandler.post { reply() }
                 }
             }
             "requestPermission" -> {
@@ -254,7 +284,12 @@ object BoximeVoiceManager {
                 if (downloading || active?.stop == false || !hasAudioPermission()) {
                     return result.error("busy", "请检查麦克风权限并等待模型安装完成", null)
                 }
-                val session = Capture(channel, id)
+                val token = call.argument<Number>("window")?.toLong()
+                if (token == null || !window.permits(token) || activity?.hasWindowFocus() == false ||
+                    channels[channel] !== window) {
+                    return result.error("window", "输入窗口已切换，请重新打开语音输入", null)
+                }
+                val session = Capture(channel, id, window, token)
                 active = session
                 lastError = null
                 worker.execute { capture(session, silenceMs, autoStop, autoPunct) }
@@ -363,11 +398,11 @@ object BoximeVoiceManager {
         var terminal = false
         var failure = "语音模型不可用，请重新检测或导入"
         try {
-            if (session.stop) return
+            if (!session.canRecord()) return
             refreshModel()
             val rec = ensureRecognizer(checkNotNull(model))
             stream = rec.createStream("")
-            if (session.stop) return
+            if (!session.canRecord()) return
             failure = "麦克风不可用，请检查权限或稍后重试"
             val audio = checkNotNull(appContext.getSystemService(AudioManager::class.java))
             check(hasAudioPermission() && audio.mode == AudioManager.MODE_NORMAL)
@@ -386,10 +421,11 @@ object BoximeVoiceManager {
             if (recorder.state != AudioRecord.STATE_INITIALIZED) {
                 throw IllegalStateException("麦克风初始化失败")
             }
-            if (session.stop) return
+            if (!session.canRecord()) return
             recorder.startRecording()
             check(recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING)
             session.recording = true
+            if (!session.canRecord()) return
             emit(session, mapOf("type" to "started"))
             broadcastStatus()
 
@@ -400,13 +436,19 @@ object BoximeVoiceManager {
             var heardAnySpeech = false
             var lastEmittedText = ""
 
-            while (!session.stop) {
-                if (audio.mode != AudioManager.MODE_NORMAL || !hasAudioPermission()) {
+            while (session.canRecord()) {
+                if (audio.mode != AudioManager.MODE_NORMAL || !hasAudioPermission() ||
+                    (android.os.Build.VERSION.SDK_INT >= 29 &&
+                        recorder.activeRecordingConfiguration?.isClientSilenced == true)) {
                     failure = "通话或权限变化已中断录音"
                     error(failure)
                 }
-                val n = recorder.read(pcm, 0, frameLen)
-                if (session.stop) break
+                val n = recorder.read(pcm, 0, frameLen, AudioRecord.READ_NON_BLOCKING)
+                if (!session.canRecord()) break
+                if (n == 0) {
+                    Thread.sleep(20)
+                    continue
+                }
                 check(n > 0)
                 var sumSq = 0.0
                 for (i in 0 until n) {

@@ -103,12 +103,35 @@ class BoximeInputMethodService : InputMethodService() {
     }
 
     private fun notifyPolicy(reset: Boolean) {
+        updateVoiceWindow(reset)
         channel.invokeMethod("inputViewStarted", currentPolicy.payload() + mapOf(
             "incognito" to incognito, "noLearning" to (currentPolicy.noLearning || codeInserted),
             "session" to sessionId, "reset" to reset,
         ))
     }
     private var viewActive = false
+    private var windowShown = false
+
+    private fun updateVoiceWindow(reset: Boolean = false) {
+        // A soft input window normally does not take focus from its target editor.
+        BoximeVoiceManager.updateImeWindow(
+            visible = viewActive && windowShown,
+            allowed = !currentPolicy.password && currentInputEditorInfo != null && currentInputConnection != null,
+            reset = reset,
+        )
+    }
+
+    override fun onWindowShown() {
+        super.onWindowShown()
+        windowShown = true
+        updateVoiceWindow()
+    }
+
+    override fun onWindowHidden() {
+        windowShown = false
+        updateVoiceWindow()
+        super.onWindowHidden()
+    }
     private val position = IntArray(2)
     private val containerPosition = IntArray(2)
     private val screenLoc = IntArray(2)
@@ -710,7 +733,6 @@ class BoximeInputMethodService : InputMethodService() {
         if (newField) {
             codeInserted = false
             sessionId++
-            BoximeVoiceManager.stopListening(commit = false)
         }
         currentPolicy = policy
         editorKey = key
@@ -746,7 +768,6 @@ class BoximeInputMethodService : InputMethodService() {
         keyStart = 0
         lastSyncedCursorContext = null
         draggingFloating = false
-        BoximeVoiceManager.stopListening(commit = false)
         val wasTransientFull = resizeEditing || handwritingFullScreen
         if (wasTransientFull) {
             resizeEditing = false
@@ -766,10 +787,10 @@ class BoximeInputMethodService : InputMethodService() {
     private fun endViewSession() {
         if (!viewActive) return
         viewActive = false
+        updateVoiceWindow()
         undoStack.clear()
         redoStack.clear()
         lastSyncedCursorContext = null
-        BoximeVoiceManager.stopListening(commit = false)
         composition.reset()
         channel.invokeMethod("sessionHidden", null)
     }
