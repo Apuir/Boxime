@@ -71,7 +71,7 @@ abstract interface class ClipboardTransport {
   Future<List<ClipboardEntry>> togglePin(String id);
   Future<List<ClipboardEntry>> deleteItem(String id);
   Future<List<ClipboardEntry>> clearItems({bool includePinned = false});
-  Future<void> copyText(String text);
+  Future<bool> copyText(String text);
   Stream<List<ClipboardEntry>> get remoteUpdates;
   void dispose();
 }
@@ -172,16 +172,14 @@ class PlatformClipboardTransport implements ClipboardTransport {
   }
 
   @override
-  Future<void> copyText(String text) async {
-    if (Platform.isAndroid) {
-      try {
-        await _channel.invokeMethod<void>('copyText', {'text': text});
-        return;
-      } on MissingPluginException {
-        // Fallback below.
-      }
+  Future<bool> copyText(String text) async {
+    try {
+      return await _channel.invokeMethod<bool>('copyText', {'text': text}) == true;
+    } on MissingPluginException {
+      if (Platform.isAndroid) return false;
+      await Clipboard.setData(ClipboardData(text: text));
+      return true;
     }
-    await Clipboard.setData(ClipboardData(text: text));
   }
 
   @override
@@ -340,7 +338,10 @@ class _ClipboardHubTransport implements ClipboardTransport {
       _hub._clear(_origin, includePinned: includePinned);
 
   @override
-  Future<void> copyText(String text) async => _hub.addSample(text);
+  Future<bool> copyText(String text) async {
+    _hub.addSample(text);
+    return true;
+  }
 
   @override
   Stream<List<ClipboardEntry>> get remoteUpdates => _controller.stream;
@@ -437,7 +438,18 @@ class BoximeClipboardStore extends ChangeNotifier {
     _setItems(next);
   }
 
-  Future<void> copyText(String text) => _transport.copyText(text);
+  Future<bool> copyText(String text) async {
+    if (_disposed || text.trim().isEmpty) return false;
+    try {
+      return await _transport.copyText(text).timeout(const Duration(seconds: 3));
+    } on PlatformException {
+      return false;
+    } on MissingPluginException {
+      return false;
+    } on TimeoutException {
+      return false;
+    }
+  }
 
   void _setItems(List<ClipboardEntry> next) {
     if (_disposed) return;

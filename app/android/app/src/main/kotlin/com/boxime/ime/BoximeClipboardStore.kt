@@ -18,6 +18,15 @@ import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
 
+// Android may reject a clipboard write. Do not log exceptions containing payloads
+// or read the clipboard back, which could already belong to a different app.
+internal inline fun writeClipboard(write: () -> Unit): Boolean = try {
+    write()
+    true
+} catch (_: Exception) {
+    false
+}
+
 data class ClipboardRecord(
     val id: String,
     val text: String,
@@ -296,12 +305,12 @@ object BoximeClipboardStore {
         if (text == old.text) return snapshotMapsLocked()
         val duplicate = items.firstOrNull { it.text == text }
         val isPrimary = enabled && readPrimaryClip()?.first == old.text
+        if (isPrimary && !copyToSystem(text)) return null
         items.removeAll { it.id == id || it.text == text }
         items.add(old.copy(text = text, pinned = old.pinned || duplicate?.pinned == true,
             createdAtMs = System.currentTimeMillis()))
         sortAndPruneLocked()
         if (isPrimary) {
-            copyToSystem(text)
             val updated = readPrimaryClip()
             if (updated?.first == text) {
                 lastSystemClipText = text
@@ -378,12 +387,9 @@ object BoximeClipboardStore {
     }
 
     @Synchronized
-    fun copyToSystem(text: String) {
-        try {
-            clipboardManager?.setPrimaryClip(ClipData.newPlainText("Boxime", text))
-        } catch (e: Exception) {
-            Log.w(TAG, "Failed to write clip to system", e)
-        }
+    fun copyToSystem(text: String): Boolean {
+        val manager = clipboardManager ?: return false
+        return writeClipboard { manager.setPrimaryClip(ClipData.newPlainText("Boxime", text)) }
     }
 
     @Synchronized
@@ -450,8 +456,7 @@ object BoximeClipboardStore {
                 }
                 "copyText" -> {
                     val text = call.argument<String>("text")
-                    if (text != null) copyToSystem(text)
-                    result.success(null)
+                    result.success(!text.isNullOrBlank() && copyToSystem(text))
                 }
                 else -> result.notImplemented()
             }

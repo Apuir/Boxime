@@ -242,14 +242,15 @@ class _ClipboardSettingsPageState extends State<ClipboardSettingsPage> {
                                     ),
                                     IconButton(
                                       tooltip: '复制',
-                                      onPressed: () {
-                                        widget.clipboardStore.copyText(entry.text);
-                                        ScaffoldMessenger.of(context).showSnackBar(
-                                          const SnackBar(
-                                            content: Text('已复制到系统剪贴板'),
-                                            duration: Duration(seconds: 1),
-                                          ),
-                                        );
+                                      onPressed: () async {
+                                        final ok = await widget.clipboardStore.copyText(entry.text);
+                                        if (!context.mounted) return;
+                                        ScaffoldMessenger.of(context)
+                                          ..hideCurrentSnackBar()
+                                          ..showSnackBar(SnackBar(
+                                            content: Text(ok ? '已复制到系统剪贴板' : '未能确认复制，请重试'),
+                                            duration: const Duration(seconds: 2),
+                                          ));
                                       },
                                       icon: const Icon(Icons.copy_rounded),
                                     ),
