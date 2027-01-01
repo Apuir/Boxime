@@ -100,7 +100,7 @@ class MainActivity : FlutterActivity() {
         bindings += BoximePhraseStore.attachChannel(messenger, origin = "app")
         bindings += BoximeSmsCodeManager.attachChannel(messenger)
         bindings += BoximeHandwritingManager.attachChannel(messenger)
-        bindings += BoximeVoiceManager.attachChannel(messenger)
+        bindings += BoximeVoiceManager.attachChannel(messenger, this)
         bindings += BoximeSchemeManager.attachChannel(
             messenger = messenger,
             activityProvider = { this },
@@ -250,6 +250,7 @@ class MainActivity : FlutterActivity() {
 
     @Suppress("DEPRECATION")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (BoximeVoiceManager.onActivityResult(requestCode, resultCode, data)) return
         if (requestCode == 4095) {
             documents.complete(if (resultCode == RESULT_OK) data?.data else null)
             return
