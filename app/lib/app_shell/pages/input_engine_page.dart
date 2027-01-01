@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../../ffi/boxime_ffi.dart';
 import '../../models/settings.dart';
@@ -342,10 +343,18 @@ class InputEngineSettingsPage extends StatelessWidget {
                           ),
                         );
                         if (ok == true) {
-                          bridge.resetLearning();
+                          var cleared = false;
+                          try {
+                            cleared = await const MethodChannel('com.boxime.ime/setup')
+                                .invokeMethod<bool>('resetLearning') == true;
+                          } on PlatformException {
+                            cleared = false;
+                          } on MissingPluginException {
+                            cleared = false;
+                          }
                           if (context.mounted) {
                             ScaffoldMessenger.of(context).showSnackBar(
-                              const SnackBar(content: Text('已重置')),
+                              SnackBar(content: Text(cleared ? '已重置' : '重置失败，请检查输入引擎后重试')),
                             );
                           }
                         }

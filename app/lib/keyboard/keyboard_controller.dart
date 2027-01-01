@@ -97,6 +97,7 @@ class KeyboardController extends ChangeNotifier {
     _voiceService.onCancelled = _onVoiceCancelled;
     _loadLayout();
     snapshot = bridge.setMode(_mode);
+    if (privateSession) _beginSession();
   }
 
   KeyboardKind kind = KeyboardKind.t9;
@@ -140,6 +141,37 @@ class KeyboardController extends ChangeNotifier {
   DateTime? _lastShiftTap;
   bool _disposed = false;
   bool _passwordField = false;
+  bool _editorPrivate = false;
+  bool _hostIncognito = false;
+  bool _sessionClosed = false;
+  bool _voiceAllowed = false;
+  int _sessionEpoch = 0;
+  int get sessionEpoch => _sessionEpoch;
+  bool? _restoreEnglish;
+  String _fieldLayout = 'text';
+  List<String>? _numberSymbols;
+  bool get privateSession => _passwordField || _editorPrivate || _hostIncognito || settings.incognito || _sessionClosed;
+  bool get passwordField => _passwordField;
+  String get _privacy => _passwordField ? 'password' : privateSession ? 'private' : 'normal';
+  String _appliedPrivacy = 'normal';
+
+  void freezeCandidateOrder() {
+    _poll?.cancel();
+    _cancelIdlePredictionTimer();
+  }
+
+  void _beginSession() {
+    freezeCandidateOrder();
+    _sessionEpoch++;
+    _noticeTimer?.cancel();
+    _statusNotice = null;
+    _voiceAllowed = false;
+    if (_voiceService.isListening) unawaited(_voiceService.stopListening(commit: false));
+    _voiceService.clearPartialText();
+    _appliedPrivacy = _privacy;
+    snapshot = bridge.handleInput({'kind': 'begin_session', 'privacy': _privacy});
+    _actionCandidateIndex = null;
+  }
   VoidCallback? onReloadEngineRequested;
 
   BoximeSettingsStore get settingsStore => _settingsStore;
@@ -161,9 +193,9 @@ class KeyboardController extends ChangeNotifier {
   List<String> get activeRecents => kind == KeyboardKind.emoji ? recentEmojis : recent;
   List<ClipboardEntry> get clipboardItems => _clipboardStore.items;
   List<PhraseEntry> get phraseItems => _phraseStore.items;
-  ActiveSmsCode? get activeSmsCode => _smsCodeStore.activeCode;
+  ActiveSmsCode? get activeSmsCode => _passwordField || _hostIncognito || settings.incognito ? null : _smsCodeStore.activeCode;
   QuickPaste? get quickPaste {
-    if (_passwordField || !settings.clipboard.enabled) return null;
+    if (privateSession || !settings.clipboard.enabled) return null;
     final clip = _clipboardStore.quickPaste;
     if (clip != null && clip.isCode && !settings.smsCode.enabled) return null;
     return clip;
@@ -231,6 +263,7 @@ class KeyboardController extends ChangeNotifier {
 
   void _onSettingsStoreChanged() {
     if (_disposed) return;
+    if (_appliedPrivacy != _privacy) resetSession(clearEditorComposing: true);
     _applySettingsSnapshot(_settingsStore.settings, notify: true, syncNative: true);
   }
 
@@ -352,7 +385,15 @@ class KeyboardController extends ChangeNotifier {
     final layoutKind = kind == KeyboardKind.handwriting ? KeyboardKind.t9 : kind;
     spec = bridge.layout(
       layoutKind,
-      preferences,
+      LayoutPreferences.fromJson({
+        ...preferences.toJson(),
+        if (_numberSymbols != null) 'number_sidebar_symbols': _numberSymbols,
+        if (_fieldLayout == 'email' || _fieldLayout == 'url')
+          'qwerty_alt_symbols': {
+            ...?preferences.qwertyAltSymbols,
+            'a': '@', 's': '/', 'd': '.', 'f': ':', 'g': '-',
+          },
+      }),
       halfWidth: english || settings.inputBehavior.halfWidthPunctuation,
     );
   }
@@ -442,10 +483,12 @@ class KeyboardController extends ChangeNotifier {
     notifyListeners();
   }
 
-  void resetUserLearning() {
+  bool resetUserLearning() {
     final ok = bridge.resetLearning();
     BoximeLogBuffer.instance.log('Engine', 'reset_user_learning=$ok');
+    if (ok) resetSession(clearEditorComposing: true);
     showNotice(ok ? '本地学习词库已重置' : '重置失败');
+    return ok;
   }
 
   void showNotice(String message) {
@@ -883,7 +926,9 @@ class KeyboardController extends ChangeNotifier {
       input({'kind': 'backspace'});
       return (deleted: true, hasMore: true);
     }
+    final epoch = _sessionEpoch;
     final status = await editor.deleteSurroundingTextWithStatus();
+    if (_disposed || epoch != _sessionEpoch) return (deleted: false, hasMore: false);
     if (status.deleted || giveHapticOnEmpty) {
       editor.performHaptic();
     }
@@ -938,6 +983,7 @@ class KeyboardController extends ChangeNotifier {
 
   void setOverlay(KeyboardOverlay next) {
     if (overlay == next) return;
+    if (next == KeyboardOverlay.candidateGrid) freezeCandidateOrder();
     _cancelIdlePredictionTimer();
     _actionCandidateIndex = null;
     if (next != KeyboardOverlay.textEditPanel) {
@@ -971,6 +1017,7 @@ class KeyboardController extends ChangeNotifier {
   void openCandidateActions(int index) {
     if (index < 0 || index >= snapshot.candidates.length) return;
     editor.performHaptic();
+    freezeCandidateOrder();
     _actionCandidateIndex = index;
     notifyListeners();
   }
@@ -984,11 +1031,11 @@ class KeyboardController extends ChangeNotifier {
   void demoteActionCandidate() {
     final idx = _actionCandidateIndex;
     final target = actionCandidate;
-    if (idx == null || target == null) return;
+    if (privateSession || idx == null || target == null) return;
     _actionCandidateIndex = null;
     editor.performHaptic();
     input({'kind': 'demote_candidate', 'index': idx});
-    showNotice('已降权「${target.text}」');
+    showNotice('已减少推荐');
   }
 
   void copyActionCandidate() {
@@ -997,7 +1044,7 @@ class KeyboardController extends ChangeNotifier {
     _actionCandidateIndex = null;
     editor.performHaptic();
     unawaited(_clipboardStore.copyText(target.text));
-    showNotice('已复制「${target.text}」');
+    showNotice('已复制');
   }
 
   void toggleTextEditPanel() {
@@ -1010,6 +1057,8 @@ class KeyboardController extends ChangeNotifier {
   }
 
   void openVoiceOverlay() {
+    if (_passwordField || _sessionClosed) return;
+    _voiceAllowed = true;
     if (overlay == KeyboardOverlay.voiceOverlay) {
       finishVoiceOverlay();
       return;
@@ -1021,6 +1070,7 @@ class KeyboardController extends ChangeNotifier {
   }
 
   void cancelVoiceOverlay() {
+    _voiceAllowed = false;
     unawaited(_voiceService.stopListening(commit: false));
     _voiceService.clearPartialText();
     if (overlay == KeyboardOverlay.voiceOverlay) {
@@ -1043,7 +1093,8 @@ class KeyboardController extends ChangeNotifier {
   }
 
   void _onVoiceFinalText(String text) {
-    if (_disposed || text.isEmpty) return;
+    if (_disposed || !_voiceAllowed || text.isEmpty || _passwordField) return;
+    _voiceAllowed = false;
     editor.commitText(text);
     setLeftContext(text);
     _voiceService.clearPartialText();
@@ -1132,6 +1183,8 @@ class KeyboardController extends ChangeNotifier {
     if (clip.systemPaste) {
       editor.performTextEditCommand('paste');
     } else if (clip.isCode) {
+      _editorPrivate = true;
+      _beginSession();
       editor.commitSmsCode(clip.text);
     } else {
       editor.commitText(clip.text);
@@ -1168,6 +1221,8 @@ class KeyboardController extends ChangeNotifier {
     }
     dismissPredictions();
     if (quickPaste?.text == active.code) dismissQuickPaste();
+    _editorPrivate = true;
+    _beginSession();
     editor.commitSmsCode(active.code);
     unawaited(_smsCodeStore.consume());
     notifyListeners();
@@ -1249,6 +1304,10 @@ class KeyboardController extends ChangeNotifier {
   void executeTool(BoximeToolId tool) {
     editor.performHaptic();
     switch (tool) {
+      case BoximeToolId.incognito:
+        _settingsStore.update((s) => s.copyWith(incognito: !s.incognito), persistImmediately: true);
+        setOverlay(KeyboardOverlay.none);
+        showNotice(settings.incognito ? '已开启无痕输入' : '已关闭全局无痕');
       case BoximeToolId.undo:
         if (snapshot.rawInput.isNotEmpty) {
           input({'kind': 'clear'});
@@ -1543,10 +1602,12 @@ class KeyboardController extends ChangeNotifier {
 
   void selectSymbol(String text) {
     final list = kind == KeyboardKind.emoji ? recentEmojis : recent;
-    list
-      ..remove(text)
-      ..insert(0, text);
-    if (list.length > 50) list.removeLast();
+    if (!privateSession) {
+      list
+        ..remove(text)
+        ..insert(0, text);
+      if (list.length > 50) list.removeLast();
+    }
     dispatch(symbolAction(text));
     if (!symbolLocked && (kind == KeyboardKind.symbol || kind == KeyboardKind.emoji)) {
       popLayout();
@@ -1607,6 +1668,8 @@ class KeyboardController extends ChangeNotifier {
 
   void _startAiPoll() {
     _poll?.cancel();
+    if (privateSession || overlay == KeyboardOverlay.candidateGrid ||
+        _actionCandidateIndex != null || snapshot.possibleSyllables.any((s) => s.selected)) return;
     _poll = Timer.periodic(const Duration(milliseconds: 5), (timer) {
       if (_disposed) {
         timer.cancel();
@@ -1627,6 +1690,7 @@ class KeyboardController extends ChangeNotifier {
 
   bool get _canScheduleIdlePrediction =>
       !_disposed &&
+      !privateSession &&
       !isPreview &&
       isComposingLayout &&
       !english &&
@@ -1654,7 +1718,26 @@ class KeyboardController extends ChangeNotifier {
   }
 
   void input(Json key) {
+    if (_sessionClosed && editor is ImeHostChannel) return;
     _cancelIdlePredictionTimer();
+    if (_passwordField || bridge is LiteralBoximeBridge ||
+        (english && (_fieldLayout == 'email' || _fieldLayout == 'url'))) {
+      final literal = literalInput(key);
+      if (literal != null) {
+        editor.commitText(literal);
+      } else if (key['kind'] == 'backspace') {
+        editor.deleteSurroundingText();
+      } else if (key['kind'] == 'enter') {
+        editor.performEditorAction();
+      }
+      notifyListeners();
+      return;
+    }
+    if (privateSession && key['kind'] == 'demote_candidate') return;
+    if (kind == KeyboardKind.qwerty && !english && snapshot.rawInput.isNotEmpty &&
+        key['kind'] == 'commit_text' && RegExp(r'^[0-9-]$').hasMatch(key['text'] as String)) {
+      key = {'kind': 'char', 'ch': key['text']};
+    }
     final kindTag = key['kind'];
     final composing = snapshot.rawInput.isNotEmpty;
     _actionCandidateIndex = null;
@@ -1740,6 +1823,7 @@ class KeyboardController extends ChangeNotifier {
   }
 
   void setLeftContext(String context) {
+    if (privateSession) return;
     _cancelIdlePredictionTimer();
     if (snapshot.rawInput.isNotEmpty) return;
     _poll?.cancel();
@@ -1774,10 +1858,56 @@ class KeyboardController extends ChangeNotifier {
     notifyListeners();
   }
 
-  void onInputViewStarted({required bool password}) {
+  void onInputViewStarted({
+    required bool password,
+    bool noLearning = false,
+    bool incognito = false,
+    String layout = 'text',
+    bool decimal = false,
+    bool signed = false,
+    bool reset = true,
+  }) {
+    _sessionClosed = false;
     _passwordField = password;
-    if (!password && settings.clipboard.enabled) unawaited(_clipboardStore.refreshQuickPaste());
-    unawaited(_smsCodeStore.initialize());
+    _editorPrivate = noLearning;
+    _hostIncognito = incognito;
+    if (!reset && _appliedPrivacy == _privacy) return;
+    _beginSession();
+    if (_restoreEnglish != null) {
+      english = _restoreEnglish!;
+      kind = baseLayout;
+      _restoreEnglish = null;
+    }
+    _fieldLayout = password && layout == 'text' ? 'ascii' : layout;
+    _numberSymbols = null;
+    if (_fieldLayout != 'text' || bridge is LiteralBoximeBridge) {
+      _restoreEnglish = english;
+      english = true;
+      switch (_fieldLayout) {
+        case 'number' || 'phone' || 'amount' || 'identity' || 'otp':
+          kind = KeyboardKind.number;
+          _numberSymbols = [
+            if (_fieldLayout == 'identity') 'X',
+            if (_fieldLayout == 'phone') ...['+', '*', '#', '-'],
+            if (decimal) '.',
+            if (signed) ...['-', '+'],
+            if (_fieldLayout == 'amount') '¥',
+            '/', ':',
+          ];
+        default:
+          kind = KeyboardKind.qwerty;
+      }
+    }
+    _navStack.clear();
+    _handwritingTemporary = false;
+    _handwritingCandidates = const [];
+    _handwritingClearEpoch++;
+    overlay = KeyboardOverlay.none;
+    snapshot = bridge.setMode(_mode);
+    _loadLayout();
+    if (bridge is LiteralBoximeBridge) showNotice('引擎不可用，已切换为直接输入');
+    if (!privateSession && settings.clipboard.enabled) unawaited(_clipboardStore.refreshQuickPaste());
+    if (!privateSession || _fieldLayout == 'otp') unawaited(_smsCodeStore.initialize());
     notifyListeners();
   }
 
@@ -1801,7 +1931,8 @@ class KeyboardController extends ChangeNotifier {
     _handwritingClearEpoch += 1;
     // The Flutter engine outlives its InputConnection. Never edit or re-commit
     // text into a host that may already have sent the message.
-    snapshot = bridge.handleInput(const {'kind': 'clear'});
+    _sessionClosed = true;
+    _beginSession();
     overlay = KeyboardOverlay.none;
     candidateSingleOnly = false;
     notifyListeners();
@@ -1815,8 +1946,11 @@ class KeyboardController extends ChangeNotifier {
     if (clearEditorComposing && snapshot.rawInput.isNotEmpty) {
       editor.setComposingText('');
     }
-    bridge.handleInput({'kind': 'clear'});
-    snapshot = bridge.handleInput({'kind': 'set_context', 'left_context': leftContext ?? ''});
+    _beginSession();
+    if (privateSession) leftContext = null;
+    if (leftContext != null) {
+      snapshot = bridge.handleInput({'kind': 'set_context', 'left_context': leftContext});
+    }
     overlay = KeyboardOverlay.none;
     candidateSingleOnly = false;
     shiftMode = ShiftMode.off;

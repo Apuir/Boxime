@@ -52,7 +52,7 @@ class _InputPlaygroundPageState extends State<InputPlaygroundPage> {
       onOpenSettings: () => Navigator.of(context).maybePop(),
     );
     _simController = KeyboardController(
-      widget.bridge ?? BoximeBridge.open(),
+      widget.bridge ?? BoximeBridge.open(userDbPath: ':memory:'),
       _simEditor!,
       dark: WidgetsBinding.instance.platformDispatcher.platformBrightness == Brightness.dark,
       settingsStore: widget.settingsStore,

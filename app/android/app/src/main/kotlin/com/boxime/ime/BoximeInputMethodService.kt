@@ -9,7 +9,8 @@ import android.os.Build
 import android.os.Debug
 import android.os.Process
 import android.os.SystemClock
-import android.text.InputType
+import org.json.JSONObject
+import android.icu.text.BreakIterator
 import android.util.Log
 import android.view.Gravity
 import android.view.KeyEvent
@@ -80,7 +81,33 @@ class BoximeInputMethodService : InputMethodService() {
     private var cold = true
     private var lastSyncedCursorContext: String? = null
     private val composition = EditorComposition()
-    private var privateContext = false
+    private var privateContext = true
+    private var currentPolicy = EditorPolicy(false, true, "text")
+    private var editorKey: Pair<String?, Int?>? = null
+    private var sessionId = 0L
+    private var codeInserted = false
+    private var incognito = false
+
+    private fun updatePrivacy(json: String?) {
+        val settings = json?.let { runCatching { JSONObject(it) }.getOrNull() }
+        val packages = settings?.optJSONArray("incognito_packages")
+        incognito = settings?.optBoolean("incognito") == true ||
+            (packages != null && (0 until packages.length()).any { packages.optString(it) == editorKey?.first })
+        privateContext = currentPolicy.noLearning || incognito || codeInserted
+        if (privateContext) {
+            lastSyncedCursorContext = null
+            undoStack.clear()
+            redoStack.clear()
+        }
+        BoximeClipboardStore.setSessionPrivate(privateContext)
+    }
+
+    private fun notifyPolicy(reset: Boolean) {
+        channel.invokeMethod("inputViewStarted", currentPolicy.payload() + mapOf(
+            "incognito" to incognito, "noLearning" to (currentPolicy.noLearning || codeInserted),
+            "session" to sessionId, "reset" to reset,
+        ))
+    }
     private var viewActive = false
     private val position = IntArray(2)
     private val containerPosition = IntArray(2)
@@ -89,6 +116,15 @@ class BoximeInputMethodService : InputMethodService() {
     private val settingsListener = object : BoximeSettingsStore.Listener {
         override val origin: String = "ims_native"
         override fun onSettingsChanged(json: String?, revision: Long) {
+            if (viewActive) {
+                val previous = incognito
+                updatePrivacy(json)
+                if (incognito != previous) {
+                    currentInputConnection?.finishComposingText()
+                    composition.reset()
+                    notifyPolicy(true)
+                }
+            }
             if (!resizeEditing && !draggingFloating) {
                 activeGeometry = NativeOrientationGeometry.fromSettingsJson(json, isLandscape())
                 applyWindowLayout()
@@ -668,19 +704,18 @@ class BoximeInputMethodService : InputMethodService() {
         engine.lifecycleChannel.appIsResumed()
         val resumedView = viewActive
         viewActive = true
-        val inputType = info?.inputType ?: 0
-        val variation = inputType and InputType.TYPE_MASK_VARIATION
-        val password = when (inputType and InputType.TYPE_MASK_CLASS) {
-            InputType.TYPE_CLASS_TEXT -> variation == InputType.TYPE_TEXT_VARIATION_PASSWORD ||
-                variation == InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD ||
-                variation == InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD
-            InputType.TYPE_CLASS_NUMBER -> variation == InputType.TYPE_NUMBER_VARIATION_PASSWORD
-            else -> false
+        val key = info?.packageName to info?.fieldId
+        val policy = EditorPolicy.resolve(info?.inputType ?: 0, info?.imeOptions ?: 0, info?.hintText?.toString().orEmpty())
+        val newField = !resumedView || !restarting || key != editorKey || currentPolicy != policy
+        if (newField) {
+            codeInserted = false
+            sessionId++
+            BoximeVoiceManager.stopListening(commit = false)
         }
-        privateContext = password ||
-            ((info?.imeOptions ?: 0) and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING) != 0 ||
-            (resumedView && restarting && privateContext)
-        channel.invokeMethod("inputViewStarted", mapOf("password" to password))
+        currentPolicy = policy
+        editorKey = key
+        updatePrivacy(BoximeSettingsStore.currentJson())
+        notifyPolicy(newField)
         currentImeAction = resolveImeActionName(info)
         activeGeometry = NativeOrientationGeometry.fromSettingsJson(
             BoximeSettingsStore.currentJson(),
@@ -696,7 +731,7 @@ class BoximeInputMethodService : InputMethodService() {
         }
         val leftContext = readLeftContext()
         lastSyncedCursorContext = leftContext
-        if (!restarting || !resumedView || composition.lostOnRestart(leftContext)) {
+        if (newField || (!privateContext && composition.lostOnRestart(leftContext))) {
             composition.reset()
             undoStack.clear()
             redoStack.clear()
@@ -731,6 +766,10 @@ class BoximeInputMethodService : InputMethodService() {
     private fun endViewSession() {
         if (!viewActive) return
         viewActive = false
+        undoStack.clear()
+        redoStack.clear()
+        lastSyncedCursorContext = null
+        BoximeVoiceManager.stopListening(commit = false)
         composition.reset()
         channel.invokeMethod("sessionHidden", null)
     }
@@ -741,6 +780,7 @@ class BoximeInputMethodService : InputMethodService() {
         inserted: String = "",
         coalesceDelete: Boolean = false,
     ) {
+        if (privateContext) return
         if (deleted.isEmpty() && deletedAfter.isEmpty() && inserted.isEmpty()) return
         val now = SystemClock.uptimeMillis()
         if (coalesceDelete &&
@@ -853,6 +893,10 @@ class BoximeInputMethodService : InputMethodService() {
         before: Int,
         after: Int,
     ): Map<String, Boolean> {
+        if (privateContext) {
+            sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL)
+            return mapOf("deleted" to true, "hasMore" to true)
+        }
         val selected = ic.getSelectedText(0)?.toString()
         if (!selected.isNullOrEmpty()) {
             recordEditOp(deleted = selected)
@@ -861,7 +905,7 @@ class BoximeInputMethodService : InputMethodService() {
             val hasMore = remaining == null || remaining.isNotEmpty()
             return mapOf("deleted" to true, "hasMore" to hasMore)
         }
-        val probeLen = max(before * 2, 4)
+        val probeLen = max(before * 2, 64)
         val beforeRaw = ic.getTextBeforeCursor(probeLen, 0)
         if (beforeRaw != null && beforeRaw.isEmpty()) {
             val extracted = ic.getExtractedText(ExtractedTextRequest(), 0)
@@ -878,15 +922,22 @@ class BoximeInputMethodService : InputMethodService() {
                 idx = Character.offsetByCodePoints(beforeStr, idx, -1)
                 cpCount += 1
             }
+            if (before == 1) {
+                val chars = BreakIterator.getCharacterInstance()
+                chars.setText(beforeStr)
+                val start = chars.preceding(beforeStr.length)
+                if (start >= 0 && (start > 0 || beforeStr.length < probeLen)) idx = start
+            }
             beforeStr.substring(idx)
         } else {
             ""
         }
-        val ok = ic.deleteSurroundingTextInCodePoints(before, after)
+        val count = if (removedPiece.isEmpty()) before else removedPiece.codePointCount(0, removedPiece.length)
+        val ok = ic.deleteSurroundingTextInCodePoints(count, after)
         val afterRaw = ic.getTextBeforeCursor(probeLen, 0)
         val afterStr = afterRaw?.toString()
         val actuallyChanged = when {
-            beforeStr != null && afterStr != null -> beforeStr != afterStr
+            beforeStr != null && afterStr != null -> beforeStr != afterStr || (ok && beforeStr.length == probeLen)
             else -> ok
         }
         if (actuallyChanged && removedPiece.isNotEmpty()) {
@@ -903,7 +954,9 @@ class BoximeInputMethodService : InputMethodService() {
     private fun commitSmsCodeSafely(code: String) {
         val ic = currentInputConnection ?: return
         // Do not send an inserted code back through context prediction or undo.
-        privateContext = true
+        codeInserted = true
+        updatePrivacy(BoximeSettingsStore.currentJson())
+        notifyPolicy(true)
         composition.reset()
         ic.finishComposingText()
         ic.commitText(code, 1)
@@ -932,6 +985,8 @@ class BoximeInputMethodService : InputMethodService() {
 
     private fun handleEditorCommand(command: String, extendSelection: Boolean) {
         val ic = currentInputConnection ?: return
+        if (privateContext && (command == "undo" || command == "redo")) return
+        if (currentPolicy.password && command != "paste") return
         ic.finishComposingText()
         when (command) {
             "undo" -> performUndo(ic)
@@ -1036,6 +1091,14 @@ class BoximeInputMethodService : InputMethodService() {
 
     private fun handleCall(call: MethodCall, result: MethodChannel.Result) {
         val ic = currentInputConnection
+        if (call.method == "edit") {
+            if (!viewActive || (call.argument<Number>("session")?.toLong() != sessionId)) {
+                result.success(null)
+                return
+            }
+            handleCall(MethodCall(call.argument<String>("method")!!, call.argument<Any>("value")), result)
+            return
+        }
         when (call.method) {
             "editorCommand" -> {
                 val cmd = call.argument<String>("command") ?: ""
@@ -1046,7 +1109,7 @@ class BoximeInputMethodService : InputMethodService() {
                 composition.reset()
                 val text = call.arguments as String
                 if (ic != null) {
-                    val selected = ic.getSelectedText(0)?.toString() ?: ""
+                    val selected = if (privateContext) "" else ic.getSelectedText(0)?.toString().orEmpty()
                     ic.commitText(text, 1)
                     recordEditOp(deleted = selected, inserted = text)
                 }
@@ -1057,6 +1120,7 @@ class BoximeInputMethodService : InputMethodService() {
             }
             "setComposingText" -> {
                 val text = call.arguments as String
+                if (currentPolicy.password) { result.success(null); return }
                 composition.preview(text.isNotEmpty())
                 ic?.setComposingText(text, 1)
             }
@@ -1070,15 +1134,15 @@ class BoximeInputMethodService : InputMethodService() {
                 result.success(deleteSurroundingWithStatus(ic, before, after))
                 return
             }
-            "clearAllText" -> clearEntireInputField()
+            "clearAllText" -> if (!currentPolicy.password) clearEntireInputField()
             "getTextBeforeCursor" -> {
-                result.success(ic?.getTextBeforeCursor(call.arguments as Int, 0)?.toString())
+                result.success(if (privateContext) null else ic?.getTextBeforeCursor(call.arguments as Int, 0)?.toString())
                 return
             }
             "performEditorAction" -> {
                 val steps = call.argument<Int>("cursorSteps")
                 if (steps != null) {
-                    val extracted = ic?.getExtractedText(ExtractedTextRequest(), 0)
+                    val extracted = if (privateContext) null else ic?.getExtractedText(ExtractedTextRequest(), 0)
                     if (extracted != null && extracted.text != null) {
                         val base = extracted.selectionEnd.coerceAtLeast(0)
                         val target = (base + steps).coerceIn(0, extracted.text.length)

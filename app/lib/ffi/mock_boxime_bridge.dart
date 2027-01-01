@@ -1,7 +1,7 @@
 part of 'boxime_ffi.dart';
 
 /// Offline preview using serialized Rust layouts and a small sample vocabulary.
-class MockBoximeBridge implements BoximeBridge {
+class MockBoximeBridge with _StaticLayout implements BoximeBridge {
   Json _mode=const {'type':'pinyin_t9'};
   String _raw='';
   int _generation=0;
@@ -63,6 +63,7 @@ class MockBoximeBridge implements BoximeBridge {
       case 't9_digit':_raw+=input['digit'].toString();
       case 'segment':if(_raw.isNotEmpty) _raw+="'";
       case 'backspace':if(_raw.isNotEmpty) _raw=_raw.substring(0,_raw.length-1);
+      case 'begin_session':
       case 'clear':_raw='';
       case 'load_more_singles':_more=true;
       case 'select_possible_syllable':
@@ -120,6 +121,9 @@ class MockBoximeBridge implements BoximeBridge {
   @override
   void dispose(){}
 
+}
+
+mixin _StaticLayout implements BoximeBridge {
   static final _bottom=jsonDecode(fixtures.qwertyBottom) as Json;
   static final _palettes=jsonDecode(fixtures.palettes) as Json;
   @override

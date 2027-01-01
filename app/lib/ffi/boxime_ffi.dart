@@ -128,7 +128,7 @@ abstract interface class BoximeBridge {
         // Engine resources may not be installed.
       }
     }
-    return MockBoximeBridge();
+    return LiteralBoximeBridge();
   }
 
   EngineSnapshot setMode(Json mode);
@@ -308,4 +308,50 @@ class NativeBoximeBridge implements BoximeBridge {
     if(_handle!=nullptr) _destroy(_handle);
     _handle=nullptr;
   }
+}
+
+String? literalInput(Json key) => switch (key['kind']) {
+  'char' => key['ch'] as String,
+  't9_digit' => key['digit'].toString(),
+  'space' => ' ',
+  'segment' => "'",
+  'commit_text' => key['text'] as String,
+  'commit_pair' => key['open'] as String,
+  _ => null,
+};
+
+/// Only static key geometry is shared with previews. No simulated vocabulary.
+class LiteralBoximeBridge with _StaticLayout implements BoximeBridge {
+  int _generation = 0;
+  Json _mode = const {'type': 'english'};
+  @override
+  EngineSnapshot setMode(Json mode) {
+    _mode = mode;
+    return handleInput(const {'kind': 'clear'});
+  }
+  @override
+  EngineSnapshot handleInput(Json input) => EngineSnapshot(
+    generation: ++_generation, mode: _mode, backendTag: 'unavailable',
+    committedText: literalInput(input),
+  );
+  @override
+  EngineSnapshot? pollAi() => null;
+  @override
+  bool resetLearning() => false;
+  @override
+  bool updateConfig(Json configPatch) => false;
+  @override
+  bool reloadLexicon({String? lexiconPath, String? emojiMapPath}) => false;
+  @override
+  Json compileLexiconDir(String sourceDir, String outBxlexPath) =>
+      const {'ok': false, 'error': '输入引擎不可用'};
+  @override
+  Json compileLexiconSchema(String sourceDir, String? schemaId, String outBxlexPath) =>
+      compileLexiconDir(sourceDir, outBxlexPath);
+  @override
+  bool attachAi(String modelDir, {String? ortLibPath}) => false;
+  @override
+  Json aiStatus() => const {'state': 'error', 'error': '输入引擎不可用'};
+  @override
+  void dispose() {}
 }

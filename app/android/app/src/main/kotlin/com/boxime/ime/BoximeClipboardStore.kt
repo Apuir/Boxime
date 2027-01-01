@@ -127,6 +127,9 @@ object BoximeClipboardStore {
         if (initialized) return
         val appCtx = context.applicationContext
         storeFile = File(appCtx.filesDir, FILE_NAME)
+        privacyState = appCtx.getSharedPreferences("clipboard_privacy", Context.MODE_PRIVATE)
+        privateSession = privacyState.getBoolean("blocked", false)
+        ignoreThrough = privacyState.getLong("cutoff", 0L)
         applyClipboardSettings(BoximeSettingsStore.currentJson())
         BoximeSettingsStore.addListener(settingsSyncListener)
         loadFromDisk()
@@ -142,6 +145,20 @@ object BoximeClipboardStore {
         initialized = true
     }
 
+    private lateinit var privacyState: android.content.SharedPreferences
+    private var privateSession = false
+    private var ignoreThrough = 0L
+
+    @Synchronized
+    fun setSessionPrivate(value: Boolean) {
+        if (privateSession == value) return
+        if (!value) ignoreThrough = System.currentTimeMillis()
+        // Keep only a cutoff, never a copy or digest of a private clipboard item.
+        privacyState.edit().putBoolean("blocked", value).putLong("cutoff", ignoreThrough).apply()
+        privateSession = value
+        if (value) pushQuickPaste(null)
+    }
+
     private fun applyClipboardSettings(json: String?) {
         var nextEnabled = true
         var nextCodes = false
@@ -150,6 +167,7 @@ object BoximeClipboardStore {
         if (!json.isNullOrBlank()) {
             try {
                 val settings = JSONObject(json)
+                if (settings.optBoolean("incognito")) setSessionPrivate(true)
                 nextCodes = settings.optJSONObject("sms_code")?.optBoolean("enabled", false) == true
                 val clipObj = settings.optJSONObject("clipboard")
                 if (clipObj != null) {
@@ -207,9 +225,10 @@ object BoximeClipboardStore {
 
     @Synchronized
     private fun captureCurrentPrimaryClip(fromListener: Boolean) {
-        if (!enabled) return
+        if (!enabled || privateSession) return
         val (text, clipTs) = readPrimaryClip() ?: return pushQuickPaste(null)
         val now = System.currentTimeMillis()
+        if (clipTs in 1..ignoreThrough || (clipTs == 0L && !fromListener && ignoreThrough > 0)) return
         if (text == lastDeletedSystemText && (clipTs == 0L || clipTs == lastSystemClipTs) &&
             (!fromListener || now - lastDeleteWallMs < 1500L)) return pushQuickPaste(null)
         val alreadyHandled = text == lastSystemClipText && clipTs == lastSystemClipTs &&

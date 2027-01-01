@@ -114,7 +114,21 @@ class _ImeState extends State<_ImeSurface> with WidgetsBindingObserver {
       switch (call.method) {
         case 'inputViewStarted':
           final args = call.arguments;
-          controller.onInputViewStarted(password: args is Map && args['password'] == true);
+          if (args is! Map) return null;
+          (controller.editor as ImeHostChannel).session = args['session'] as int;
+          controller.onInputViewStarted(
+            password: args['password'] == true,
+            noLearning: args['noLearning'] == true,
+            incognito: args['incognito'] == true,
+            layout: args['layout'] as String? ?? 'text',
+            decimal: args['decimal'] == true,
+            signed: args['signed'] == true,
+            reset: args['reset'] != false,
+          );
+        case 'resetLearning':
+          return controller.bridge is NativeBoximeBridge && controller.resetUserLearning();
+        case 'aiStatus':
+          return controller.bridge.aiStatus();
         case 'resetSession':
           final args = call.arguments;
           final leftCtx = args is Map ? args['leftContext']?.toString() : null;

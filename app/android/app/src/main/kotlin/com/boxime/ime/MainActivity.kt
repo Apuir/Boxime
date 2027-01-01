@@ -11,6 +11,7 @@ import androidx.core.app.ActivityCompat
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import io.flutter.embedding.engine.FlutterEngineCache
 import java.io.File
 
 class MainActivity : FlutterActivity() {
@@ -124,6 +125,13 @@ class MainActivity : FlutterActivity() {
         MethodChannel(messenger, "com.boxime.ime/setup")
             .setMethodCallHandler { call, result ->
                 when (call.method) {
+                    "resetLearning", "aiStatus" -> {
+                        // Application prewarms this isolate even while the IME view is stopped.
+                        val ime = FlutterEngineCache.getInstance().get(BoximeApplication.IME_ENGINE)
+                        if (ime == null) result.error("UNAVAILABLE", "输入引擎未启动", null)
+                        else MethodChannel(ime.dartExecutor.binaryMessenger, "com.boxime.ime/host")
+                            .invokeMethod(call.method, call.arguments, result)
+                    }
                     "openImeSettings" -> {
                         startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS))
                         result.success(null)

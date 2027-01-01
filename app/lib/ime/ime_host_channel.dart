@@ -32,7 +32,16 @@ abstract interface class EditorHost {
 class ImeHostChannel implements EditorHost {
   static const channel = MethodChannel('com.boxime.ime/host');
 
+  int session = 0;
+  Map<String, Object?> _edit(String method, [Object? value]) =>
+      {'session': session, 'method': method, 'value': value};
+
   void _fire(String method, [Object? arguments]) {
+    if (const {'commitText', 'commitSmsCode', 'setComposingText', 'deleteSurroundingText',
+        'clearAllText', 'performEditorAction', 'editorCommand'}.contains(method)) {
+      arguments = _edit(method, arguments);
+      method = 'edit';
+    }
     unawaited(
       channel.invokeMethod<void>(method, arguments).catchError(
         (_) {},
@@ -59,10 +68,10 @@ class ImeHostChannel implements EditorHost {
   Future<({bool deleted, bool hasMore})> deleteSurroundingTextWithStatus() async {
     try {
       final map = await channel.invokeMapMethod<String, dynamic>(
-        'deleteSurroundingText',
-        const {'before': 1, 'after': 0},
+        'edit',
+        _edit('deleteSurroundingText', const {'before': 1, 'after': 0}),
       );
-      if (map == null) return (deleted: true, hasMore: true);
+      if (map == null) return (deleted: false, hasMore: false);
       return (
         deleted: map['deleted'] as bool? ?? true,
         hasMore: map['hasMore'] as bool? ?? true,

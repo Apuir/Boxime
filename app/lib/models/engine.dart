@@ -11,6 +11,8 @@ class Candidate {
   final double score, userPreference;
   final bool isAbbreviation, isPinnedEmoji;
 
+  bool get isPinned => source == 'user_pinned';
+
   const Candidate({
     required this.id, required this.text, this.comment, this.pinyin, this.kind='raw',
     this.source='lattice_decoder', this.consumedLen=0, this.syllableCount=0,
