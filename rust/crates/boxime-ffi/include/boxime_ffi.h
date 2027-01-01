@@ -27,6 +27,8 @@ char *boxime_engine_poll_ai(BoximeHandle *handle);
 char *boxime_convert(const char *request);
 char *boxime_engine_words(BoximeHandle *handle, const char *command);
 bool boxime_engine_reset_learning(BoximeHandle *handle);
+/* Plain string, e.g. "flypy:xx=han,mp=yue". Empty selects full Pinyin. */
+bool boxime_shuangpin_validate(const char *scheme);
 bool boxime_engine_update_config(BoximeHandle *handle, const char *config_json);
 bool boxime_engine_reload_lexicon(BoximeHandle *handle, const char *lexicon_path,
     const char *emoji_map_path);

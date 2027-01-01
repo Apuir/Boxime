@@ -110,6 +110,9 @@ fn default_true() -> bool {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EngineConfig {
     pub fuzzy: FuzzyPinyinConfig,
+    /// Empty selects full Pinyin. Only applies to PinyinQwerty.
+    #[serde(default)]
+    pub shuangpin: String,
     pub enable_abbreviation: bool,
     /// Short-input threshold for T9 abbreviation expansion (default 3; 4-digit full parses stay clean).
     pub t9_abbrev_max_len: usize,
@@ -134,6 +137,7 @@ impl Default for EngineConfig {
     fn default() -> Self {
         Self {
             fuzzy: FuzzyPinyinConfig::default(),
+            shuangpin: String::new(),
             enable_abbreviation: true,
             t9_abbrev_max_len: 3,
             enable_typo_correction: true,

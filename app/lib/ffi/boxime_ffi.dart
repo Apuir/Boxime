@@ -161,6 +161,12 @@ class NativeBoximeBridge implements BoximeBridge {
   late final _setMode=_lib.lookupFunction<_Input,_Input>('boxime_engine_set_mode');
   late final _handleInput=_lib.lookupFunction<_Input,_Input>('boxime_engine_handle_input');
   late final _poll=_lib.lookupFunction<_StringPtr Function(_Handle),_StringPtr Function(_Handle)>('boxime_engine_poll_ai');
+  late final _validateShuangpin = _lib.lookupFunction<
+      Bool Function(_StringPtr), bool Function(_StringPtr)>('boxime_shuangpin_validate');
+
+  bool validateShuangpin(String scheme) => !scheme.contains('\u0000') &&
+      using((a) => _validateShuangpin(scheme.toNativeUtf8(allocator: a)));
+
   late final _convert = _lib.lookupFunction<_StringPtr Function(_StringPtr), _StringPtr Function(_StringPtr)>('boxime_convert');
 
   List<String> convert(String raw, DateTime now) => using((a) {

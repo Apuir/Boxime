@@ -12,6 +12,7 @@ use boxime_core::{
     BoximeResult, Candidate, CandidateKind, CandidateSource, EngineConfig, EngineSnapshot,
     FrameStage, GenerationId, InputMode, KeyInput, PinnedSyllable, SessionPrivacy,
 };
+pub use boxime_decoder::Shuangpin;
 use boxime_decoder::{DecodeResult, decode_english, decode_qwerty, decode_t9};
 use boxime_lexicon::MmapLexicon;
 use boxime_ranker::{CandidateRanker, RankContext, StaticLm, apply_batching};
@@ -64,6 +65,7 @@ fn now_ms() -> u64 {
 
 pub struct BoximeEngine {
     cfg: EngineConfig,
+    shuangpin: Option<Shuangpin>,
     mode: InputMode,
     lexicon: Option<Arc<MmapLexicon>>,
     emoji_map: EmojiMap,
@@ -136,6 +138,7 @@ impl BoximeEngine {
                 pending_worker: None,
             })),
             custom_ai: false,
+            shuangpin: Shuangpin::parse(&cfg.shuangpin),
             cfg,
             last_snapshot: EngineSnapshot::empty(generation, mode.clone()),
             mode,
@@ -321,6 +324,13 @@ impl BoximeEngine {
                 || self.cfg.npu_timeout_ms != cfg.npu_timeout_ms)
         {
             self.ai = Self::default_ai(&cfg)?;
+        }
+        if cfg.shuangpin != self.cfg.shuangpin {
+            self.shuangpin = Shuangpin::parse(&cfg.shuangpin);
+            if self.mode == InputMode::PinyinQwerty {
+                self.pinned.clear();
+                self.revision = Default::default();
+            }
         }
         self.cfg = cfg;
         self.advance();
@@ -656,6 +666,9 @@ impl BoximeEngine {
         let raw = &self.raw_input;
         match self.mode {
             InputMode::PinyinQwerty => {
+                if let Some(layout) = &self.shuangpin {
+                    return layout.decode(lex, raw, &self.pinned, &self.cfg, self.single_batch);
+                }
                 // An indexed consonant sequence is deliberate shorthand. A
                 // one-key correction to a frequent vowel would bury it.
                 let mut cfg = self.cfg.clone();

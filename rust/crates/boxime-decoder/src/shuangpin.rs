@@ -3,7 +3,7 @@
 use crate::{DecodeResult, decode_qwerty};
 use boxime_core::{EngineConfig, PinnedSyllable};
 use boxime_lexicon::{Lexicon, SyllableId, pinyin::SYLLABLES, syllable_id};
-use std::sync::LazyLock;
+use std::{borrow::Cow, sync::LazyLock};
 
 type Table = [Option<SyllableId>; 26 * 27];
 
@@ -112,8 +112,104 @@ fn table(name: &str) -> Option<&'static Table> {
     }
 }
 
-/// A preset accepts optional literal pair overrides, e.g. `flypy:xx=han,mp=yue`.
-/// Invalid settings fall back to ordinary Qwerty without losing any raw keys.
+/// Compiled at configuration time. Unmodified layouts share a static table.
+pub struct Shuangpin(Cow<'static, Table>);
+
+impl Shuangpin {
+    /// A preset accepts optional literal pair overrides, e.g. `flypy:xx=han,mp=yue`.
+    pub fn parse(scheme: &str) -> Option<Self> {
+        if scheme.len() > 8192 {
+            return None;
+        }
+        let mut parts = scheme.split(':');
+        let mut codes = Cow::Borrowed(table(parts.next()?)?);
+        if let Some(overrides) = parts.next() {
+            let mut seen = [false; 26 * 27];
+            for rule in overrides.split(',') {
+                let (key, reading) = rule.split_once('=')?;
+                let idx = index(key.as_bytes())?;
+                if seen[idx] {
+                    return None;
+                }
+                seen[idx] = true;
+                codes.to_mut()[idx] = Some(syllable_id(reading)?);
+            }
+        }
+        parts.next().is_none().then_some(Self(codes))
+    }
+
+    pub fn decode(
+        &self,
+        lex: &Lexicon,
+        raw: &str,
+        pins: &[PinnedSyllable],
+        cfg: &EngineConfig,
+        batch: usize,
+    ) -> DecodeResult {
+        let fallback = || decode_qwerty(lex, raw, pins, cfg, batch);
+        if !raw.is_ascii() || !pins.is_empty() {
+            return fallback();
+        }
+        let codes = &self.0;
+        let mut input = raw.as_bytes().to_owned();
+        let mut fixed = Vec::with_capacity(raw.len().div_ceil(2));
+        let mut i = 0;
+        while i < input.len() {
+            if input[i] == b'\'' {
+                i += 1;
+                continue;
+            }
+            if !input[i].is_ascii_lowercase() {
+                break;
+            }
+            if i + 1 == input.len() || input[i + 1] == b'\'' {
+                let initial = match input[i] {
+                    b'u' => 's',
+                    b'i' => 'c',
+                    b'v' => 'z',
+                    c => c as char,
+                };
+                fixed.push(PinnedSyllable {
+                    raw_start: i,
+                    raw_end: i + 1,
+                    syllable: initial.to_string(),
+                });
+                i += 1;
+                continue;
+            }
+            let Some(id) = index(&input[i..i + 2]).and_then(|at| codes[at]) else {
+                break;
+            };
+            fixed.push(PinnedSyllable {
+                raw_start: i,
+                raw_end: i + 2,
+                syllable: SYLLABLES[id as usize].to_owned(),
+            });
+            if input[i + 1] == b';' {
+                // The locked edge supplies the only reading. Keep exactly one
+                // ASCII byte here to preserve offsets through the Qwerty parser.
+                input[i + 1] = b'i';
+            }
+            i += 2;
+        }
+        if fixed.is_empty() {
+            return fallback();
+        }
+        let mut result = decode_qwerty(
+            lex,
+            std::str::from_utf8(&input).unwrap(),
+            &fixed,
+            cfg,
+            batch,
+        );
+        if result.candidates.is_empty() {
+            result.preedit = raw.to_owned();
+        }
+        result
+    }
+}
+
+/// Invalid settings fall back to ordinary Qwerty without losing any keys.
 pub fn decode_shuangpin(
     lex: &Lexicon,
     raw: &str,
@@ -122,85 +218,10 @@ pub fn decode_shuangpin(
     batch: usize,
     scheme: &str,
 ) -> DecodeResult {
-    let fallback = || decode_qwerty(lex, raw, pins, cfg, batch);
-    if !raw.is_ascii() || !pins.is_empty() || scheme.len() > 8192 {
-        return fallback();
+    match Shuangpin::parse(scheme) {
+        Some(layout) => layout.decode(lex, raw, pins, cfg, batch),
+        None => decode_qwerty(lex, raw, pins, cfg, batch),
     }
-    let (preset, overrides) = scheme.split_once(':').unwrap_or((scheme, ""));
-    let Some(default) = table(preset) else {
-        return fallback();
-    };
-    let mut customized;
-    let codes = if overrides.is_empty() {
-        default
-    } else {
-        customized = *default;
-        for rule in overrides.split(',') {
-            let Some((key, reading)) = rule.split_once('=') else {
-                return fallback();
-            };
-            let (Some(idx), Some(id)) = (index(key.as_bytes()), syllable_id(reading)) else {
-                return fallback();
-            };
-            customized[idx] = Some(id);
-        }
-        &customized
-    };
-    let mut input = raw.as_bytes().to_owned();
-    let mut fixed = Vec::with_capacity(raw.len().div_ceil(2));
-    let mut i = 0;
-    while i < input.len() {
-        if input[i] == b'\'' {
-            i += 1;
-            continue;
-        }
-        if !input[i].is_ascii_lowercase() {
-            break;
-        }
-        if i + 1 == input.len() || input[i + 1] == b'\'' {
-            let initial = match input[i] {
-                b'u' => 's',
-                b'i' => 'c',
-                b'v' => 'z',
-                c => c as char,
-            };
-            fixed.push(PinnedSyllable {
-                raw_start: i,
-                raw_end: i + 1,
-                syllable: initial.to_string(),
-            });
-            i += 1;
-            continue;
-        }
-        let Some(id) = index(&input[i..i + 2]).and_then(|at| codes[at]) else {
-            break;
-        };
-        fixed.push(PinnedSyllable {
-            raw_start: i,
-            raw_end: i + 2,
-            syllable: SYLLABLES[id as usize].to_owned(),
-        });
-        if input[i + 1] == b';' {
-            // The locked edge supplies the only reading. Keep exactly one
-            // ASCII byte here to preserve offsets through the Qwerty parser.
-            input[i + 1] = b'i';
-        }
-        i += 2;
-    }
-    if fixed.is_empty() {
-        return fallback();
-    }
-    let mut result = decode_qwerty(
-        lex,
-        std::str::from_utf8(&input).unwrap(),
-        &fixed,
-        cfg,
-        batch,
-    );
-    if result.candidates.is_empty() {
-        result.preedit = raw.to_owned();
-    }
-    result
 }
 
 #[cfg(test)]
@@ -225,6 +246,23 @@ mod tests {
             b.add_pinyin(word, py, 1000.).unwrap();
         }
         Lexicon::from_bytes(b.build().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn custom_rules_are_validated_before_activation() {
+        for invalid in [
+            "unknown",
+            "zrm:",
+            "flypy:xx=abc",
+            "flypy:yy=hao,yy=ni",
+            "mspy:ii=ni:jj=hao",
+            "sogou:ii=ni,",
+            "zrm:i=hao",
+            "flypy:错=ni",
+        ] {
+            assert!(Shuangpin::parse(invalid).is_none(), "{invalid}");
+        }
+        assert!(Shuangpin::parse("sogou:j;=jing").is_some());
     }
 
     #[test]

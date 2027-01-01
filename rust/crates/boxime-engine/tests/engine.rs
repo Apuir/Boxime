@@ -896,3 +896,39 @@ fn local_edits_keep_surrounding_text_until_confirmed() {
         assert!(e.handle_input(UndoRevision).candidates.is_empty());
     }
 }
+
+#[test]
+fn shuangpin_changes_redecode_only_qwerty_and_keep_raw_key_offsets() {
+    let config = |layout: &str| EngineConfig {
+        shuangpin: layout.to_owned(),
+        ..cfg()
+    };
+    let mut e = BoximeEngine::new(config("flypy"), Some(lexicon()), None, None).unwrap();
+    let before = input(&mut e, "nihc");
+    assert_eq!(before.candidates[0].text, "你好");
+    let changed = e.update_config(config("zrm:hc=ta")).unwrap();
+    assert_ne!(before.generation, changed.generation);
+    assert_eq!(changed.raw_input, "nihc");
+    assert_eq!(changed.candidates[0].pinyin.as_deref(), Some("ni'ta"));
+    let i = changed
+        .candidates
+        .iter()
+        .position(|c| c.text == "你")
+        .unwrap();
+    let partial = e.handle_input(SelectCandidate { index: i });
+    assert_eq!(partial.raw_input, "hc");
+    assert_eq!(partial.candidates[0].text, "他");
+    assert_eq!(e.handle_input(Backspace).raw_input, "h");
+
+    e.set_mode(InputMode::English);
+    assert_eq!(input(&mut e, "nihc").candidates[0].text, "nihc");
+    e.set_mode(InputMode::PinyinT9);
+    input(&mut e, "64426");
+    pin(&mut e, "ni");
+    let t9 = e.update_config(config("mspy")).unwrap();
+    assert_eq!(t9.candidates[0].text, "你好");
+    assert_eq!(e.pinned()[0].syllable, "ni");
+    e.set_mode(InputMode::PinyinQwerty);
+    e.update_config(cfg()).unwrap();
+    assert_eq!(input(&mut e, "nihao").candidates[0].text, "你好");
+}

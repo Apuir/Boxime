@@ -5,6 +5,19 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
+/// # Safety
+/// A non-null scheme must be readable through its NUL terminator.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn boxime_shuangpin_validate(scheme: *const std::ffi::c_char) -> bool {
+    if scheme.is_null() {
+        return false;
+    }
+    super::guard(|| {
+        let value = unsafe { std::ffi::CStr::from_ptr(scheme) }.to_str().ok()?;
+        Some(value.is_empty() || boxime_engine::Shuangpin::parse(value).is_some())
+    })
+}
+
 pub(super) fn install(dst: &Path, bytes: &[u8]) -> io::Result<()> {
     // Concurrent settings and IME deployments must never share a temporary
     // inode. A rename by one writer could otherwise expose the other's writes.

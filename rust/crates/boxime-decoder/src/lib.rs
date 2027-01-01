@@ -11,7 +11,7 @@ use std::hash::{Hash, Hasher};
 
 pub use english::decode_english;
 pub use lattice::{decode_qwerty, decode_t9};
-pub use shuangpin::decode_shuangpin;
+pub use shuangpin::{Shuangpin, decode_shuangpin};
 
 #[derive(Default, Debug)]
 pub struct DecodeResult {
