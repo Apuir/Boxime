@@ -25,6 +25,7 @@ import 'pages/key_mapping_page.dart';
 import 'pages/layout_size_page.dart';
 import 'pages/playground_page.dart';
 import 'pages/privacy_page.dart';
+import 'pages/personal_words_page.dart';
 import 'pages/scheme_manager_page.dart';
 import 'pages/sms_code_page.dart';
 import 'pages/toolbar_nav_page.dart';
@@ -394,6 +395,7 @@ class _SettingsHomeScreen extends StatelessWidget {
           ),
         ],
         '输入偏好': [
+          _SettingsEntry('words', '个人词库', Icons.menu_book_outlined, () => push(const PersonalWordsPage()), keywords: '自造词 简拼 固定 忘记 导出 个人学习'),
           _SettingsEntry(
             'engine',
             '输入与引擎',

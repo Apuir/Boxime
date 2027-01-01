@@ -125,6 +125,8 @@ class _ImeState extends State<_ImeSurface> with WidgetsBindingObserver {
             signed: args['signed'] == true,
             reset: args['reset'] != false,
           );
+        case 'personalWords':
+          return controller.personalWords(Map<String, dynamic>.from(call.arguments as Map));
         case 'resetLearning':
           return controller.bridge is NativeBoximeBridge && controller.resetUserLearning();
         case 'aiStatus':

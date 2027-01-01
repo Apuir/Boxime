@@ -374,44 +374,7 @@ class _CandidateBarState extends State<CandidateBar> {
     final p = c.palette;
     final target = c.actionCandidate;
     if (target != null) {
-      return Row(
-        key: const Key('candidate_action_bar'),
-        children: [
-          Expanded(
-            child: Text(
-              '「${target.text}」',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(color: p.keyText, fontWeight: FontWeight.w700, fontSize: 14),
-            ),
-          ),
-          if (!c.privateSession) _ToolPill(
-            key: const Key('candidate_demote_btn'),
-            palette: p,
-            icon: Icons.arrow_downward_rounded,
-            label: '减少推荐',
-            tooltip: '减少推荐这个词',
-            active: true,
-            onTap: c.demoteActionCandidate,
-          ),
-          const SizedBox(width: 6),
-          _ToolPill(
-            key: const Key('candidate_copy_btn'),
-            palette: p,
-            icon: Icons.copy_rounded,
-            label: '复制',
-            tooltip: '复制候选文本',
-            onTap: c.copyActionCandidate,
-          ),
-          const SizedBox(width: 4),
-          _ToolIcon(
-            palette: p,
-            icon: Icons.close_rounded,
-            tooltip: '取消',
-            onTap: c.closeCandidateActions,
-          ),
-        ],
-      );
+      return _CandidateActions(c, target);
     }
     final isPredictionBar = s.rawInput.isEmpty && count > 0;
     return Row(children: [
@@ -1286,50 +1249,9 @@ class _ExpandedCandidatePanelState extends State<_ExpandedCandidatePanel> {
     return Column(
       children: [
         Container(
-          key: const Key('candidate_action_bar'),
           height: 44,
-          padding: const EdgeInsets.symmetric(horizontal: 10),
-          decoration: BoxDecoration(
-            color: p.functionKeyBg,
-            border: Border(bottom: BorderSide(color: dividerColor, width: 0.8)),
-          ),
-          child: Row(
-            children: [
-              Expanded(
-                child: Text(
-                  '「${target.text}」',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(color: p.keyText, fontWeight: FontWeight.w700, fontSize: 14),
-                ),
-              ),
-              if (!c.privateSession) _ToolPill(
-                key: const Key('candidate_demote_btn'),
-                palette: p,
-                icon: Icons.arrow_downward_rounded,
-                label: '减少推荐',
-                tooltip: '减少推荐这个词',
-                active: true,
-                onTap: c.demoteActionCandidate,
-              ),
-              const SizedBox(width: 6),
-              _ToolPill(
-                key: const Key('candidate_copy_btn'),
-                palette: p,
-                icon: Icons.copy_rounded,
-                label: '复制',
-                tooltip: '复制候选文本',
-                onTap: c.copyActionCandidate,
-              ),
-              const SizedBox(width: 4),
-              _ToolIcon(
-                palette: p,
-                icon: Icons.close_rounded,
-                tooltip: '取消',
-                onTap: c.closeCandidateActions,
-              ),
-            ],
-          ),
+          color: p.functionKeyBg,
+          child: _CandidateActions(c, target),
         ),
         Expanded(child: body),
       ],
@@ -1730,4 +1652,43 @@ class _BarCircleButton extends StatelessWidget {
       ),
     );
   }
+}
+
+
+class _CandidateActions extends StatelessWidget {
+  final KeyboardController c;
+  final Candidate word;
+  const _CandidateActions(this.c, this.word);
+  @override
+  Widget build(BuildContext context) => Row(
+    key: const Key('candidate_action_bar'),
+    children: [
+      Expanded(
+        child: SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: Row(children: [
+            if (!c.privateSession) ...[
+              _ToolPill(key: const Key('candidate_demote_btn'), palette: c.palette,
+                icon: Icons.arrow_downward_rounded, label: '减少推荐', tooltip: '减少推荐这个词',
+                onTap: c.demoteActionCandidate),
+              if (c.snapshot.rawInput.isNotEmpty)
+                _ToolPill(key: const Key('candidate_pin_btn'), palette: c.palette,
+                  icon: word.isPinned ? Icons.push_pin_rounded : Icons.push_pin_outlined,
+                  label: word.isPinned ? '取消固定' : '固定首选', tooltip: '个人词库',
+                  onTap: () => c.manageCandidate(false)),
+            ],
+            _ToolPill(key: const Key('candidate_copy_btn'), palette: c.palette,
+              icon: Icons.copy_rounded, label: '复制', tooltip: '复制候选文本',
+              onTap: c.copyActionCandidate),
+            if (!c.privateSession)
+              _ToolPill(key: const Key('candidate_forget_btn'), palette: c.palette,
+                icon: Icons.delete_outline_rounded, label: '忘记该词', tooltip: '仅清除个人记录',
+                onTap: () => c.manageCandidate(true)),
+          ]),
+        ),
+      ),
+      _ToolIcon(palette: c.palette, icon: Icons.close_rounded, tooltip: '取消',
+        onTap: c.closeCandidateActions),
+    ],
+  );
 }

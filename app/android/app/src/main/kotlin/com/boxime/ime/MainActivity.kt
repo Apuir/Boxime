@@ -24,6 +24,7 @@ class MainActivity : FlutterActivity() {
         const val ACTION_REQUEST_AUDIO_PERMISSION = "request_audio_permission"
     }
 
+    private val documents = LocalDocuments(this)
     private val bindings = mutableListOf<AutoCloseable>()
     private var pendingSmsPermissionResult: MethodChannel.Result? = null
     private var pendingAudioPermissionResult: MethodChannel.Result? = null
@@ -125,7 +126,9 @@ class MainActivity : FlutterActivity() {
         MethodChannel(messenger, "com.boxime.ime/setup")
             .setMethodCallHandler { call, result ->
                 when (call.method) {
-                    "resetLearning", "aiStatus" -> {
+                    "writeBackup" -> documents.backup(call.arguments as String, result)
+                    "readBackup" -> documents.backup(null, result)
+                    "personalWords", "resetLearning", "aiStatus" -> {
                         // Application prewarms this isolate even while the IME view is stopped.
                         val ime = FlutterEngineCache.getInstance().get(BoximeApplication.IME_ENGINE)
                         if (ime == null) result.error("UNAVAILABLE", "输入引擎未启动", null)
@@ -247,6 +250,10 @@ class MainActivity : FlutterActivity() {
 
     @Suppress("DEPRECATION")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode == 4095) {
+            documents.complete(if (resultCode == RESULT_OK) data?.data else null)
+            return
+        }
         if (requestCode == REQ_IMPORT_SCHEME_FILE || requestCode == REQ_IMPORT_SCHEME_FOLDER) {
             val pending = pendingSchemeImportResult
             pendingSchemeImportResult = null
@@ -266,6 +273,7 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        documents.close()
         pendingSmsPermissionResult?.success(false)
         pendingSmsPermissionResult = null
         pendingAudioPermissionResult?.success(false)

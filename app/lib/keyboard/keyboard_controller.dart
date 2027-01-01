@@ -166,7 +166,7 @@ class KeyboardController extends ChangeNotifier {
     _noticeTimer?.cancel();
     _statusNotice = null;
     _voiceAllowed = false;
-    if (_voiceService.isListening) unawaited(_voiceService.stopListening(commit: false));
+    unawaited(_voiceService.stopListening(commit: false));
     _voiceService.clearPartialText();
     _appliedPrivacy = _privacy;
     snapshot = bridge.handleInput({'kind': 'begin_session', 'privacy': _privacy});
@@ -1028,6 +1028,41 @@ class KeyboardController extends ChangeNotifier {
     notifyListeners();
   }
 
+  Json personalWords(Json command) {
+    final native = bridge;
+    if (native is! NativeBoximeBridge) throw StateError('输入引擎不可用');
+    final result = native.manageWords(command);
+    final frame = result.remove('snapshot');
+    if (command['action'] != 'list') {
+      freezeCandidateOrder();
+      _actionCandidateIndex = null;
+      snapshot = EngineSnapshot.fromJson(frame as Json);
+      notifyListeners();
+    }
+    return result;
+  }
+
+  void manageCandidate(bool forget) {
+    final target = actionCandidate;
+    if (target == null || privateSession) return;
+    final code = target.pinyin ?? snapshot.rawInput;
+    try {
+      if (forget) {
+        personalWords({'action': 'forget', 'words': [target.text]});
+      } else {
+        final words = personalWords({'action': 'list'})['entries'] as List;
+        final old = words.cast<Json>().where((w) => w['word'] == target.text).firstOrNull;
+        personalWords({'action': 'save', 'entry': {
+          'word': target.text, 'code': code, ...?old,
+          'pinned': !target.isPinned, 'automatic': false,
+        }});
+      }
+      showNotice(forget ? '已忘记个人记录' : target.isPinned ? '已取消固定' : '已固定首选');
+    } catch (_) {
+      showNotice('未能更新个人词库');
+    }
+  }
+
   void demoteActionCandidate() {
     final idx = _actionCandidateIndex;
     final target = actionCandidate;
@@ -1082,6 +1117,7 @@ class KeyboardController extends ChangeNotifier {
     final pending = _voiceService.partialText.trim();
     if (_voiceService.isListening) {
       unawaited(_voiceService.stopListening(commit: true));
+      return;
     } else if (pending.isNotEmpty) {
       _voiceService.clearPartialText();
       editor.commitText(pending);
@@ -1098,6 +1134,7 @@ class KeyboardController extends ChangeNotifier {
     editor.commitText(text);
     setLeftContext(text);
     _voiceService.clearPartialText();
+    if (overlay == KeyboardOverlay.voiceOverlay) setOverlay(KeyboardOverlay.none);
     notifyListeners();
   }
 
