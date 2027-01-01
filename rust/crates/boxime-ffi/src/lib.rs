@@ -1,4 +1,6 @@
 //! C ABI for Dart and JNI. See include/boxime_ffi.h for the ownership contract.
+mod scheme;
+
 use boxime_core::EngineConfig;
 use boxime_engine::{BoximeEngine, layout_spec, theme_palette};
 use boxime_layout::{KeyBubbleGeometry, SwipeUpMath, ThemeStyle};
@@ -249,9 +251,7 @@ pub unsafe extern "C" fn boxime_lexicon_compile_schema(
         {
             return json(json_value!({"ok": false, "error": e.to_string()}));
         }
-        let tmp = dst.with_extension("bxlex.tmp");
-        if let Err(e) = std::fs::write(&tmp, &bytes).and_then(|_| std::fs::rename(&tmp, &dst)) {
-            let _ = std::fs::remove_file(&tmp);
+        if let Err(e) = scheme::install(&dst, &bytes) {
             return json(json_value!({"ok": false, "error": e.to_string()}));
         }
         json(json_value!({

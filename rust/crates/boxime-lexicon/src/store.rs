@@ -210,9 +210,12 @@ impl<'a> PhraseCursor<'a> {
 impl MmapLexicon {
     /// The dictionary must remain immutable while mapped. Deploy updates by rename.
     pub fn open(path: impl AsRef<Path>) -> BoximeResult<Self> {
-        let file = File::open(path)?;
+        Self::open_file(&File::open(path)?)
+    }
+    /// The caller keeps this file immutable while a mapping is in use.
+    pub fn open_file(file: &File) -> BoximeResult<Self> {
         // SAFETY: the lexicon is a read-only asset with the lifetime contract above.
-        Self::parse(Backing::Mapped(unsafe { Mmap::map(&file)? }))
+        Self::parse(Backing::Mapped(unsafe { Mmap::map(file)? }))
     }
     pub fn from_bytes(bytes: Vec<u8>) -> BoximeResult<Self> {
         Self::parse(Backing::Owned(bytes))
