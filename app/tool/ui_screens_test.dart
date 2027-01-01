@@ -5,6 +5,7 @@ import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:boxime_app/app_shell/pages/personal_words_page.dart';
+import 'package:boxime_app/app_shell/pages/models_page.dart';
 import 'package:boxime_app/app_shell/pages/voice_page.dart';
 import 'package:boxime_app/app_shell/simulator.dart';
 import 'package:boxime_app/app_shell/simulator_editor.dart';
@@ -131,6 +132,24 @@ void main() {
       c.openCandidateActions(0);
       await keyboard('actions');
       c.closeCandidateActions();
+      final lastSyllable = c.snapshot.preedit.split("'").length - 1;
+      c.input({'kind': 'edit_syllable', 'index': lastSyllable});
+      expect(c.snapshot.backendTag, 'revising');
+      final wrong = c.snapshot.candidates.indexWhere((item) => item.comment == '医生');
+      expect(wrong, isNonNegative);
+      c.input({'kind': 'select_candidate', 'index': wrong});
+      c.input({'kind': 'edit_syllable', 'index': lastSyllable});
+      await keyboard('revision');
+      final right = c.snapshot.candidates.indexWhere((item) => item.comment == '一声');
+      expect(right, isNonNegative);
+      c.input({'kind': 'select_candidate', 'index': right});
+      expect(c.snapshot.candidates.first.text, '到家了跟我说一声');
+      await keyboard('revised');
+      c.input({'kind': 'space'});
+      c.toggleTextEditPanel();
+      c.browseCommit(lastSyllable);
+      await keyboard('reselect');
+      c.toggleTextEditPanel();
       c.input({'kind': 'clear'});
       type('bangwogaiyixiappt');
       await keyboard('mixed');
@@ -238,6 +257,8 @@ void main() {
       final messenger = tester.binding.defaultBinaryMessenger;
       // Only Android's platform hop is replaced. The same SQLite and FFI path handles all writes.
       messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'modelStatus') return <String, dynamic>{};
+        if (call.method == 'aiStatus') return bridge.aiStatus();
         expect(call.method, 'personalWords');
         return c.personalWords(Map<String, dynamic>.from(call.arguments as Map));
       });
@@ -251,6 +272,8 @@ void main() {
           'entry': {'word': word, 'code': code, 'pinned': pinned},
         });
       }
+      await page(const ModelsPage());
+      await capture('models');
       await page(const PersonalWordsPage());
       await tester.pumpAndSettle();
       expect(find.text('万象词库'), findsOneWidget);
