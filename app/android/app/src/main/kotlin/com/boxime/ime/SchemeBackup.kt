@@ -141,41 +141,56 @@ internal class SchemeBackup private constructor(
             return count
         }
 
-        fun open(directory: File, input: InputStream): SchemeBackup {
+        private fun prepare(
+            directory: File,
+            transfer: ((String, InputStream) -> Stamp) -> Unit,
+        ): SchemeBackup {
             val batch = SchemeImport(directory, { false })
             try {
                 val entries = linkedMapOf<File, Entry>()
-                val manifest = StringBuilder()
-                var bytes = 0L
                 var localBytes = 0L
-                ZipInputStream(input.buffered(65536)).use { zip ->
-                    while (true) {
-                        val entry = checkNotNull(zip.nextEntry) { "方案备份缺少清单" }
-                        if (entry.name == MANIFEST) {
-                            require(bytes > 0)
-                            val expected = manifest.toString().toByteArray()
-                            require(expected.size <= MAX_MANIFEST)
-                            val actual = ByteArray(expected.size)
-                            java.io.DataInputStream(zip).readFully(actual)
-                            require(actual.contentEquals(expected) && zip.read() == -1 && zip.nextEntry == null)
-                            break
-                        }
-                        require(!entry.isDirectory && portable(entry.name))
-                        val digest = MessageDigest.getInstance("SHA-256")
-                        val target = batch.add(entry.name, java.security.DigestInputStream(zip, digest))
-                        zip.closeEntry()
-                        val incoming = Stamp(batch.bytes - bytes, digest.hex())
-                        manifest.record(entry.name, incoming)
-                        bytes = batch.bytes
-                        localBytes += target.length()
-                        require(localBytes <= SchemeImport.MAX_BYTES)
-                        entries[target] = Entry(entry.name, stamp(target), incoming)
-                    }
+                transfer { path, stream ->
+                    val before = batch.bytes
+                    val digest = MessageDigest.getInstance("SHA-256")
+                    val target = batch.add(path, java.security.DigestInputStream(stream, digest))
+                    val incoming = Stamp(batch.bytes - before, digest.hex())
+                    localBytes += target.length()
+                    require(localBytes <= SchemeImport.MAX_BYTES)
+                    entries[target] = Entry(path, stamp(target), incoming)
+                    incoming
                 }
-                return SchemeBackup(batch, entries, bytes)
+                require(batch.bytes > 0)
+                return SchemeBackup(batch, entries, batch.bytes)
             } catch (error: Exception) {
                 batch.close()
                 throw error
+            }
+        }
+
+        fun starter(directory: File, paths: Sequence<String>, source: (String) -> InputStream) =
+            prepare(directory) { add ->
+                for (path in paths.filter { portable(it) }) {
+                    source(path).use { add(path, it) }
+                }
+            }
+
+        fun open(directory: File, input: InputStream) = prepare(directory) { add ->
+            val manifest = StringBuilder()
+            ZipInputStream(input.buffered(65536)).use { zip ->
+                while (true) {
+                    val entry = checkNotNull(zip.nextEntry) { "方案备份缺少清单" }
+                    if (entry.name == MANIFEST) {
+                        val expected = manifest.toString().toByteArray()
+                        require(expected.size <= MAX_MANIFEST)
+                        val actual = ByteArray(expected.size)
+                        java.io.DataInputStream(zip).readFully(actual)
+                        require(actual.contentEquals(expected) && zip.read() == -1 && zip.nextEntry == null)
+                        break
+                    }
+                    require(!entry.isDirectory && portable(entry.name))
+                    manifest.record(entry.name, add(entry.name, zip))
+                    zip.closeEntry()
+                }
             }
         }
     }

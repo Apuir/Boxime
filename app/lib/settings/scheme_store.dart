@@ -157,6 +157,8 @@ class BoximeSchemeStore extends ChangeNotifier {
   final bool _bindPlatform;
   SchemeStatus _status = const SchemeStatus();
   bool _deploying = false;
+  bool _disposed = false;
+  int _statusVersion = 0;
   void Function(String lexiconPath, String emojiMapPath)? onSchemeReloaded;
 
   BoximeSchemeStore({bool? bindPlatform})
@@ -180,10 +182,11 @@ class BoximeSchemeStore extends ChangeNotifier {
   }
 
   Future<void> refresh() async {
-    if (!_bindPlatform) return;
+    if (!_bindPlatform || _disposed) return;
+    final version = _statusVersion;
     try {
       final raw = await _channel.invokeMapMethod<Object?, Object?>('getStatus');
-      if (raw != null) {
+      if (!_disposed && version == _statusVersion && raw != null) {
         _status = SchemeStatus.fromMap(raw);
         notifyListeners();
       }
@@ -198,12 +201,11 @@ class BoximeSchemeStore extends ChangeNotifier {
   Future<bool> ensureDeployedIfNeeded({bool force = false}) async {
     if (!_bindPlatform || _deploying) return false;
     await refresh();
+    if (_disposed || _deploying) return false;
     final s = _status;
     if (s.rootDir.isEmpty || s.dictYamlCount <= 0) return false;
-    final hasLexicon = s.activeLexiconPath.isNotEmpty &&
-        File(s.activeLexiconPath).existsSync() &&
-        File(s.activeLexiconPath).lengthSync() > 0;
-    if (hasLexicon && !force) return false;
+    // Android only reports a path for an existing, non-empty lexicon.
+    if (s.activeLexiconPath.isNotEmpty && !force) return false;
 
     final activeItem = s.schemes.where((e) => e.active && e.kind == 'rime_schema').firstOrNull ??
         s.schemes.where((e) => e.kind == 'rime_schema').firstOrNull;
@@ -229,7 +231,7 @@ class BoximeSchemeStore extends ChangeNotifier {
         outPath,
         schemaId: schemaId,
       );
-      if (res['ok'] == true) {
+      if (!_disposed && res['ok'] == true) {
         await activateScheme(
           id: schemeId,
           name: schemeName,
@@ -240,7 +242,7 @@ class BoximeSchemeStore extends ChangeNotifier {
       return false;
     } finally {
       _deploying = false;
-      notifyListeners();
+      if (!_disposed) notifyListeners();
     }
   }
 
@@ -329,8 +331,10 @@ class BoximeSchemeStore extends ChangeNotifier {
 
   Future<int?> exportBackup() => _channel.invokeMethod<int>('exportBackup');
 
-  Future<SchemeBackupPreview?> previewBackup() async {
-    final map = await _channel.invokeMapMethod<String, Object?>('previewBackup');
+  Future<SchemeBackupPreview?> previewBackup({bool starter = false}) async {
+    final map = await _channel.invokeMapMethod<String, Object?>(
+      starter ? 'previewStarter' : 'previewBackup',
+    );
     return map == null ? null : SchemeBackupPreview.fromMap(map);
   }
 
@@ -355,7 +359,8 @@ class BoximeSchemeStore extends ChangeNotifier {
       'name': name,
       'lexiconPath': lexiconPath,
     });
-    if (raw != null) {
+    if (!_disposed && raw != null) {
+      _statusVersion++;
       _status = SchemeStatus.fromMap(raw);
       notifyListeners();
     }
@@ -365,7 +370,8 @@ class BoximeSchemeStore extends ChangeNotifier {
     if (!_bindPlatform) return;
     try {
       final raw = await _channel.invokeMapMethod<Object?, Object?>('reloadEngine');
-      if (raw != null) {
+      if (!_disposed && raw != null) {
+        _statusVersion++;
         _status = SchemeStatus.fromMap(raw);
         notifyListeners();
       }
@@ -374,17 +380,9 @@ class BoximeSchemeStore extends ChangeNotifier {
     }
   }
 
-  Future<void> restoreStarterFiles() async {
-    if (!_bindPlatform) return;
-    final raw = await _channel.invokeMapMethod<Object?, Object?>('restoreDefaultLexicon');
-    if (raw != null) {
-      _status = SchemeStatus.fromMap(raw);
-      notifyListeners();
-    }
-  }
-
   @override
   void dispose() {
+    _disposed = true;
     if (_bindPlatform) {
       _channel.setMethodCallHandler(null);
     }

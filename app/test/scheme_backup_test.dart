@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:boxime_app/app_shell/pages/scheme_manager_page.dart';
 import 'package:boxime_app/settings/scheme_store.dart';
 import 'package:flutter/material.dart';
@@ -103,5 +105,50 @@ void main() {
     await tap(t, '恢复 1 个文件');
     expect(find.textContaining('已恢复'), findsNothing);
     expect(find.text('预览已失效'), findsOneWidget);
+  });
+
+  testWidgets(
+    'starter defaults to preserving local edits and defers deployment',
+    (t) async {
+      final calls = <String>[];
+      await mount(t, (call) async {
+        calls.add(call.method);
+        if (call.method == 'previewStarter') return preview;
+        expect(call.method, 'finishBackup');
+        expect(call.arguments, {'token': 'session-A', 'overwrite': false});
+        return 1;
+      });
+      await tap(t, '恢复初始方案文件');
+      expect(calls, ['previewStarter']);
+      await tap(t, '恢复 1 个文件');
+      expect(calls, ['previewStarter', 'finishBackup']);
+      expect(find.text('已恢复 1 个文件，请重新部署方案'), findsOneWidget);
+    },
+  );
+
+  testWidgets('a pending directory query cannot replace a newer activation', (
+    t,
+  ) async {
+    final messenger = t.binding.defaultBinaryMessenger;
+    final store = BoximeSchemeStore(bindPlatform: true);
+    final pending = Completer<Object?>();
+    addTearDown(() {
+      messenger.setMockMethodCallHandler(channel, null);
+      store.dispose();
+    });
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'getStatus') return pending.future;
+      expect(call.method, 'activateScheme');
+      return {'activeSchemeId': 'new'};
+    });
+    final first = store.refresh();
+    await store.activateScheme(
+      id: 'new',
+      name: 'new',
+      lexiconPath: 'new.bxlex',
+    );
+    pending.complete({'activeSchemeId': 'old'});
+    await first;
+    expect(store.status.activeSchemeId, 'new');
   });
 }

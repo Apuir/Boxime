@@ -18,6 +18,7 @@ import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
@@ -40,6 +41,19 @@ object BoximeSchemeManager {
     private var appContext: Context? = null
     private val mainHandler = Handler(Looper.getMainLooper())
     private val channels = CopyOnWriteArrayList<MethodChannel>()
+    // Settings and the IME have separate channels but share one source directory.
+    private val fileJobs = Executors.newSingleThreadExecutor { task ->
+        Thread(task, "boxime-scheme-files").apply { isDaemon = true }
+    }
+
+    private fun runFileJob(result: MethodChannel.Result, work: () -> Any) {
+        fileJobs.execute {
+            val outcome = runCatching(work)
+            mainHandler.post {
+                outcome.fold(result::success) { result.error("SCHEME_ERR", it.message, null) }
+            }
+        }
+    }
 
     @Volatile
     private var seedLatch: CountDownLatch = CountDownLatch(0)
@@ -81,6 +95,7 @@ object BoximeSchemeManager {
     }
 
     fun awaitSeedIfInitialized() {
+        if (Looper.myLooper() == mainHandler.looper) return
         try {
             seedLatch.await(15, TimeUnit.SECONDS)
         } catch (_: InterruptedException) {
@@ -111,11 +126,14 @@ object BoximeSchemeManager {
         }
         val latch = CountDownLatch(1)
         seedLatch = latch
-        thread(name = "boxime-rime-seed", isDaemon = true) {
+        fileJobs.execute {
             try {
-                // Remove stale legacy default.bxlex if upgrading from an earlier build.
-                File(File(root, "build"), "default.bxlex").delete()
-                val copied = extractAssetTree(ctx, ASSET_RIME_ROOT, root)
+                val copied = SchemeImport(root, ::validLexicon).use { batch ->
+                    for (path in assetPaths(ctx)) {
+                        ctx.assets.open("$ASSET_RIME_ROOT/$path").use { batch.add(path, it) }
+                    }
+                    batch.install { target, _ -> !target.exists() }
+                }
                 Log.i(TAG, "Extracted $copied Rime files into ${root.absolutePath}")
                 marker.writeText("1")
             } catch (e: Exception) {
@@ -126,33 +144,16 @@ object BoximeSchemeManager {
         }
     }
 
-    private fun extractAssetTree(ctx: Context, assetPath: String, targetDir: File): Int {
-        val assets = ctx.assets
-        val children = assets.list(assetPath) ?: return 0
-        if (children.isEmpty()) return 0
-        targetDir.mkdirs()
-        var count = 0
-        for (child in children) {
-            val childAsset = "$assetPath/$child"
-            val subChildren = assets.list(childAsset)
-            val dst = File(targetDir, child)
-            if (subChildren != null && subChildren.isNotEmpty()) {
-                count += extractAssetTree(ctx, childAsset, dst)
-            } else {
-                try {
-                    assets.open(childAsset).use { input ->
-                        dst.parentFile?.mkdirs()
-                        dst.outputStream().buffered(64 * 1024).use { output ->
-                            input.copyTo(output, 64 * 1024)
-                        }
-                    }
-                    count += 1
-                } catch (e: Exception) {
-                    Log.w(TAG, "Skipping asset $childAsset: ${e.message}")
-                }
-            }
+    private fun assetPaths(ctx: Context, prefix: String = ""): Sequence<String> = sequence {
+        val path = if (prefix.isEmpty()) ASSET_RIME_ROOT else "$ASSET_RIME_ROOT/$prefix"
+        val children = ctx.assets.list(path)
+        if (children.isNullOrEmpty()) {
+            if (prefix.isNotEmpty()) yield(prefix)
+            return@sequence
         }
-        return count
+        for (name in children) {
+            yieldAll(assetPaths(ctx, if (prefix.isEmpty()) name else "$prefix/$name"))
+        }
     }
 
     fun effectiveLexiconPath(): String {
@@ -240,22 +241,6 @@ object BoximeSchemeManager {
         lastDeployMs = System.currentTimeMillis()
         saveState()
         notifyReloadToAll()
-    }
-
-    fun restoreStarterFiles(): Map<String, Any?> {
-        awaitSeedIfInitialized()
-        val ctx = requireCtx()
-        val root = schemeDir()
-        extractAssetTree(ctx, ASSET_RIME_ROOT, root)
-        try {
-            File(ctx.filesDir, SEED_MARKER).writeText("1")
-        } catch (_: Exception) {
-        }
-        activeSchemeId = ""
-        activeSchemeName = ""
-        activeLexiconPath = ""
-        saveState()
-        return getStatusMap()
     }
 
     private fun parseDefaultSchemaOrder(root: File): List<String> {
@@ -568,7 +553,7 @@ object BoximeSchemeManager {
         onDone: (Map<String, Any?>) -> Unit,
         stage: (SchemeImport) -> Pair<String, File?>,
     ) {
-        thread(name = "boxime-scheme-import") {
+        fileJobs.execute {
             val result = try {
                 awaitSeedIfInitialized()
                 val root = schemeDir()
@@ -634,6 +619,22 @@ object BoximeSchemeManager {
         private val pending = AtomicReference<SchemeBackup?>()
         private val closed = AtomicBoolean(false)
 
+        private fun preview(backup: SchemeBackup): Map<String, Any> {
+            pending.getAndSet(backup)?.close()
+            if (closed.get()) pending.getAndSet(null)?.close()
+            return backup.preview()
+        }
+
+        fun starter(result: MethodChannel.Result) {
+            runFileJob(result) {
+                check(seedLatch.await(30, TimeUnit.SECONDS)) { "初始文件仍在解压，请稍后重试" }
+                val ctx = requireCtx()
+                preview(SchemeBackup.starter(schemeDir(), assetPaths(ctx)) { path ->
+                    ctx.assets.open("$ASSET_RIME_ROOT/$path")
+                })
+            }
+        }
+
         fun pick(export: Boolean, result: MethodChannel.Result) {
             if (picker == null) return result.error("UNAVAILABLE", "请在设置应用内操作", null)
             val intent = if (export) Intent(Intent.ACTION_CREATE_DOCUMENT)
@@ -647,9 +648,7 @@ object BoximeSchemeManager {
                     checkNotNull(resolver.openOutputStream(uri, "wt")).use { SchemeBackup.export(schemeDir(), it) }
                 } else {
                     val backup = checkNotNull(resolver.openInputStream(uri)).use { SchemeBackup.open(schemeDir(), it) }
-                    pending.getAndSet(backup)?.close()
-                    if (closed.get()) pending.getAndSet(null)?.close()
-                    backup.preview()
+                    preview(backup)
                 }
             }
         }
@@ -659,7 +658,7 @@ object BoximeSchemeManager {
             if (backup == null || backup.token != token || !pending.compareAndSet(backup, null)) {
                 return result.error("STALE", "方案预览已失效，请重新选择备份", null)
             }
-            thread(name = "boxime-scheme-restore") {
+            fileJobs.execute {
                 try {
                     val count = backup.use { if (overwrite == null) 0 else it.apply(overwrite) }
                     mainHandler.post { result.success(count) }
@@ -690,31 +689,34 @@ object BoximeSchemeManager {
         channel.setMethodCallHandler { call, result ->
             try {
                 when (call.method) {
+                    "previewStarter" -> backups.starter(result)
                     "exportBackup" -> backups.pick(true, result)
                     "previewBackup" -> backups.pick(false, result)
                     "finishBackup" -> backups.finish(call.argument("token"), call.argument("overwrite"), result)
-                    "getStatus" -> result.success(getStatusMap())
+                    "getStatus" -> runFileJob(result, ::getStatusMap)
                     "listFiles" -> {
                         val rel = call.argument<String>("path") ?: ""
-                        result.success(listFiles(rel))
+                        runFileJob(result) { listFiles(rel) }
                     }
                     "readFile" -> {
                         val rel = call.argument<String>("path") ?: ""
-                        result.success(readFileText(rel))
+                        runFileJob(result) { readFileText(rel) }
                     }
                     "writeFile" -> {
                         val rel = call.argument<String>("path") ?: ""
                         val content = call.argument<String>("content") ?: ""
-                        writeFileText(rel, content)
-                        result.success(true)
+                        runFileJob(result) {
+                            writeFileText(rel, content)
+                            true
+                        }
                     }
                     "deleteFile" -> {
                         val rel = call.argument<String>("path") ?: ""
-                        result.success(deleteRelative(rel))
+                        runFileJob(result) { deleteRelative(rel) }
                     }
                     "createDir" -> {
                         val rel = call.argument<String>("path") ?: ""
-                        result.success(createDirectory(rel))
+                        runFileJob(result) { createDirectory(rel) }
                     }
                     "openInFileManager" -> {
                         result.success(openInFileManager(activityProvider()))
@@ -741,15 +743,14 @@ object BoximeSchemeManager {
                         val id = call.argument<String>("id") ?: ""
                         val name = call.argument<String>("name") ?: ""
                         val lex = call.argument<String>("lexiconPath") ?: ""
-                        activateScheme(id, name, lex)
-                        result.success(getStatusMap())
+                        runFileJob(result) {
+                            activateScheme(id, name, lex)
+                            getStatusMap()
+                        }
                     }
-                    "reloadEngine" -> {
+                    "reloadEngine" -> runFileJob(result) {
                         notifyReloadToAll()
-                        result.success(getStatusMap())
-                    }
-                    "restoreDefaultLexicon", "resetToBuiltin" -> {
-                        result.success(restoreStarterFiles())
+                        getStatusMap()
                     }
                     else -> result.notImplemented()
                 }

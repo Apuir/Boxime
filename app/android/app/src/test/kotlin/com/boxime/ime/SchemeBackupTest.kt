@@ -84,6 +84,40 @@ class SchemeBackupTest {
         assertFalse(File(dest, "a.yaml").exists())
     }
 
+    @Test fun starterRestoresOnlyAfterConfirmationAndNeverTouchesPrivateFiles() {
+        val directory = tmp.newFolder()
+        val custom = directory.add("default.yaml", "local")
+        val database = directory.add("lua/data/predict.userdb.txt", "private")
+        val lexicon = directory.add("build/old.bxlex", "active")
+        val paths = sequenceOf("default.yaml", "new.yaml", "lua/data/predict.userdb.txt", "build/old.bxlex")
+        fun starter() = SchemeBackup.starter(directory, paths) { "starter".byteInputStream() }
+        starter().use {
+            assertEquals(1, it.preview()["conflicts"])
+            assertEquals(1, it.preview()["added"])
+        }
+        assertEquals("local", custom.readText())
+        assertFalse(File(directory, "new.yaml").exists())
+        starter().use { assertEquals(1, it.apply(false)) }
+        assertEquals("local", custom.readText())
+        starter().use { assertEquals(1, it.apply(true)) }
+        assertEquals("starter", custom.readText())
+        assertEquals("private", database.readText())
+        assertEquals("active", lexicon.readText())
+    }
+
+    @Test fun missingStarterAssetAbortsBeforeFirstReplacement() {
+        val directory = tmp.newFolder()
+        val original = directory.add("default.yaml", "local")
+        assertThrows(java.io.IOException::class.java) {
+            SchemeBackup.starter(directory, sequenceOf("default.yaml", "missing.yaml")) {
+                if (it == "missing.yaml") throw java.io.IOException()
+                "starter".byteInputStream()
+            }
+        }
+        assertEquals("local", original.readText())
+        assertEquals(1, tmp.root.list()!!.size)
+    }
+
     @Test fun rejectsSymlinksAndUnsafeOrIncompleteArchives() {
         val root = tmp.newFolder()
         val target = tmp.newFile().apply { writeText("private") }

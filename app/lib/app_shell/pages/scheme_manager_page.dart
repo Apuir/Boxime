@@ -22,6 +22,7 @@ class _SchemeManagerPageState extends State<SchemeManagerPage> {
   String _currentRelDir = '';
   List<SchemeFileEntry> _files = const [];
   bool _loadingFiles = false;
+  int _listing = 0;
   bool _busy = false;
   String? _busyMessage;
 
@@ -38,19 +39,20 @@ class _SchemeManagerPageState extends State<SchemeManagerPage> {
 
   Future<void> _loadDir(String relPath) async {
     if (!mounted) return;
+    final request = ++_listing;
     setState(() {
       _currentRelDir = relPath;
       _loadingFiles = true;
     });
     try {
       final list = await widget.schemeStore.listFiles(relPath);
-      if (!mounted) return;
+      if (!mounted || request != _listing) return;
       setState(() {
         _files = list;
         _loadingFiles = false;
       });
     } catch (_) {
-      if (!mounted) return;
+      if (!mounted || request != _listing) return;
       setState(() => _loadingFiles = false);
     }
   }
@@ -104,7 +106,7 @@ class _SchemeManagerPageState extends State<SchemeManagerPage> {
     }
   }
 
-  Future<bool?> _confirmBackup(SchemeBackupPreview preview) {
+  Future<bool?> _confirmBackup(SchemeBackupPreview preview, bool starter) {
     var overwrite = false;
     return showDialog<bool>(
       context: context,
@@ -113,7 +115,7 @@ class _SchemeManagerPageState extends State<SchemeManagerPage> {
           final selected = preview.added + (overwrite ? preview.conflicts : 0);
           return AlertDialog(
             scrollable: true,
-            title: const Text('恢复方案备份'),
+            title: Text(starter ? '恢复初始方案文件' : '恢复方案备份'),
             content: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
@@ -151,12 +153,12 @@ class _SchemeManagerPageState extends State<SchemeManagerPage> {
     );
   }
 
-  Future<void> _backup({required bool restore}) async {
+  Future<void> _backup({required bool restore, bool starter = false}) async {
     if (_busy) return;
     final store = widget.schemeStore;
     setState(() {
       _busy = true;
-      _busyMessage = restore ? '正在校验方案备份…' : '正在导出方案文件…';
+      _busyMessage = starter ? '正在比对初始文件…' : restore ? '正在校验方案备份…' : '正在导出方案文件…';
     });
     try {
       if (!restore) {
@@ -164,10 +166,10 @@ class _SchemeManagerPageState extends State<SchemeManagerPage> {
         if (count != null) _snack('已备份 $count 个方案文件');
         return;
       }
-      final preview = await store.previewBackup();
+      final preview = await store.previewBackup(starter: starter);
       if (preview == null) return;
       if (mounted) setState(() => _busyMessage = null);
-      final overwrite = mounted ? await _confirmBackup(preview) : null;
+      final overwrite = mounted ? await _confirmBackup(preview, starter) : null;
       if (mounted && overwrite != null) setState(() => _busyMessage = '正在恢复方案文件…');
       final count = await store.finishBackup(preview, overwrite);
       if (overwrite == null || !mounted) return;
@@ -460,13 +462,8 @@ class _SchemeManagerPageState extends State<SchemeManagerPage> {
                         ListTile(
                           leading: const Icon(Icons.restore_rounded),
                           title: const Text('恢复初始方案文件'),
-                          onTap: _busy
-                              ? null
-                              : () async {
-                                  await widget.schemeStore.restoreStarterFiles();
-                                  await _loadDir(_currentRelDir);
-                                  await _deploy();
-                                },
+                          subtitle: const Text('从安装包补齐文件，默认保留本机修改。'),
+                          onTap: _busy ? null : () => _backup(restore: true, starter: true),
                         ),
                       ],
                     ),
