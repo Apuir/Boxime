@@ -1,3 +1,4 @@
+pub mod words;
 use boxime_core::{BoximeError, BoximeResult};
 use parking_lot::{Mutex, RwLock};
 use rusqlite::{Connection, params};
@@ -67,6 +68,10 @@ impl UserLmStore {
         db.execute_batch(
             "PRAGMA journal_mode=WAL;
             PRAGMA synchronous=NORMAL;
+            CREATE TABLE IF NOT EXISTS personal(
+                word TEXT PRIMARY KEY, code TEXT NOT NULL, short TEXT NOT NULL,
+                pinned INTEGER NOT NULL, weight INTEGER NOT NULL, automatic INTEGER NOT NULL
+            ) WITHOUT ROWID;
             CREATE TABLE IF NOT EXISTS preferences(
               prev_word TEXT NOT NULL, word TEXT NOT NULL,
               good_count REAL NOT NULL, bad_count REAL NOT NULL,
@@ -236,10 +241,11 @@ impl UserLmStore {
 
     pub fn reset_all(&self) -> BoximeResult<()> {
         let mut writer = self.writer.lock();
-        writer
-            .db
-            .execute("DELETE FROM preferences", [])
+        let tx = writer.db.transaction().map_err(storage)?;
+        tx.execute("DELETE FROM preferences", []).map_err(storage)?;
+        tx.execute("DELETE FROM personal WHERE automatic", [])
             .map_err(storage)?;
+        tx.commit().map_err(storage)?;
         writer.last = None;
         self.cache.write().clear();
         Ok(())

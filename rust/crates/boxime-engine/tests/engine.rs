@@ -760,3 +760,103 @@ fn native_session_roundtrip_when_installed() {
             .is_some()
     );
 }
+
+#[test]
+fn personal_words_transactional_import_delete_and_private_visibility() {
+    use boxime_core::SessionPrivacy;
+    use boxime_ranker::user_lm::words::{PersonalWord, WordCommand::*};
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("personal.db");
+    let open = || BoximeEngine::new(cfg(), Some(lexicon()), None, Some(&file)).unwrap();
+    let mut e = open();
+    let word = PersonalWord {
+        word: "NiHao".into(),
+        code: "Ni Hao".into(),
+        short: "hx".into(),
+        weight: 2,
+        pinned: true,
+        automatic: false,
+    };
+    e.manage_words(Save {
+        entry: word.clone(),
+        previous: None,
+    })
+    .unwrap();
+    assert_eq!(input(&mut e, "nihao").candidates[0].text, "NiHao");
+    e.handle_input(Space);
+    e.reset_user_learning().unwrap();
+    assert_eq!(e.manage_words(List).unwrap().entries.len(), 1);
+    drop(e);
+    let mut e = open();
+    e.set_mode(InputMode::PinyinT9);
+    assert_eq!(input(&mut e, "64426").candidates[0].text, "NiHao");
+    e.handle_input(BeginSession {
+        privacy: SessionPrivacy::Private,
+    });
+    assert!(
+        !input(&mut e, "64426")
+            .candidates
+            .iter()
+            .any(|c| c.text == "NiHao")
+    );
+    e.handle_input(BeginSession {
+        privacy: SessionPrivacy::Normal,
+    });
+    e.set_mode(InputMode::PinyinQwerty);
+    assert_eq!(input(&mut e, "hx").candidates[0].text, "NiHao");
+    let mut invalid = word.clone();
+    invalid.code = "!!!".into();
+    let mut first = word.clone();
+    first.word = "Test".into();
+    assert!(
+        e.manage_words(Import {
+            entries: vec![first, invalid],
+            preferences: vec![],
+            overwrite: true
+        })
+        .is_err()
+    );
+    assert_eq!(e.manage_words(List).unwrap().entries.len(), 1);
+    e.manage_words(Forget {
+        words: vec![word.word],
+    })
+    .unwrap();
+    assert!(e.manage_words(List).unwrap().entries.is_empty());
+    assert!(!e.snapshot().candidates.iter().any(|c| c.text == "NiHao"));
+}
+
+#[test]
+fn selecting_several_parts_learns_reading_as_one_and_reset_clears_it() {
+    use boxime_ranker::user_lm::words::WordCommand;
+    let mut e = engine();
+    let first = input(&mut e, "nihao");
+    let index = first
+        .candidates
+        .iter()
+        .position(|c| c.text == "泥")
+        .unwrap();
+    let second = e.handle_input(SelectCandidate { index });
+    let index = second
+        .candidates
+        .iter()
+        .position(|c| c.text == "号")
+        .unwrap();
+    e.handle_input(SelectCandidate { index });
+    let entries = e.manage_words(WordCommand::List).unwrap().entries;
+    assert_eq!(entries[0].word, "泥号");
+    assert_eq!(entries[0].code, "ni'hao");
+    assert!(entries[0].automatic);
+    assert!(
+        input(&mut e, "nh")
+            .candidates
+            .iter()
+            .any(|c| c.text == "泥号")
+    );
+    e.reset_user_learning().unwrap();
+    assert!(
+        e.manage_words(WordCommand::List)
+            .unwrap()
+            .entries
+            .is_empty()
+    );
+}

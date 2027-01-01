@@ -170,6 +170,7 @@ pub enum CandidateSource {
     LatticeDecoder,
     SingleCharStream,
     UserLm,
+    UserPinned,
     RimeEngine,
     NgramPrediction,
     NeuralNwp,

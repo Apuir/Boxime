@@ -409,3 +409,21 @@ pub unsafe extern "C" fn boxime_string_free(ptr: *mut c_char) {
         Some(())
     })
 }
+
+/// # Safety
+/// The handle must be live and the command must be a readable JSON string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn boxime_engine_words(
+    handle: *mut BoximeHandle,
+    command: *const c_char,
+) -> *mut c_char {
+    guard(|| unsafe {
+        let mut e = engine(handle)?;
+        match e.manage_words(parse(command)?) {
+            Ok(data) => json(
+                json_value!({"entries":data.entries,"preferences":data.preferences,"snapshot":e.snapshot()}),
+            ),
+            Err(_) => json(json_value!({"error":"个人词库操作失败，请检查编码或存储空间"})),
+        }
+    })
+}

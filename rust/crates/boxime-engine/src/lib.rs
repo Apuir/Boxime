@@ -3,6 +3,7 @@ mod emoji;
 mod layout;
 mod learning;
 mod native;
+mod personal;
 
 use boxime_ai::{AiBackend, AiTask, AiTaskMode, AiWorker, BoximeLmBackend, QnnHtpConfig};
 use boxime_core::{
@@ -66,6 +67,7 @@ pub struct BoximeEngine {
     emoji_map: EmojiMap,
     static_lm: Option<Arc<StaticLm>>,
     user_lm: Learning,
+    personal: personal::PersonalIndex,
     privacy: SessionPrivacy,
     rime: Option<RimeWorker>,
     native_ready: bool,
@@ -114,6 +116,8 @@ impl BoximeEngine {
         user_db: Option<&Path>,
     ) -> BoximeResult<Self> {
         let mode = InputMode::PinyinQwerty;
+        let user_lm = Learning::open(user_db)?;
+        let personal = personal::PersonalIndex::build(&user_lm.entries()?);
         let generation = GenerationId::default();
         let has_static_lm = static_lm.is_some();
         Ok(Self {
@@ -136,7 +140,8 @@ impl BoximeEngine {
             emoji_map: EmojiMap::builtin(),
             static_lm,
             privacy: SessionPrivacy::Normal,
-            user_lm: Learning::open(user_db)?,
+            user_lm,
+            personal,
             rime: None,
             native_ready: false,
             native_generation: generation,
@@ -276,6 +281,7 @@ impl BoximeEngine {
     }
 
     fn clear(&mut self) {
+        self.personal.partial = None;
         self.raw_input.clear();
         self.pinned.clear();
         self.single_batch = 0;
@@ -319,6 +325,7 @@ impl BoximeEngine {
 
     pub fn reset_user_learning(&mut self) -> BoximeResult<()> {
         self.user_lm.reset()?;
+        self.personal = personal::PersonalIndex::build(&self.user_lm.entries()?);
         self.history.clear();
         self.left_context.clear();
         self.advance();
@@ -386,6 +393,7 @@ impl BoximeEngine {
             return None;
         }
         let text = c.text.clone();
+        let reading = c.pinyin.clone();
         self.raw_input.drain(..n);
         self.pinned.retain_mut(|pin| {
             if pin.raw_start < n {
@@ -395,6 +403,7 @@ impl BoximeEngine {
             pin.raw_end -= n;
             true
         });
+        self.collect_segment(&text, reading);
         self.commit(&text, true);
         Some(text)
     }
@@ -454,6 +463,7 @@ impl BoximeEngine {
                 }
             }
             Backspace => {
+                self.personal.partial = None;
                 // Always clear the rightmost manual segmentation first (pinned sidebar
                 // syllable or explicit pinyin `'` delimiter), deleting raw keys only
                 // once no manual segmentation remains.
@@ -686,6 +696,13 @@ impl BoximeEngine {
         };
         let ranker = CandidateRanker::default();
         ranker.rank(&mut candidates[..full], &ctx);
+        if self.mode != InputMode::English
+            && let Some(i) = candidates[..full]
+                .iter()
+                .position(|c| c.source == CandidateSource::UserPinned)
+        {
+            candidates[..=i].rotate_right(1);
+        }
         ctx.ai_scores = scores.get(full..).unwrap_or_default();
         ranker.rank(&mut candidates[full..], &ctx);
 
@@ -808,7 +825,8 @@ impl BoximeEngine {
         if matches!(self.mode, InputMode::RimeNative { .. }) {
             return self.native_snapshot(None, committed, start);
         }
-        let decoded = self.decode();
+        let mut decoded = self.decode();
+        self.merge_personal(&mut decoded.candidates);
         self.last_fast_candidates = decoded.candidates;
         let (candidates, more) = self.ranked(&[]);
         let mut frame = EngineSnapshot::empty(self.generation, self.mode.clone());

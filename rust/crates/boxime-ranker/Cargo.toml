@@ -9,4 +9,5 @@ boxime-core = { path = "../boxime-core" }
 memmap2.workspace = true
 parking_lot.workspace = true
 rusqlite.workspace = true
+serde.workspace = true
 rustc-hash.workspace = true

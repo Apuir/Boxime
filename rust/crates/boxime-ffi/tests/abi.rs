@@ -119,3 +119,18 @@ fn password_policy_crosses_ffi() {
         boxime_engine_destroy(h);
     }
 }
+
+#[test]
+fn manage_personal_words_uses_live_engine() {
+    unsafe {
+        let h = boxime_engine_create(null(), null(), null(), null(), null(), null());
+        let result: serde_json::Value = take(boxime_engine_words(h, c"{\"action\":\"save\",\"entry\":{\"word\":\"测试\",\"code\":\"ce shi\",\"pinned\":true}}".as_ptr()));
+        assert_eq!(result["entries"][0]["code"], "ce'shi");
+        let cleared: serde_json::Value = take(boxime_engine_words(
+            h,
+            c"{\"action\":\"forget\",\"words\":[\"测试\"]}".as_ptr(),
+        ));
+        assert_eq!(cleared["entries"], serde_json::json!([]));
+        boxime_engine_destroy(h);
+    }
+}

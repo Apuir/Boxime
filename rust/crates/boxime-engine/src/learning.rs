@@ -1,5 +1,6 @@
 use boxime_core::{BoximeError, BoximeResult, Candidate};
 use boxime_ranker::UserLmStore;
+use boxime_ranker::user_lm::words::{PersonalWord, WordCommand, WordData};
 use crossbeam_channel::{Sender, bounded, unbounded};
 use std::{
     collections::HashMap,
@@ -16,6 +17,8 @@ enum Write {
     Demote(String, String, u64),
     Undo(String, u64, u64),
     Reset(Sender<BoximeResult<()>>),
+    Manage(WordCommand, Sender<BoximeResult<WordData>>),
+    Compound(PersonalWord),
 }
 
 impl Write {
@@ -25,6 +28,11 @@ impl Write {
             Self::Demote(prev, word, now) => store.record_demote(prev.as_str(), &word, now),
             Self::Undo(word, now, window) => {
                 store.on_backspace_deleted(&word, now, window).map(drop)
+            }
+            Self::Compound(entry) => store.learn_compound(&entry),
+            Self::Manage(cmd, reply) => {
+                let _ = reply.send(store.manage(cmd));
+                Ok(())
             }
             Self::Reset(reply) => {
                 let _ = reply.send(store.reset_all());
@@ -168,6 +176,28 @@ impl Learning {
                 |&(_, value)| value,
             );
         }
+    }
+
+    pub fn entries(&self) -> BoximeResult<Vec<PersonalWord>> {
+        self.store.personal_words()
+    }
+
+    pub fn learn_compound(&mut self, entry: PersonalWord) -> BoximeResult<()> {
+        self.write(Write::Compound(entry))
+    }
+
+    pub fn manage(&mut self, command: WordCommand) -> BoximeResult<WordData> {
+        let readonly = matches!(command, WordCommand::List);
+        let (tx, rx) = bounded(1);
+        self.write(Write::Manage(command, tx))?;
+        let data = rx
+            .recv()
+            .map_err(|_| BoximeError::Storage("learning worker stopped".into()))??;
+        if !readonly {
+            self.pending.clear();
+            self.last = None;
+        }
+        Ok(data)
     }
 
     pub fn reset(&mut self) -> BoximeResult<()> {
