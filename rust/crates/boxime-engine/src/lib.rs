@@ -36,6 +36,7 @@ pub struct AiStatus {
     pub model_dir: String,
     pub has_static_lm: bool,
     pub load_ms: Option<u64>,
+    pub last_inference_us: Option<u64>,
     pub error: Option<String>,
 }
 
@@ -137,6 +138,7 @@ impl BoximeEngine {
                     model_dir: String::new(),
                     has_static_lm,
                     load_ms: None,
+                    last_inference_us: None,
                     error: None,
                 },
                 pending_worker: None,
@@ -250,6 +252,7 @@ impl BoximeEngine {
                 has_static_lm: self.static_lm.is_some(),
                 error: None,
                 load_ms: None,
+                last_inference_us: None,
             },
             pending_worker: None,
             pending_lm: None,
@@ -320,6 +323,14 @@ impl BoximeEngine {
         self.sync_loaded_ai();
         let mut status = self.ai_slot.lock().status.clone();
         status.has_static_lm = self.static_lm.is_some();
+        if let Some(worker) = &self.ai {
+            let (name, latency, paused) = worker.diagnostics();
+            status.backend = name;
+            status.last_inference_us = latency;
+            if paused {
+                status.state = "paused".into();
+            }
+        }
         status
     }
 
@@ -397,6 +408,9 @@ impl BoximeEngine {
         self.history.clear();
         self.left_context.clear();
         self.advance();
+        if let Some(worker) = &self.ai {
+            worker.reset_context(self.generation);
+        }
         self.single_batch = 0;
         self.fast(None, false, Instant::now());
         Ok(())
@@ -485,6 +499,9 @@ impl BoximeEngine {
             self.recent_commit = None;
         }
         if let BeginSession { privacy } = input {
+            if let Some(worker) = &self.ai {
+                worker.reset_context(self.generation);
+            }
             self.privacy = privacy;
             self.clear();
             self.history.clear();
@@ -927,7 +944,10 @@ impl BoximeEngine {
             && self.cfg.npu_enabled
             && let Some(ai) = &self.ai
         {
-            if !self.last_fast_candidates.is_empty() {
+            if !self.last_fast_candidates.is_empty()
+                && self.pinned.is_empty()
+                && self.page_prefix == 0
+            {
                 ai.submit(AiTask {
                     generation: self.generation,
                     context: self.left_context.clone(),

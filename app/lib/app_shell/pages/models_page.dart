@@ -99,11 +99,13 @@ class _ModelsState extends State<ModelsPage> {
     final label = switch (live) {
       'ready' => runtime['backend']?.toString() ?? '已加载',
       'loading' => '正在校验和加载',
+      'paused' => '推理已暂停，请重新加载',
       'error' => '模型加载失败',
       'idle' => '未启用神经推理',
       _ => '等待引擎回执',
     };
     final latency = runtime['load_ms'];
+    final inference = runtime['last_inference_us'] as num?;
     return Scaffold(
       appBar: AppBar(
         title: const Text('离线模型'),
@@ -129,6 +131,8 @@ class _ModelsState extends State<ModelsPage> {
                 [
                   if (runtime['has_static_lm'] == true) '统计模型已启用',
                   if (latency != null) '加载耗时 $latency ms',
+                  if (inference != null)
+                    '最近推理 ${(inference / 1000).toStringAsFixed(2)} ms',
                   if (live == 'idle' && runtime['has_static_lm'] != true)
                     '使用本地词库和拼音解码',
                   if (live == 'error') '基础输入仍可用。请检查模型格式或回退版本。',

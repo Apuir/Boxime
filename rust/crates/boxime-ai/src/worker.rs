@@ -44,6 +44,9 @@ struct State {
     breaker: CircuitBreaker,
     timeout: Duration,
     started: Option<Instant>,
+    clear_context: bool,
+    backend: String,
+    last_latency_us: Option<u64>,
 }
 
 impl State {
@@ -69,8 +72,8 @@ struct Job {
 
 pub struct AiWorker {
     state: Arc<Mutex<State>>,
-    sender: Sender<Job>,
-    pending: Receiver<Job>,
+    sender: Sender<Option<Job>>,
+    pending: Receiver<Option<Job>>,
     results: Receiver<(u64, AiResult)>,
 }
 
@@ -84,7 +87,7 @@ impl AiWorker {
         timeout: Duration,
         breaker: CircuitBreaker,
     ) -> BoximeResult<Self> {
-        let (sender, pending) = bounded::<Job>(1);
+        let (sender, pending) = bounded::<Option<Job>>(1);
         let (out, results) = bounded(1);
         let state = Arc::new(Mutex::new(State {
             latest: GenerationId(0),
@@ -92,6 +95,9 @@ impl AiWorker {
             breaker,
             timeout,
             started: None,
+            clear_context: false,
+            backend: backend.backend_info().name,
+            last_latency_us: None,
         }));
         let queue = pending.clone();
         let shared = state.clone();
@@ -99,7 +105,22 @@ impl AiWorker {
             .name("boxime-ai".into())
             .spawn(move || {
                 let mut previous = String::new();
-                while let Ok(Job { ticket, task }) = queue.recv() {
+                while let Ok(message) = queue.recv() {
+                    // Clearing remains mandatory if rapid typing replaces the
+                    // wake-up in the one-slot queue before it is consumed.
+                    let clear = std::mem::take(&mut shared.lock().clear_context);
+                    if clear {
+                        previous.clear();
+                        if backend.truncate_kv_cache(0).is_err() {
+                            let mut state = shared.lock();
+                            state.clear_context = true;
+                            state.breaker.record_hard_error();
+                            continue;
+                        }
+                    }
+                    let Some(Job { ticket, task }) = message else {
+                        continue;
+                    };
                     let start = Instant::now();
                     {
                         let mut control = shared.lock();
@@ -126,6 +147,7 @@ impl AiWorker {
                         Ok(Some(mut frame)) => {
                             control.breaker.record_success();
                             frame.latency_us = start.elapsed().as_micros() as u64;
+                            control.last_latency_us = Some(frame.latency_us);
                             // submit drains previous results under this same lock.
                             let _ = out.try_send((ticket, frame));
                         }
@@ -136,7 +158,11 @@ impl AiWorker {
                         // Session creation must never hold up a new submission.
                         if matches!(backend.activate_fallback(), Ok(true)) {
                             previous.clear();
-                            shared.lock().breaker.reset();
+                            let backend_name = backend.backend_info().name;
+                            let mut control = shared.lock();
+                            control.backend = backend_name;
+                            control.last_latency_us = None;
+                            control.breaker.reset();
                         }
                     }
                 }
@@ -162,11 +188,32 @@ impl AiWorker {
         let _ = self.pending.try_recv();
         let _ = self.results.try_recv();
         self.sender
-            .try_send(Job {
+            .try_send(Some(Job {
                 ticket: state.ticket,
                 task,
-            })
+            }))
             .is_ok()
+    }
+
+    pub fn reset_context(&self, generation: GenerationId) {
+        let mut state = self.state.lock();
+        state.latest = generation;
+        state.invalidate();
+        state.clear_context = true;
+        state.last_latency_us = None;
+        let _ = self.pending.try_recv();
+        let _ = self.results.try_recv();
+        let _ = self.sender.try_send(None);
+    }
+
+    pub fn diagnostics(&self) -> (String, Option<u64>, bool) {
+        let mut state = self.state.lock();
+        state.expire();
+        (
+            state.backend.clone(),
+            state.last_latency_us,
+            state.breaker.is_open(),
+        )
     }
 
     pub fn cancel_before(&self, generation: GenerationId) {
@@ -175,6 +222,9 @@ impl AiWorker {
             state.latest = generation;
             state.invalidate();
             let _ = self.pending.try_recv();
+            if state.clear_context {
+                let _ = self.sender.try_send(None);
+            }
             let _ = self.results.try_recv();
         }
     }
@@ -465,5 +515,15 @@ mod tests {
         assert!(!frame.predictions.is_empty());
         let truncs: Vec<usize> = t_rx.try_iter().collect();
         assert_eq!(truncs, vec![0, 2]);
+        assert!(worker.diagnostics().1.is_some());
+        worker.reset_context(GenerationId(3));
+        assert!(worker.diagnostics().1.is_none());
+        assert_eq!(t_rx.recv_timeout(Duration::from_secs(2)).unwrap(), 0);
+        assert!(worker.submit(AiTask {
+            context: "你好".into(),
+            ..task(4)
+        }));
+        assert!(worker.recv_timeout(Duration::from_secs(2)).is_some());
+        assert_eq!(t_rx.recv_timeout(Duration::from_secs(2)).unwrap(), 0);
     }
 }
