@@ -200,7 +200,22 @@ impl CtxManifest {
             || a.kv_max_len == 0
             || a.kv_max_len > 512
             || a.prefix_max_len == 0
-            || a.prefix_max_len + a.tree_max_nodes > a.kv_max_len
+            || a.prefix_max_len.saturating_add(a.tree_max_nodes) > a.kv_max_len
+            || !(1..=a.prefix_max_len).contains(&a.default_context_tokens)
+            || a.layers > 64
+            || a.kv_heads > 64
+            || a.head_dim > 512
+            || a.layers * a.kv_heads * a.head_dim * a.kv_max_len > 8 * 1024 * 1024
+            || !(5..=262144).contains(&a.vocab_size)
+            || self.max_context_chars > 4096
+            || [
+                self.tokenizer.pad_id,
+                self.tokenizer.unk_id,
+                self.tokenizer.bos_id,
+                self.tokenizer.eos_id,
+            ]
+            .iter()
+            .any(|&v| v < 0 || v as usize >= a.vocab_size)
         {
             return Err(error("invalid boxime-ctx-v2 manifest architecture"));
         }
@@ -229,7 +244,7 @@ fn error(msg: impl ToString) -> BoximeError {
 }
 
 impl ModelFile {
-    fn verify(&self, dir: &Path, quantizations: &[&str]) -> BoximeResult<()> {
+    pub(crate) fn verify(&self, dir: &Path, quantizations: &[&str]) -> BoximeResult<()> {
         let file = Path::new(&self.file);
         if file.file_name() != Some(file.as_os_str())
             || file.extension().is_none_or(|ext| ext != "onnx")
@@ -655,8 +670,11 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir(&dir).unwrap();
         std::fs::write(dir.join("ctx_int8.onnx"), "int8-weights").unwrap();
-        std::fs::write(dir.join("vocab.json"), r#"["<pad>","<unk>","<bos>","<eos>","你"]"#)
-            .unwrap();
+        std::fs::write(
+            dir.join("vocab.json"),
+            r#"["<pad>","<unk>","<bos>","<eos>","你"]"#,
+        )
+        .unwrap();
         let sha = format!("{:x}", Sha256::digest(b"int8-weights"));
         let manifest = serde_json::json!({
             "format": "boxime-ctx-v2",
@@ -689,6 +707,16 @@ mod tests {
             }
             LoadedManifest::V1(_) => panic!("expected V2 manifest"),
         }
+        assert!(crate::BoximeLmBackend::validate_files(&dir, &QnnHtpConfig::default()).is_err());
+        let mut manifest = manifest;
+        manifest["architecture"]["vocab_size"] = 5.into();
+        std::fs::write(dir.join("manifest.json"), manifest.to_string()).unwrap();
+        crate::BoximeLmBackend::validate_files(&dir, &QnnHtpConfig::default()).unwrap();
+        manifest["architecture"]["layers"] = u64::MAX.into();
+        std::fs::write(dir.join("manifest.json"), manifest.to_string()).unwrap();
+        assert!(LoadedManifest::load(&dir, &QnnHtpConfig::default()).is_err());
+        manifest["architecture"]["layers"] = 8.into();
+        std::fs::write(dir.join("manifest.json"), manifest.to_string()).unwrap();
         // Corrupt file must fail hash verification.
         std::fs::write(dir.join("ctx_int8.onnx"), "tampered").unwrap();
         assert!(LoadedManifest::load(&dir, &QnnHtpConfig::default()).is_err());

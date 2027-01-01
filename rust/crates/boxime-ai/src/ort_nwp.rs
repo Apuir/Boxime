@@ -54,12 +54,8 @@ struct OrtApi {
     get_error_message: unsafe extern "C" fn(Status) -> *const c_char,
     create_env: unsafe extern "C" fn(c_int, *const c_char, *mut OrtEnv) -> Status,
     _4_to_6: [*const c_void; 3],
-    create_session: unsafe extern "C" fn(
-        OrtEnv,
-        *const c_char,
-        OrtSessionOptions,
-        *mut OrtSession,
-    ) -> Status,
+    create_session:
+        unsafe extern "C" fn(OrtEnv, *const c_char, OrtSessionOptions, *mut OrtSession) -> Status,
     _8_create_session_from_array: *const c_void,
     run: unsafe extern "C" fn(
         OrtSession,
@@ -87,7 +83,12 @@ struct OrtApi {
     ) -> Status,
     _50_is_tensor: *const c_void,
     get_tensor_mutable_data: unsafe extern "C" fn(OrtValue, *mut *mut c_void) -> Status,
-    _52_to_68: [*const c_void; 17],
+    _52_to_59: [*const c_void; 8],
+    tensor_element_type: unsafe extern "C" fn(*const c_void, *mut c_int) -> Status,
+    _61_to_63: [*const c_void; 3],
+    tensor_size: unsafe extern "C" fn(*const c_void, *mut usize) -> Status,
+    tensor_shape: unsafe extern "C" fn(OrtValue, *mut *mut c_void) -> Status,
+    _66_to_68: [*const c_void; 3],
     create_cpu_memory_info: unsafe extern "C" fn(c_int, c_int, *mut OrtMemoryInfo) -> Status,
     _70_to_91: [*const c_void; 22],
     release_env: unsafe extern "C" fn(OrtEnv),
@@ -95,7 +96,8 @@ struct OrtApi {
     release_memory_info: unsafe extern "C" fn(OrtMemoryInfo),
     release_session: unsafe extern "C" fn(OrtSession),
     release_value: unsafe extern "C" fn(OrtValue),
-    _97_to_99: [*const c_void; 3],
+    _97_to_98: [*const c_void; 2],
+    release_shape: unsafe extern "C" fn(*mut c_void),
     release_session_options: unsafe extern "C" fn(OrtSessionOptions),
     _101_to_124: [*const c_void; 24],
     get_available_providers: unsafe extern "C" fn(*mut *mut *mut c_char, *mut c_int) -> Status,
@@ -121,10 +123,64 @@ unsafe fn check_status(api: &OrtApi, status: Status, context: &str) -> BoximeRes
     let text = if msg.is_null() {
         "unknown ORT error".to_string()
     } else {
-        unsafe { CStr::from_ptr(msg) }.to_string_lossy().into_owned()
+        unsafe { CStr::from_ptr(msg) }
+            .to_string_lossy()
+            .into_owned()
     };
     unsafe { (api.release_status)(status) };
     Err(err(format!("{context}: {text}")))
+}
+
+// The graph and its manifest are independent files. Never infer the size of a
+// native allocation from tokenizer or KV metadata alone.
+unsafe fn checked_floats<'a>(
+    api: &OrtApi,
+    value: &'a OrtValue,
+    expected: usize,
+) -> BoximeResult<&'a [f32]> {
+    if value.is_null() || expected == 0 {
+        return Err(err("missing output tensor"));
+    }
+    unsafe {
+        let mut info = ptr::null_mut();
+        check_status(
+            api,
+            (api.tensor_shape)(*value, &mut info),
+            "GetTensorTypeAndShape",
+        )?;
+        if info.is_null() {
+            return Err(err("missing output shape"));
+        }
+        let mut size = 0;
+        let mut dtype = 0;
+        let result = check_status(
+            api,
+            (api.tensor_element_type)(info, &mut dtype),
+            "GetTensorElementType",
+        )
+        .and_then(|_| {
+            check_status(
+                api,
+                (api.tensor_size)(info, &mut size),
+                "GetTensorShapeElementCount",
+            )
+        });
+        (api.release_shape)(info);
+        result?;
+        if dtype != ONNX_TENSOR_FLOAT || size != expected {
+            return Err(err("output tensor type or length disagrees with manifest"));
+        }
+        let mut raw = ptr::null_mut();
+        check_status(
+            api,
+            (api.get_tensor_mutable_data)(*value, &mut raw),
+            "GetTensorMutableData",
+        )?;
+        if raw.is_null() || !raw.cast::<f32>().is_aligned() {
+            return Err(err("invalid tensor storage"));
+        }
+        Ok(std::slice::from_raw_parts(raw.cast::<f32>(), expected))
+    }
 }
 
 #[derive(Deserialize)]
@@ -162,12 +218,17 @@ struct CpuFallbackSpec {
     dynamic_seq: bool,
 }
 
-pub struct BoximeLmBackend {
+struct OrtRuntime {
     _library: Library,
     api: *const OrtApi,
     env: OrtEnv,
     mem_info: OrtMemoryInfo,
+}
+
+pub struct BoximeLmBackend {
+    // Session destructors use the runtime vtable. Rust drops fields in declaration order.
     sessions: SessionLayout,
+    runtime: OrtRuntime,
     dir: PathBuf,
     config: QnnHtpConfig,
     geom: KvGeometry,
@@ -189,7 +250,7 @@ pub struct BoximeLmBackend {
 // after creation; raw ORT handles are never shared across threads concurrently.
 unsafe impl Send for BoximeLmBackend {}
 
-impl Drop for BoximeLmBackend {
+impl Drop for OrtRuntime {
     fn drop(&mut self) {
         unsafe {
             if !self.mem_info.is_null() {
@@ -204,7 +265,55 @@ impl Drop for BoximeLmBackend {
     }
 }
 
+type CheckedPackage = (
+    LoadedManifest,
+    VocabTokenizer,
+    Option<HashMap<String, BucketEntry>>,
+);
+
 impl BoximeLmBackend {
+    pub fn validate_files(dir: &Path, config: &QnnHtpConfig) -> BoximeResult<()> {
+        Self::checked_package(dir, config).map(|_| ())
+    }
+
+    fn checked_package(dir: &Path, config: &QnnHtpConfig) -> BoximeResult<CheckedPackage> {
+        let loaded = LoadedManifest::load(dir, config)?;
+        let (tokenizer, buckets) = match &loaded {
+            LoadedManifest::V2(m) => {
+                let t = &m.tokenizer;
+                let first = t.eos_id.max(t.bos_id).max(t.unk_id).max(t.pad_id) + 1;
+                let tok = VocabTokenizer::load_with_specials(
+                    &dir.join(&t.file),
+                    t.pad_id,
+                    t.unk_id,
+                    first,
+                )?;
+                if tok.vocab_size() != m.architecture.vocab_size {
+                    return Err(err("tokenizer size mismatch"));
+                }
+                (tok, None)
+            }
+            LoadedManifest::V1(_) => {
+                let tok = VocabTokenizer::load(&dir.join("vocab.json"))?;
+                if tok.vocab_size() > 262144 {
+                    return Err(err("oversized tokenizer"));
+                }
+                let path = dir.join("buckets.json");
+                let buckets: Option<HashMap<String, BucketEntry>> = if path.is_file() {
+                    Some(serde_json::from_reader(File::open(path)?).map_err(err)?)
+                } else {
+                    None
+                };
+                if let Some(bucket) = buckets.as_ref().and_then(|b| b.get("32")) {
+                    bucket.qnn.verify(dir, &["W8A16", "W8A8"])?;
+                    bucket.xnnpack.verify(dir, &["INT8"])?;
+                }
+                (tok, buckets)
+            }
+        };
+        Ok((loaded, tokenizer, buckets))
+    }
+
     /// Load and verify either a `boxime-ctx-v2` (`ml-ctx/`) or legacy v1 (`ml/`) model directory.
     /// Automatically selects `QNNExecutionProvider` (when QNN artifacts exist) ->
     /// `XnnpackExecutionProvider` -> `CPUExecutionProvider`.
@@ -213,8 +322,8 @@ impl BoximeLmBackend {
         ort_library: Option<&Path>,
         config: QnnHtpConfig,
     ) -> BoximeResult<Self> {
-        let loaded = LoadedManifest::load(dir, &config)?;
-        let (geom, tokenizer, max_context_chars, qnn_spec, cpu_spec) = match &loaded {
+        let (loaded, tokenizer, buckets) = Self::checked_package(dir, &config)?;
+        let (geom, max_context_chars, qnn_spec, cpu_spec) = match &loaded {
             LoadedManifest::V2(m) => {
                 let a = &m.architecture;
                 let geom = KvGeometry {
@@ -227,18 +336,6 @@ impl BoximeLmBackend {
                     default_context_tokens: a.default_context_tokens,
                     has_cache_positions: a.has_cache_positions,
                 };
-                let first_regular = m
-                    .tokenizer
-                    .eos_id
-                    .max(m.tokenizer.bos_id)
-                    .max(m.tokenizer.unk_id)
-                    + 1;
-                let tok = VocabTokenizer::load_with_specials(
-                    &dir.join(&m.tokenizer.file),
-                    m.tokenizer.pad_id,
-                    m.tokenizer.unk_id,
-                    first_regular,
-                )?;
                 let qnn = m.qnn.as_ref().map(|q| {
                     let s1 = (dir.join(&q.s1.file), q.s1.sha256.clone());
                     let batch = q
@@ -253,14 +350,9 @@ impl BoximeLmBackend {
                     batch: None,
                     dynamic_seq: m.cpu.dynamic_seq,
                 };
-                (geom, tok, m.max_context_chars, qnn, cpu)
+                (geom, m.max_context_chars, qnn, cpu)
             }
             LoadedManifest::V1(m) => {
-                let tok = VocabTokenizer::load(&dir.join("vocab.json"))?;
-                let buckets: Option<HashMap<String, BucketEntry>> =
-                    File::open(dir.join("buckets.json"))
-                        .ok()
-                        .and_then(|f| serde_json::from_reader(f).ok());
                 let qnn_s1 = (dir.join(&m.qnn.file), m.qnn.sha256.clone());
                 let qnn_s32 = buckets
                     .as_ref()
@@ -284,7 +376,6 @@ impl BoximeLmBackend {
                 };
                 (
                     KvGeometry::legacy_v1(),
-                    tok,
                     m.max_context_chars,
                     Some((qnn_s1, qnn_s32)),
                     cpu,
@@ -298,9 +389,7 @@ impl BoximeLmBackend {
             let get_base = library
                 .get::<unsafe extern "C" fn() -> *const OrtApiBase>(b"OrtGetApiBase\0")
                 .map_err(err)?;
-            let base = get_base()
-                .as_ref()
-                .ok_or_else(|| err("null OrtApiBase"))?;
+            let base = get_base().as_ref().ok_or_else(|| err("null OrtApiBase"))?;
             let api = (base.get_api)(ORT_API_VERSION);
             if api.is_null() {
                 return Err(err("ORT API 16 unavailable"));
@@ -335,6 +424,12 @@ impl BoximeLmBackend {
             return Err(e);
         }
 
+        let runtime = OrtRuntime {
+            _library: library,
+            api: api_ptr,
+            env,
+            mem_info,
+        };
         let has_qnn = providers
             .iter()
             .any(|p| p.eq_ignore_ascii_case("QNNExecutionProvider"));
@@ -368,8 +463,8 @@ impl BoximeLmBackend {
                         .ok()
                         .map(|sess| (b_seq, sess))
                     });
-                    let fb = (config.fallback_xnnpack && cpu_spec.primary.is_file())
-                        .then_some(cpu_spec);
+                    let fb =
+                        (config.fallback_xnnpack && cpu_spec.primary.is_file()).then_some(cpu_spec);
                     (
                         format!("QNN HTP {}", config.htp_arch),
                         Provider::QnnHtp,
@@ -424,10 +519,7 @@ impl BoximeLmBackend {
             max_context_chars,
         };
         Ok(Self {
-            _library: library,
-            api: api_ptr,
-            env,
-            mem_info,
+            runtime,
             sessions,
             dir: dir.to_path_buf(),
             config,
@@ -719,7 +811,7 @@ impl BoximeLmBackend {
         commit_kv: bool,
     ) -> BoximeResult<Option<Vec<f32>>> {
         let session_ptr = self.select_session_ptr(seq)?;
-        let api = unsafe { &*self.api };
+        let api = unsafe { &*self.runtime.api };
         let p_max = self.geom.kv_max_len;
         let kv_count = self.geom.kv_tensor_count();
         let kv_len = self.geom.kv_tensor_len();
@@ -736,29 +828,26 @@ impl BoximeLmBackend {
         let mut in_vals: Vec<OrtValue> = Vec::with_capacity(self.input_ptrs.len());
         let mut out_vals: Vec<OrtValue> = vec![ptr::null_mut(); self.output_ptrs.len()];
 
-        let make_tensor = |data: *mut c_void,
-                           bytes: usize,
-                           shape: &[i64],
-                           ty: c_int|
-         -> BoximeResult<OrtValue> {
-            let mut v: OrtValue = ptr::null_mut();
-            unsafe {
-                check_status(
-                    api,
-                    (api.create_tensor_with_data)(
-                        self.mem_info,
-                        data,
-                        bytes,
-                        shape.as_ptr(),
-                        shape.len(),
-                        ty,
-                        &mut v,
-                    ),
-                    "CreateTensorWithDataAsOrtValue",
-                )?;
-            }
-            Ok(v)
-        };
+        let make_tensor =
+            |data: *mut c_void, bytes: usize, shape: &[i64], ty: c_int| -> BoximeResult<OrtValue> {
+                let mut v: OrtValue = ptr::null_mut();
+                unsafe {
+                    check_status(
+                        api,
+                        (api.create_tensor_with_data)(
+                            self.runtime.mem_info,
+                            data,
+                            bytes,
+                            shape.as_ptr(),
+                            shape.len(),
+                            ty,
+                            &mut v,
+                        ),
+                        "CreateTensorWithDataAsOrtValue",
+                    )?;
+                }
+                Ok(v)
+            };
 
         let run_res = (|| -> BoximeResult<Option<Vec<f32>>> {
             in_vals.push(make_tensor(
@@ -814,17 +903,7 @@ impl BoximeLmBackend {
             }
 
             let vocab_size = self.tokenizer.vocab_size();
-            let mut logits_raw: *mut c_void = ptr::null_mut();
-            unsafe {
-                check_status(
-                    api,
-                    (api.get_tensor_mutable_data)(out_vals[0], &mut logits_raw),
-                    "GetTensorMutableData(logits)",
-                )?;
-            }
-            let logits_slice =
-                unsafe { std::slice::from_raw_parts(logits_raw.cast::<f32>(), seq * vocab_size) };
-
+            let logits_slice = unsafe { checked_floats(api, &out_vals[0], seq * vocab_size)? };
             if commit_kv {
                 let last_offset = (valid_len - 1) * vocab_size;
                 self.last_logits.clear();
@@ -832,15 +911,7 @@ impl BoximeLmBackend {
                     .extend_from_slice(&logits_slice[last_offset..last_offset + vocab_size]);
 
                 for i in 0..kv_count {
-                    let mut kv_raw: *mut c_void = ptr::null_mut();
-                    unsafe {
-                        check_status(
-                            api,
-                            (api.get_tensor_mutable_data)(out_vals[1 + i], &mut kv_raw),
-                            "GetTensorMutableData(kv)",
-                        )?;
-                    }
-                    let src = unsafe { std::slice::from_raw_parts(kv_raw.cast::<f32>(), kv_len) };
+                    let src = unsafe { checked_floats(api, &out_vals[1 + i], kv_len)? };
                     self.kv_cache[i].copy_from_slice(src);
                 }
                 Ok(None)
@@ -942,11 +1013,7 @@ impl BoximeLmBackend {
                             && pos + b_seq <= self.geom.kv_max_len
                         {
                             let take = rem.min(b_seq);
-                            self.run_sequential_chunk(
-                                b_seq,
-                                pos,
-                                &append_tokens[idx..idx + take],
-                            )?;
+                            self.run_sequential_chunk(b_seq, pos, &append_tokens[idx..idx + take])?;
                             self.cached_tokens
                                 .extend_from_slice(&append_tokens[idx..idx + take]);
                             pos += take;
@@ -1090,8 +1157,8 @@ impl AiBackend for BoximeLmBackend {
             .iter()
             .any(|p| p.eq_ignore_ascii_case("XnnpackExecutionProvider"));
         let (name, layout) = Self::open_cpu_sessions(
-            self.api,
-            self.env,
+            self.runtime.api,
+            self.runtime.env,
             &spec,
             has_xnnpack,
             &self.config,
@@ -1110,6 +1177,36 @@ impl AiBackend for BoximeLmBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ort_tensor_bounds() {
+        let Some(root) = std::env::var_os("BOXIME_TEST_GRAPH") else {
+            return;
+        };
+        for name in ["good", "short"] {
+            let mut backend =
+                BoximeLmBackend::open(&Path::new(&root).join(name), None, QnnHtpConfig::default())
+                    .unwrap();
+            let prediction = backend.predict_next_words("日月", 2);
+            if name == "good" {
+                assert!(!prediction.unwrap().is_empty());
+                assert_eq!(
+                    backend
+                        .rescore_candidates("日月", &["星云".into(), "星月".into()])
+                        .unwrap()
+                        .len(),
+                    2
+                );
+            } else {
+                assert!(
+                    prediction
+                        .unwrap_err()
+                        .to_string()
+                        .contains("tensor type or length")
+                );
+            }
+        }
+    }
 
     #[test]
     fn live_boxime_lm_v81_smoke_if_present() {
@@ -1141,7 +1238,12 @@ mod tests {
         let mut backend = BoximeLmBackend::open(dir, Some(ort), QnnHtpConfig::default()).unwrap();
         let load_ms = t0.elapsed().as_secs_f64() * 1000.0;
         let info = backend.backend_info();
-        println!("Loaded {} ({}) in {:.1} ms", info.name, dir.display(), load_ms);
+        println!(
+            "Loaded {} ({}) in {:.1} ms",
+            info.name,
+            dir.display(),
+            load_ms
+        );
 
         for ctx in [
             "今天下午我们去食堂",
@@ -1160,9 +1262,7 @@ mod tests {
             let cached_ms = t2.elapsed().as_secs_f64() * 1000.0;
             assert_eq!(preds, preds_cached);
             assert!(!preds.is_empty());
-            println!(
-                "NWP '{ctx}' (prefill={prefill_ms:.2}ms, hit={cached_ms:.3}ms) -> {preds:?}"
-            );
+            println!("NWP '{ctx}' (prefill={prefill_ms:.2}ms, hit={cached_ms:.3}ms) -> {preds:?}");
         }
 
         // Verify incremental +1 token append & Tree-Mask multi-token candidate rescoring.
