@@ -563,7 +563,7 @@ fn t9_sidebar_highlights_selected_syllable_in_place_without_reordering() {
         raw_end: 2,
         syllable: "ti".into(),
     };
-    let after_ti = decode_t9(&lex, "8426", &[pin_ti.clone()], &cfg, 0);
+    let after_ti = decode_t9(&lex, "8426", std::slice::from_ref(&pin_ti), &cfg, 0);
     assert_eq!(after_ti.possible_syllables[0].raw_start, 2);
     let before_26: Vec<String> = after_ti
         .possible_syllables
@@ -594,7 +594,7 @@ fn t9_sidebar_highlights_selected_syllable_in_place_without_reordering() {
         raw_end: 1,
         syllable: "h".into(),
     };
-    let after_h = decode_t9(&lex, "45", &[pin_h.clone()], &cfg, 0);
+    let after_h = decode_t9(&lex, "45", std::slice::from_ref(&pin_h), &cfg, 0);
     let before_5: Vec<String> = after_h
         .possible_syllables
         .iter()

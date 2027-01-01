@@ -323,8 +323,14 @@ fn bubble_hit_testing_clamps_to_visible_choices() {
     assert!(!bubble.reversed);
     assert_eq!(bubble.default_index, 1);
     assert_eq!(bubble.hit_index(-5.0), 0);
-    assert_eq!(bubble.hit_index(bubble.body.left + bubble.padding + 10.0), 0);
-    assert_eq!(bubble.hit_index(bubble.body.left + bubble.body.width * 0.5), 1);
+    assert_eq!(
+        bubble.hit_index(bubble.body.left + bubble.padding + 10.0),
+        0
+    );
+    assert_eq!(
+        bubble.hit_index(bubble.body.left + bubble.body.width * 0.5),
+        1
+    );
     assert_eq!(bubble.hit_index(360.0), 2);
 }
 
@@ -471,7 +477,8 @@ fn viewport_planner_clamps_docked_one_handed_and_floating_cards_inside_safe_boun
         bottom_inset_dp: 16.0,
         smallest_width_dp: 412.0,
     };
-    let floating_res = ViewportPlanner::resolve(OrientationGeometry::landscape_default(), landscape);
+    let floating_res =
+        ViewportPlanner::resolve(OrientationGeometry::landscape_default(), landscape);
     assert!(floating_res.floating);
     assert!(floating_res.rect.width >= 340.0 && floating_res.rect.width <= 460.0);
     assert!(floating_res.rect.left >= 0.0);
@@ -480,7 +487,8 @@ fn viewport_planner_clamps_docked_one_handed_and_floating_cards_inside_safe_boun
     assert!(floating_res.rect.bottom() <= landscape.height_dp + 1e-4);
 
     // Floating keyboard reaches all 4 physical screen edges with zero inset walls.
-    let dragged_out = ViewportPlanner::drag_floating(floating_res.rect, -9999.0, -9999.0, landscape);
+    let dragged_out =
+        ViewportPlanner::drag_floating(floating_res.rect, -9999.0, -9999.0, landscape);
     near(dragged_out.rect.left, 0.0);
     near(dragged_out.rect.top, 0.0);
     near(dragged_out.x_fraction, 0.0);
