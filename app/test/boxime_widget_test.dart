@@ -991,6 +991,8 @@ void main() {
         );
 
     expect(sidebarText('tian'), findsOneWidget);
+    expect(find.byKey(const Key('t9_inferred')), findsOneWidget);
+    expect(find.byKey(const Key('t9_locked')), findsNothing);
     expect(sidebarText('tiao'), findsOneWidget);
 
     // Scroll sidebar down to reveal "ti t u v".
@@ -1005,6 +1007,8 @@ void main() {
     expect(controller.snapshot.possibleSyllables.first.syllable, 'an');
     expect(sidebarScrollable('an').position.pixels, equals(0.0));
     expect(sidebarText('an'), findsOneWidget);
+    expect(find.descendant(of: find.byKey(const Key('t9_inferred')), matching: find.text('an')),
+        findsOneWidget);
     expect(sidebarText('bo'), findsOneWidget);
 
     // Scroll down to "ao a b c" and select "ao" (final segment): stays at the same scroll offset
@@ -1022,6 +1026,8 @@ void main() {
     );
     expect(controller.snapshot.possibleSyllables[2].selected, isTrue);
     expect(sidebarScrollable('ao').position.pixels, closeTo(offsetBeforeSelect, 0.5));
+    expect(find.byKey(const Key('t9_inferred')), findsNothing);
+    expect(find.byKey(const Key('t9_locked')), findsOneWidget);
   });
 
   testWidgets('expanded candidate panel T9 syllable rail resets scroll on next syllable',

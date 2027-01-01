@@ -37,6 +37,15 @@ ToolVisualSpec describeTool(BoximeToolId tool, KeyboardController c) {
         label: '重做',
         tooltip: '重做',
       ),
+    BoximeToolId.layoutSwitch when c.english => ToolVisualSpec(
+        icon: switch (c.chineseSlot) {
+          KeyboardKind.t9 => Icons.dialpad_rounded,
+          KeyboardKind.handwriting => Icons.draw_outlined,
+          _ => Icons.keyboard_outlined,
+        },
+        label: '中文',
+        tooltip: '返回中文键盘',
+      ),
     BoximeToolId.layoutSwitch => switch (c.chineseSlot) {
         KeyboardKind.t9 => const ToolVisualSpec(
             icon: Icons.keyboard_outlined,

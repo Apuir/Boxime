@@ -13,6 +13,7 @@ import 'handwriting_panel.dart';
 import 'keyboard_controller.dart';
 import 'nav_shortcut_bar.dart';
 import 'resize_overlay.dart';
+import 'syllable_hint.dart';
 import 'text_edit_panel.dart';
 import 'tool_drawer.dart';
 import 'voice_overlay.dart';
@@ -457,7 +458,7 @@ class _KeyboardState extends State<BoximeKeyboardView> {
         builder: (_, _) => Material(
           key: ValueKey((c, c.sessionEpoch)),
           color: Colors.transparent,
-          child: DefaultTextStyle(
+          child: DefaultTextStyle.merge(
             style: TextStyle(color: p.keyText, fontSize: 17),
             child: c.overlay == KeyboardOverlay.resizeMode
                 ? KeyboardResizeOverlay(
@@ -917,6 +918,7 @@ class _KeyboardState extends State<BoximeKeyboardView> {
       isSymbolCategory: c.kind == KeyboardKind.symbol || c.kind == KeyboardKind.emoji,
       selectedCategory: c.activeCategory,
       syllables: showSyllables ? syllables : const [],
+      inferred: showSyllables ? c.snapshot.inferredT9Syllable : null,
       onDispatch: c.dispatch,
     );
   }
@@ -1045,6 +1047,7 @@ class _KeyboardState extends State<BoximeKeyboardView> {
         color: isClearIdle ? p.hintText : ink,
         fontSize: (function ? 15 : 21) * fontScale,
         fontWeight: FontWeight.w500,
+        height: 1.12,
         letterSpacing: label.length > 1 ? 0.3 : 0,
       ),
     );
@@ -1113,17 +1116,14 @@ class _KeyboardState extends State<BoximeKeyboardView> {
             );
           },
           child: ExcludeSemantics(
-            child: _buildKeyCapInterior(key, ink),
+            child: _buildKeyCapInterior(key, ink, rect),
           ),
         ),
       ),
     );
   }
 
-  /// Renders clean stacked keycap typography (primary label above centered
-  /// muted secondary hint) for T9 & Qwerty keys, while keeping Spacebar's
-  /// swipe-up '0' hint unobtrusive in the corner.
-  Widget _buildKeyCapInterior(KeySpec key, Color ink) {
+  Widget _buildKeyCapInterior(KeySpec key, Color ink, Rect rect) {
     final alt = key.alt;
     if (alt == null) {
       return Padding(
@@ -1136,26 +1136,41 @@ class _KeyboardState extends State<BoximeKeyboardView> {
         ),
       );
     }
-    if (_isSpaceKey(key)) {
+    final compact = rect.height - 2 * c.settings.feedback.keyGapVerticalDp < 40;
+    final capWidth = rect.width - 2 * c.settings.feedback.keyGapHorizontalDp;
+    if (_isSpaceKey(key) || (compact && capWidth >= 32)) {
+      // Stacking the legend in a shallow landscape row shrinks the main
+      // letter below the normal size of the legend itself.
+      final inset = capWidth >= 46 ? 6.0 : 4.0;
       return Stack(
         alignment: Alignment.center,
         children: [
           Positioned(
-            top: 3,
-            right: 7,
-            child: Text(
-              alt,
-              style: TextStyle(
-                fontSize: 10,
-                color: p.hintText.withValues(alpha: 0.72),
-                fontWeight: FontWeight.w500,
+            top: compact ? 2 : 3,
+            right: inset,
+            width: compact ? 8 : 11,
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Text(
+                alt,
+                style: TextStyle(
+                  fontSize: compact ? 10 : 11,
+                  color: p.hintText,
+                  fontWeight: FontWeight.w500,
+                  height: 1.05,
+                ),
               ),
             ),
           ),
           Center(
-            child: FittedBox(
-              fit: BoxFit.scaleDown,
-              child: _keyContent(key, ink),
+            child: Padding(
+              padding: EdgeInsets.fromLTRB(
+                inset, 1, compact && capWidth < 46 ? inset + 8 : inset, compact ? 4 : 1,
+              ),
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: _keyContent(key, ink),
+              ),
             ),
           ),
         ],
@@ -1163,29 +1178,33 @@ class _KeyboardState extends State<BoximeKeyboardView> {
     }
     final isT9 = c.kind == KeyboardKind.t9;
     return Padding(
-      padding: EdgeInsets.symmetric(horizontal: 3, vertical: isT9 ? 4 : 3),
+      padding: EdgeInsets.symmetric(horizontal: 2, vertical: compact ? 2 : 5),
       child: Column(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
           Expanded(
-            flex: isT9 ? 62 : 64,
-            child: Center(
-              child: FittedBox(
-                fit: BoxFit.scaleDown,
-                child: _keyContent(key, ink),
+            flex: 64,
+            child: Padding(
+              padding: const EdgeInsets.only(bottom: 2),
+              child: Center(
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: _keyContent(key, ink),
+                ),
               ),
             ),
           ),
           Expanded(
-            flex: isT9 ? 38 : 36,
+            flex: 36,
             child: Center(
               child: FittedBox(
                 fit: BoxFit.scaleDown,
                 child: Text(
                   alt,
+                  textScaler: MediaQuery.textScalerOf(context).clamp(maxScaleFactor: 1.15),
                   style: TextStyle(
-                    fontSize: isT9 ? 11.5 : 10.5,
-                    color: p.hintText.withValues(alpha: 0.78),
+                    fontSize: isT9 ? 12 : 11,
+                    color: p.hintText.withValues(alpha: 0.9),
                     fontWeight: FontWeight.w500,
                     height: 1.0,
                   ),
@@ -1207,6 +1226,7 @@ class _ScrollableSidebar extends StatefulWidget {
   final bool isSymbolCategory;
   final int selectedCategory;
   final List<PossibleSyllable> syllables;
+  final String? inferred;
   final ValueChanged<KeyAction> onDispatch;
 
   const _ScrollableSidebar({
@@ -1218,6 +1238,7 @@ class _ScrollableSidebar extends StatefulWidget {
     required this.isSymbolCategory,
     required this.selectedCategory,
     required this.syllables,
+    required this.inferred,
     required this.onDispatch,
   });
 
@@ -1266,22 +1287,30 @@ class _ScrollableSidebarState extends State<_ScrollableSidebar> {
               final selected =
                   (items[i].action.type == 'select_category' && i == widget.selectedCategory) ||
                       isSyllableSelected;
-              return InkWell(
-                onTap: () => widget.onDispatch(items[i].action),
-                child: ColoredBox(
-                  color: selected ? p.keyBg : Colors.transparent,
-                  child: Center(
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 4),
-                      child: FittedBox(
-                        fit: BoxFit.scaleDown,
-                        child: Text(
-                          items[i].label,
-                          style: TextStyle(
-                            color: isSyllableSelected ? p.accent : p.keyText,
-                            fontSize: widget.isSymbolCategory ? 14 : 18.5,
-                            fontWeight: selected ? FontWeight.w700 : FontWeight.w400,
-                          ),
+              final inferred = widget.inferred == items[i].label;
+              return Semantics(
+                selected: selected,
+                hint: inferred ? '当前推断读音' : isSyllableSelected ? '已锁定读音' : null,
+                child: InkWell(
+                  onTap: () => widget.onDispatch(items[i].action),
+                  child: Container(
+                    key: inferred ? const Key('t9_inferred') :
+                        isSyllableSelected ? const Key('t9_locked') : null,
+                    decoration: BoxDecoration(
+                      color: isSyllableSelected ? p.accent :
+                          selected ? p.keyBg : Colors.transparent,
+                      border: inferred ? Border(left: BorderSide(color: p.accent, width: 3)) : null,
+                    ),
+                    alignment: Alignment.center,
+                    padding: EdgeInsets.only(left: inferred ? 1 : 4, right: 4),
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(
+                        items[i].label,
+                        style: TextStyle(
+                          color: isSyllableSelected ? p.accentText : p.keyText,
+                          fontSize: widget.isSymbolCategory ? 14 : 18.5,
+                          fontWeight: selected || inferred ? FontWeight.w700 : FontWeight.w400,
                         ),
                       ),
                     ),
