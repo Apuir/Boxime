@@ -462,6 +462,28 @@ pub unsafe extern "C" fn boxime_engine_words(
 }
 
 /// # Safety
+/// The handle must be live and the request valid NUL-terminated UTF-8.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn boxime_engine_reselect(
+    handle: *mut BoximeHandle,
+    request: *const c_char,
+) -> *mut c_char {
+    guard(|| unsafe {
+        let mut engine = engine(handle)?;
+        let req: Value = parse(request)?;
+        let generation = req.get("generation")?.as_u64()?;
+        let index = req.get("index").and_then(Value::as_u64).map(|i| i as usize);
+        if let Some(text) = req.get("replacement").and_then(Value::as_str) {
+            return engine
+                .finish_replacement(generation, index, text)
+                .then(|| json(engine.snapshot()))
+                .flatten();
+        }
+        json(engine.replacements(generation, index)?)
+    })
+}
+
+/// # Safety
 /// The argument must point to a readable NUL-terminated JSON request.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn boxime_convert(request: *const c_char) -> *mut c_char {

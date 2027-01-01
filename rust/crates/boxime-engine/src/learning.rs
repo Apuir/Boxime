@@ -159,6 +159,16 @@ impl Learning {
         }
     }
 
+    pub fn undo_if_matches(&mut self, expected: &str, now: u64, window: u64) {
+        if self
+            .last
+            .as_ref()
+            .is_some_and(|(word, ..)| word == expected)
+        {
+            self.undo(now, window);
+        }
+    }
+
     pub fn undo(&mut self, now: u64, window: u64) {
         if let Some((word, time, before)) = self.last.take()
             && window > 0

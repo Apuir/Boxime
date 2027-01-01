@@ -932,3 +932,38 @@ fn shuangpin_changes_redecode_only_qwerty_and_keep_raw_key_offsets() {
     e.update_config(cfg()).unwrap();
     assert_eq!(input(&mut e, "nihao").candidates[0].text, "你好");
 }
+
+#[test]
+fn reselect_is_read_only_until_host_confirmation_and_cannot_cross_sessions() {
+    use boxime_core::SessionPrivacy;
+    for (mode, raw) in [
+        (InputMode::PinyinQwerty, "wonihao"),
+        (InputMode::PinyinT9, "9664426"),
+    ] {
+        let mut e = BoximeEngine::new(cfg(), Some(lexicon()), None, None).unwrap();
+        e.set_mode(mode);
+        input(&mut e, raw);
+        let id = e.handle_input(Space).generation.0;
+        e.handle_input(SetContext {
+            left_context: "我你好".into(),
+        });
+        let offers = e.replacements(id, Some(1)).unwrap();
+        assert_eq!(offers.text, "我你好");
+        assert_eq!(offers.raw, raw);
+        assert!(offers.options.iter().any(|s| s == "我拟好"));
+        assert!(e.snapshot().raw_input.is_empty());
+        assert!(!e.finish_replacement(id + 1, Some(1), "我拟好"));
+        assert!(!e.finish_replacement(id, Some(1), "任意文本"));
+        assert!(e.finish_replacement(id, Some(1), "我拟好"));
+        assert!(e.replacements(id, None).is_none());
+        input(&mut e, raw);
+        let id = e.handle_input(Space).generation.0;
+        e.handle_input(BeginSession {
+            privacy: SessionPrivacy::Private,
+        });
+        assert!(e.replacements(id, None).is_none());
+        input(&mut e, raw);
+        let id = e.handle_input(Space).generation.0;
+        assert!(e.replacements(id, None).is_none());
+    }
+}

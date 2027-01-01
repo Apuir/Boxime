@@ -75,6 +75,7 @@ pub struct BoximeEngine {
     user_lm: Learning,
     personal: personal::PersonalIndex,
     revision: revision::Revision,
+    recent_commit: Option<revision::RecentCommit>,
     privacy: SessionPrivacy,
     rime: Option<RimeWorker>,
     native_ready: bool,
@@ -153,6 +154,7 @@ impl BoximeEngine {
             user_lm,
             personal,
             revision: Default::default(),
+            recent_commit: None,
             rime: None,
             native_ready: false,
             native_generation: generation,
@@ -337,6 +339,7 @@ impl BoximeEngine {
     }
 
     fn clear(&mut self) {
+        self.recent_commit = None;
         self.revision = Default::default();
         self.personal.partial = None;
         self.raw_input.clear();
@@ -389,6 +392,7 @@ impl BoximeEngine {
 
     pub fn reset_user_learning(&mut self) -> BoximeResult<()> {
         self.user_lm.reset()?;
+        self.recent_commit = None;
         self.personal = personal::PersonalIndex::build(&self.user_lm.entries()?);
         self.history.clear();
         self.left_context.clear();
@@ -458,6 +462,7 @@ impl BoximeEngine {
         }
         let text = c.text.clone();
         let reading = c.pinyin.clone();
+        self.remember_selection(index);
         self.raw_input.drain(..n);
         self.pinned.retain_mut(|pin| {
             if pin.raw_start < n {
@@ -476,6 +481,9 @@ impl BoximeEngine {
         use KeyInput::*;
         let start = Instant::now();
         self.advance();
+        if !matches!(input, SetContext { .. } | RequestIdlePrediction) {
+            self.recent_commit = None;
+        }
         if let BeginSession { privacy } = input {
             self.privacy = privacy;
             self.clear();

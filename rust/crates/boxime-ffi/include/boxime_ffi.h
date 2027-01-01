@@ -26,6 +26,7 @@ char *boxime_engine_handle_input(BoximeHandle *handle, const char *input_json);
 char *boxime_engine_poll_ai(BoximeHandle *handle);
 char *boxime_convert(const char *request);
 char *boxime_strokes_query(const char *rime_root, const char *request_json);
+char *boxime_engine_reselect(BoximeHandle *handle, const char *request);
 char *boxime_engine_words(BoximeHandle *handle, const char *command);
 bool boxime_engine_reset_learning(BoximeHandle *handle);
 /* Plain string, e.g. "flypy:xx=han,mp=yue". Empty selects full Pinyin. */
