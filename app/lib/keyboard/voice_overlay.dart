@@ -360,8 +360,20 @@ class _VoiceOverlayViewState extends State<VoiceOverlayView>
                 Wrap(
                   spacing: 8,
                   children: [
-                    FilledButton(key: actionKey, onPressed: onAction, child: Text(actionLabel)),
-                    OutlinedButton(onPressed: c.cancelVoiceOverlay, child: const Text('返回')),
+                    FilledButton(
+                      key: actionKey,
+                      onPressed: onAction,
+                      child: Text(actionLabel),
+                      style: FilledButton.styleFrom(
+                        foregroundColor: p.accentText,
+                        backgroundColor: p.accent,
+                      ),
+                    ),
+                    OutlinedButton(
+                      onPressed: c.cancelVoiceOverlay,
+                      style: OutlinedButton.styleFrom(foregroundColor: p.keyText),
+                      child: const Text('返回'),
+                    ),
                   ],
                 ),
             ],

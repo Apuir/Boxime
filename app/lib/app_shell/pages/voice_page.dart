@@ -111,12 +111,24 @@ class _VoiceSettingsPageState extends State<VoiceSettingsPage> {
                           if (!status.downloading && !status.managed) ...[
                             const SizedBox(height: 8),
                             const Text(
-                              '下载约 488 MiB，安装时需至少 700 MiB 可用空间。也可在其他设备下载以下 Sherpa-ONNX 官方包，复制到手机后导入。',
+                              '下载约 488 MiB，安装时需至少 700 MiB 可用空间。也可在其他设备下载 Sherpa-ONNX 官方包，复制到手机后导入。',
                             ),
                             const SizedBox(height: 6),
-                            const Text(
-                              'https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-streaming-zipformer-bilingual-zh-en-2023-02-20.tar.bz2',
-                              style: TextStyle(fontSize: 12),
+                            TextButton.icon(
+                              icon: const Icon(Icons.copy_rounded, size: 16),
+                              label: const Text('复制官方包下载地址'),
+                              onPressed: () async {
+                                await Clipboard.setData(
+                                  const ClipboardData(
+                                    text:
+                                        'https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-streaming-zipformer-bilingual-zh-en-2023-02-20.tar.bz2',
+                                  ),
+                                );
+                                if (context.mounted)
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    const SnackBar(content: Text('已复制 Sherpa-ONNX 官方下载地址')),
+                                  );
+                              },
                             ),
                           ],
                           if (widget.service.lastError != null || status.modelDir.isNotEmpty) ...[
