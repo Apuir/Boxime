@@ -23,7 +23,15 @@ class PreeditStrip extends StatelessWidget {
         ? controller.snapshot.preedit : '';
     if (preedit.isEmpty) return const SizedBox(height: height);
     final p = controller.palette;
+    final frame = controller.snapshot;
+    final head = frame.candidates.firstOrNull;
     final parts = preedit.split("'");
+    final editable = !controller.expanded &&
+        parts.length > 1 && head != null && head.pinyin == preedit &&
+        head.consumedLen == frame.rawInput.length &&
+        head.text.runes.length == parts.length &&
+        RegExp(r'^[㐀-鿿]+$').hasMatch(head.text);
+
     return SizedBox(
       height: height,
       child: Align(
@@ -43,7 +51,28 @@ class PreeditStrip extends StatelessWidget {
               ),
             ],
           ),
-          child: Text.rich(
+          child: editable ? SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(mainAxisSize: MainAxisSize.min, children: [
+              for (var i = 0; i < parts.length; i++) ...[
+                if (i > 0) Text("'", style: TextStyle(color: p.accent)),
+                GestureDetector(
+                  key: ValueKey('edit_syllable_$i'),
+                  behavior: HitTestBehavior.opaque,
+                  onTapDown: (_) => controller.freezeCandidateOrder(),
+                  onTap: () => controller.input({'kind': 'edit_syllable', 'index': i}),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 3),
+                    child: FittedBox(fit: BoxFit.scaleDown, child: Text(
+                      parts[i],
+                      semanticsLabel: '改词 ${parts[i]}',
+                      style: TextStyle(color: p.keyText, fontWeight: FontWeight.w600, fontSize: 14),
+                    )),
+                  ),
+                ),
+              ],
+            ]),
+          ) : Text.rich(
             TextSpan(
               children: [
                 for (var i = 0; i < parts.length; i++) ...[
@@ -109,10 +138,19 @@ class _CandidateBarState extends State<CandidateBar> {
     final candidate = c.snapshot.candidates[index];
     final p = c.palette;
     final behavior = c.settings.inputBehavior;
-    final annotation = behavior.showCandidateComment
+    final choosing = c.snapshot.backendTag == 'revising';
+    final annotation = !choosing && behavior.showCandidateComment
         ? (candidate.comment?.isNotEmpty == true ? candidate.comment : candidate.pinyin)
         : null;
-    final displayText = behavior.showCandidateIndex ? '${index + 1}. ${candidate.text}' : candidate.text;
+    var label = choosing ? candidate.comment ?? candidate.text : candidate.text;
+    if (!choosing && index > 0 && label.length >= 6) {
+      final head = c.snapshot.candidates.first.text.characters;
+      final chars = label.characters;
+      final common = head.iterator;
+      final shared = chars.takeWhile((ch) => common.moveNext() && common.current == ch).length;
+      if (shared >= 4 && shared < chars.length) label = '…${chars.skip(shared - 1)}';
+    }
+    final displayText = behavior.showCandidateIndex ? '${index + 1}. $label' : label;
     final chipRadius = BorderRadius.circular(c.expanded ? p.cornerRadiusDp : 11);
     final chipBg = c.expanded
         ? p.keyBg
@@ -131,7 +169,7 @@ class _CandidateBarState extends State<CandidateBar> {
           child: InkWell(
             borderRadius: chipRadius,
             onTap: () => c.dispatch(KeyAction.input('select_candidate', {'index': index})),
-            onLongPress: () => c.openCandidateActions(index),
+            onLongPress: choosing ? null : () => c.openCandidateActions(index),
             child: Container(
               alignment: Alignment.center,
               constraints: BoxConstraints(minWidth: c.expanded ? 0 : 42),
@@ -149,7 +187,7 @@ class _CandidateBarState extends State<CandidateBar> {
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           Text(
-                            displayText,
+                            displayText, semanticsLabel: candidate.text,
                             style: TextStyle(
                               fontSize: behavior.candidateFontSizeSp * 0.9,
                               fontWeight: index == 0 ? FontWeight.w600 : FontWeight.w400,
@@ -168,7 +206,7 @@ class _CandidateBarState extends State<CandidateBar> {
                         ],
                       )
                     : Text(
-                        displayText,
+                        displayText, semanticsLabel: candidate.text,
                         style: TextStyle(
                           fontSize: behavior.candidateFontSizeSp,
                           fontWeight: index == 0 ? FontWeight.w600 : FontWeight.w400,
@@ -413,7 +451,7 @@ class _CandidateBarState extends State<CandidateBar> {
             ? NotificationListener<ScrollNotification>(
                 onNotification: _scroll,
                 child: ListView.builder(
-                  key: ValueKey(s.rawInput),
+                  key: ValueKey((s.rawInput, s.backendTag == 'revising' ? s.generation : 0)),
                   padding: EdgeInsets.zero,
                   physics: physics,
                   scrollDirection: Axis.horizontal,
@@ -455,7 +493,14 @@ class _CandidateBarState extends State<CandidateBar> {
         margin: const EdgeInsets.symmetric(horizontal: 5),
         color: p.hintText.withValues(alpha: 0.22),
       ),
-      if (isPredictionBar && !c.expanded)
+      if (s.backendTag == 'revising' || s.backendTag == 'revised')
+        _BarCircleButton(
+          palette: p,
+          icon: Icons.undo_rounded,
+          tooltip: s.backendTag == 'revising' ? '取消改词' : '撤销改词',
+          onTap: () => c.input({'kind': 'undo_revision'}),
+        )
+      else if (isPredictionBar && !c.expanded)
         _BarCircleButton(
           key: const Key('prediction_dismiss_btn'),
           palette: p,

@@ -1850,7 +1850,9 @@ class KeyboardController extends ChangeNotifier {
       return;
     }
     _poll?.cancel();
-    if (composing && (kindTag == 'commit_text' || kindTag == 'commit_pair')) {
+    final continuingAfterEdit = snapshot.backendTag == 'revised' &&
+        (kindTag == 'char' || kindTag == 't9_digit');
+    if (composing && (continuingAfterEdit || kindTag == 'commit_text' || kindTag == 'commit_pair')) {
       _commitPendingComposing();
     }
     final frame = bridge.handleInput(key);
@@ -1864,7 +1866,13 @@ class KeyboardController extends ChangeNotifier {
       }
     }
     final previewMode = settings.inputBehavior.previewMode;
-    if (frame.preedit.isNotEmpty || (composing && (commit == null || commit.isEmpty))) {
+    if (frame.backendTag == 'revising') {
+      notifyListeners();
+      return;
+    }
+    if (frame.backendTag == 'revised' && previewMode != ComposingPreviewMode.none) {
+      editor.setComposingText(frame.candidates.first.text);
+    } else if (frame.preedit.isNotEmpty || (composing && (commit == null || commit.isEmpty))) {
       final previewText = switch (previewMode) {
         ComposingPreviewMode.none => '',
         ComposingPreviewMode.rawPinyin => frame.preedit,
@@ -1887,7 +1895,7 @@ class KeyboardController extends ChangeNotifier {
         if (!_disposed) host.reportTelemetry(frame.latencyUs);
       });
     }
-    final canRescore = !isPreview &&
+    final canRescore = frame.backendTag != 'revised' && !isPreview &&
         isComposingLayout &&
         kindTag != 'clear' &&
         kindTag != 'commit_text' &&
