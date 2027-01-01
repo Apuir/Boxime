@@ -343,6 +343,7 @@ class InputEngineSettingsPage extends StatelessWidget {
                           context: context,
                           builder: (ctx) => AlertDialog(
                             title: const Text('重置用户词频？'),
+                            content: const Text('将清除学习记录、上下文词频和自动合成词。手动添加的词条会保留。'),
                             actions: [
                               TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
                               FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('重置')),

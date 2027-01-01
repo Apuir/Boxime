@@ -243,6 +243,10 @@ class KeyboardController extends ChangeNotifier {
   bool get isCapsLock => shiftMode == ShiftMode.capsLock;
   bool get expanded => overlay == KeyboardOverlay.candidateGrid;
   bool get isComposingLayout => kind == KeyboardKind.t9 || kind == KeyboardKind.qwerty;
+  bool get _literalOnly => bridge is LiteralBoximeBridge ||
+      (bridge is NativeBoximeBridge && !(bridge as NativeBoximeBridge).lexiconReady);
+  String get _literalNotice => bridge is LiteralBoximeBridge
+      ? '引擎不可用，已切换为直接输入' : '词库未就绪，暂用直接输入';
   bool get isPreview => bridge is MockBoximeBridge;
   KeyboardKind get chineseSlot => _chinese;
   KeyboardKind get baseLayout => english ? KeyboardKind.qwerty : _chinese;
@@ -941,14 +945,23 @@ class KeyboardController extends ChangeNotifier {
   }
 
   void reloadLexicon({String? lexiconPath, String? emojiMapPath}) {
+    final recovering = _literalOnly;
     final ok = bridge.reloadLexicon(
       lexiconPath: lexiconPath,
       emojiMapPath: emojiMapPath,
     );
-    if (ok) {
-      snapshot = bridge.setMode(_mode);
-      showNotice('引擎已重载');
+    if (!ok || _literalOnly) {
+      showNotice(_literalOnly ? _literalNotice : '重载失败，保留原词库');
+      return;
     }
+    if (recovering && _fieldLayout == 'text' && _restoreEnglish != null) {
+      english = _restoreEnglish!;
+      _restoreEnglish = null;
+      kind = baseLayout;
+      _loadLayout();
+    }
+    snapshot = bridge.setMode(_mode);
+    showNotice('引擎已重载');
   }
 
   /// Executes a single backspace step and reports whether editor text actually
@@ -1113,13 +1126,14 @@ class KeyboardController extends ChangeNotifier {
     showNotice('已减少推荐');
   }
 
-  void copyActionCandidate() {
+  Future<void> copyActionCandidate() async {
     final target = actionCandidate;
     if (target == null) return;
     _actionCandidateIndex = null;
     editor.performHaptic();
-    unawaited(_clipboardStore.copyText(target.text));
-    showNotice('已复制');
+    final epoch = _sessionEpoch;
+    final copied = await _clipboardStore.copyText(target.text);
+    if (!_disposed && epoch == _sessionEpoch) showNotice(copied ? '已复制' : '复制失败');
   }
 
   int? _commitGeneration;
@@ -1878,7 +1892,7 @@ class KeyboardController extends ChangeNotifier {
       return;
     }
     _cancelIdlePredictionTimer();
-    if (_passwordField || bridge is LiteralBoximeBridge ||
+    if (_passwordField || _literalOnly ||
         (english && (_fieldLayout == 'email' || _fieldLayout == 'url'))) {
       final literal = literalInput(key);
       if (literal != null) {
@@ -2059,7 +2073,7 @@ class KeyboardController extends ChangeNotifier {
     }
     _fieldLayout = password && layout == 'text' ? 'ascii' : layout;
     _numberSymbols = null;
-    if (_fieldLayout != 'text' || bridge is LiteralBoximeBridge) {
+    if (_fieldLayout != 'text' || _literalOnly) {
       _restoreEnglish = english;
       english = true;
       switch (_fieldLayout) {
@@ -2084,7 +2098,7 @@ class KeyboardController extends ChangeNotifier {
     overlay = KeyboardOverlay.none;
     snapshot = bridge.setMode(_mode);
     _loadLayout();
-    if (bridge is LiteralBoximeBridge) showNotice('引擎不可用，已切换为直接输入');
+    if (_literalOnly && !_passwordField) showNotice(_literalNotice);
     if (!privateSession && settings.clipboard.enabled) unawaited(_clipboardStore.refreshQuickPaste());
     if (!privateSession || _fieldLayout == 'otp') unawaited(_smsCodeStore.initialize());
     notifyListeners();
@@ -2126,6 +2140,7 @@ class KeyboardController extends ChangeNotifier {
       editor.setComposingText('');
     }
     _beginSession();
+    if (_literalOnly && !_passwordField) showNotice(_literalNotice);
     if (privateSession) leftContext = null;
     if (leftContext != null) {
       snapshot = bridge.handleInput({'kind': 'set_context', 'left_context': leftContext});

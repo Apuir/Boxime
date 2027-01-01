@@ -121,12 +121,22 @@ abstract interface class BoximeBridge {
     ]) {
       if (Platform.isLinux && !File(path).existsSync()) continue;
       try {
-        final bridge = NativeBoximeBridge(
-          DynamicLibrary.open(path),
-          lexiconPath: resolvedLexicon,
-          lmPath: Platform.isAndroid ? null : resolvedLm,
-          userDbPath: resolvedUserDb,
-        );
+        final lib = DynamicLibrary.open(path);
+        NativeBoximeBridge bridge;
+        try {
+          bridge = NativeBoximeBridge(lib,
+            lexiconPath: resolvedLexicon,
+            lmPath: Platform.isAndroid ? null : resolvedLm,
+            userDbPath: resolvedUserDb,
+          );
+        } on StateError {
+          // A damaged optional file must not disconnect the live personal DB
+          // or prevent the scheme manager from deploying a repaired lexicon.
+          bridge = NativeBoximeBridge(lib, userDbPath: resolvedUserDb);
+          if (resolvedLexicon != null) {
+            bridge.reloadLexicon(lexiconPath: resolvedLexicon);
+          }
+        }
         if (emojiMapPath != null &&
             emojiMapPath.isNotEmpty &&
             FileSystemEntity.typeSync(emojiMapPath) != FileSystemEntityType.notFound) {
@@ -219,16 +229,18 @@ class NativeBoximeBridge implements BoximeBridge {
   late final _free=_lib.lookupFunction<Void Function(_StringPtr),void Function(_StringPtr)>('boxime_string_free');
 
   late _Handle _handle;
+  bool lexiconReady = false;
   NativeBoximeBridge(this._lib,{Json? config,String? lexiconPath,String? lmPath,
       String? userDbPath,String? rimeSharedDir,String? rimeUserDir}) {
     // Resolve every symbol before taking ownership of a handle.
-    [_destroy,_setMode,_handleInput,_poll,_reset,_updateConfig,_reloadLexicon,_compileLexicon,_compileLexiconSchema,_attachAi,_aiStatus,_layout,_theme,_bubble,_swipe,_free];
+    [_destroy,_replaceModels,_words,_reselect,_convert,_validateShuangpin,_setMode,_handleInput,_poll,_reset,_updateConfig,_reloadLexicon,_compileLexicon,_compileLexiconSchema,_attachAi,_aiStatus,_layout,_theme,_bubble,_swipe,_free];
     _handle = using((arena){
       _StringPtr path(String? value)=>value?.toNativeUtf8(allocator:arena)??nullptr;
       return _create(path(config==null?null:jsonEncode(config)), path(lexiconPath),path(lmPath),
         path(userDbPath),path(rimeSharedDir),path(rimeUserDir));
     });
     if(_handle==nullptr) throw StateError('Boxime engine initialization failed');
+    lexiconReady = lexiconPath?.isNotEmpty == true;
   }
 
   _StringPtr _json(Arena arena,Object value)=>jsonEncode(value).toNativeUtf8(allocator:arena);
@@ -259,11 +271,15 @@ class NativeBoximeBridge implements BoximeBridge {
   @override
   bool updateConfig(Json configPatch)=>using((a)=>_updateConfig(_handle,_json(a,configPatch)));
   @override
-  bool reloadLexicon({String? lexiconPath, String? emojiMapPath}) => using((a) => _reloadLexicon(
+  bool reloadLexicon({String? lexiconPath, String? emojiMapPath}) {
+    final ok = using((a) => _reloadLexicon(
         _handle,
         lexiconPath == null || lexiconPath.isEmpty ? nullptr : lexiconPath.toNativeUtf8(allocator: a),
         emojiMapPath == null || emojiMapPath.isEmpty ? nullptr : emojiMapPath.toNativeUtf8(allocator: a),
       ));
+    if (ok && lexiconPath?.isNotEmpty == true) lexiconReady = true;
+    return ok;
+  }
   @override
   Json compileLexiconDir(String sourceDir, String outBxlexPath) => using((a) =>
       _read(_compileLexicon(
