@@ -563,6 +563,8 @@ class InputBehaviorSettings {
   final bool showCandidateIndex;
   final bool showCandidateComment;
   final bool showCandidateBorder;
+  /// Empty for full Pinyin, otherwise the preset and optional pair overrides.
+  final String shuangpin;
   final bool enableAbbreviation;
   final bool enableTypoCorrection;
   final bool enableEmojiCandidates;
@@ -586,6 +588,7 @@ class InputBehaviorSettings {
     this.showCandidateIndex = false,
     this.showCandidateComment = false,
     this.showCandidateBorder = false,
+    this.shuangpin = '',
     this.enableAbbreviation = true,
     this.enableTypoCorrection = true,
     this.enableEmojiCandidates = true,
@@ -602,6 +605,7 @@ class InputBehaviorSettings {
   });
 
   Json toEngineConfigPatch() => {
+        'shuangpin': shuangpin,
         'enable_abbreviation': enableAbbreviation,
         'enable_typo_correction': enableTypoCorrection,
         'enable_emoji_candidates': enableEmojiCandidates,
@@ -622,6 +626,7 @@ class InputBehaviorSettings {
     if (j == null) return const InputBehaviorSettings();
     final fontSize = j['candidate_font_size_sp'];
     final idleDelay = j['idle_prediction_delay_ms'];
+    final scheme = j['shuangpin'];
     return InputBehaviorSettings(
       previewMode: ComposingPreviewMode.fromWire(j['preview_mode']),
       commitOnSwitch: j['commit_on_switch'] as bool? ?? true,
@@ -631,6 +636,7 @@ class InputBehaviorSettings {
       showCandidateIndex: j['show_candidate_index'] as bool? ?? false,
       showCandidateComment: j['show_candidate_comment'] as bool? ?? false,
       showCandidateBorder: j['show_candidate_border'] as bool? ?? false,
+      shuangpin: scheme is String && scheme.length <= 8192 ? scheme : '',
       enableAbbreviation: j['enable_abbreviation'] as bool? ?? true,
       enableTypoCorrection: j['enable_typo_correction'] as bool? ?? true,
       enableEmojiCandidates: j['enable_emoji_candidates'] as bool? ?? true,
@@ -656,6 +662,7 @@ class InputBehaviorSettings {
         'show_candidate_index': showCandidateIndex,
         'show_candidate_comment': showCandidateComment,
         'show_candidate_border': showCandidateBorder,
+        'shuangpin': shuangpin,
         'enable_abbreviation': enableAbbreviation,
         'enable_typo_correction': enableTypoCorrection,
         'enable_emoji_candidates': enableEmojiCandidates,
@@ -679,6 +686,7 @@ class InputBehaviorSettings {
     bool? showCandidateIndex,
     bool? showCandidateComment,
     bool? showCandidateBorder,
+    String? shuangpin,
     bool? enableAbbreviation,
     bool? enableTypoCorrection,
     bool? enableEmojiCandidates,
@@ -702,6 +710,7 @@ class InputBehaviorSettings {
       showCandidateIndex: showCandidateIndex ?? this.showCandidateIndex,
       showCandidateComment: showCandidateComment ?? this.showCandidateComment,
       showCandidateBorder: showCandidateBorder ?? this.showCandidateBorder,
+      shuangpin: shuangpin ?? this.shuangpin,
       enableAbbreviation: enableAbbreviation ?? this.enableAbbreviation,
       enableTypoCorrection: enableTypoCorrection ?? this.enableTypoCorrection,
       enableEmojiCandidates: enableEmojiCandidates ?? this.enableEmojiCandidates,
@@ -730,6 +739,7 @@ class InputBehaviorSettings {
           showCandidateIndex == other.showCandidateIndex &&
           showCandidateComment == other.showCandidateComment &&
           showCandidateBorder == other.showCandidateBorder &&
+          shuangpin == other.shuangpin &&
           enableAbbreviation == other.enableAbbreviation &&
           enableTypoCorrection == other.enableTypoCorrection &&
           enableEmojiCandidates == other.enableEmojiCandidates &&
@@ -753,7 +763,7 @@ class InputBehaviorSettings {
         showCandidateIndex,
         showCandidateComment,
         showCandidateBorder,
-        enableAbbreviation,
+        Object.hash(shuangpin, enableAbbreviation),
         enableTypoCorrection,
         enableEmojiCandidates,
         enablePrediction,

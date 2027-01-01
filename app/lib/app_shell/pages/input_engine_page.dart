@@ -6,6 +6,7 @@ import '../../models/settings.dart';
 import '../../settings/scheme_store.dart';
 import '../../settings/settings_store.dart';
 import 'scheme_manager_page.dart';
+import 'shuangpin_tile.dart';
 
 class InputEngineSettingsPage extends StatelessWidget {
   final BoximeSettingsStore store;
@@ -62,6 +63,12 @@ class InputEngineSettingsPage extends StatelessWidget {
               Card(
                 child: Column(
                   children: [
+                    ShuangpinTile(
+                      value: b.shuangpin,
+                      bridge: bridge,
+                      onChanged: (value) => updateBehavior((c) => c.copyWith(shuangpin: value)),
+                    ),
+                    const Divider(height: 1),
                     Padding(
                       padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
                       child: Column(
