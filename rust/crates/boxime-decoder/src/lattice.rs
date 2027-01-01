@@ -1072,6 +1072,63 @@ fn format_raw_abbrev(
     out
 }
 
+// Reuse postings across the final beam. Overlapping spans recover evidence
+// discarded by a single best segmentation, without another trie search per path.
+#[derive(Default)]
+struct Evidence<'a> {
+    entries: rustc_hash::FxHashMap<[SyllableId; 4], &'a [WordEntry]>,
+}
+
+impl<'a> Evidence<'a> {
+    fn score(&mut self, lex: &'a Lexicon, text: &str, ids: &[SyllableId], words: usize) -> f32 {
+        if text.chars().count() != ids.len() {
+            return 0.;
+        }
+        let mut offsets: SmallVec<[usize; 16]> = text.char_indices().map(|(i, _)| i).collect();
+        offsets.push(text.len());
+        // Partially offset the segment penalty in long clauses. The opening
+        // phrase already has its full lexical score and no preceding context.
+        let mut score = 0.4 * words.saturating_sub(1).min(6) as f32;
+        for i in ids.len().saturating_sub(12)..ids.len() - 1 {
+            let max_span = if i == 0 { 2 } else { 4.min(ids.len() - i) };
+            for n in 2..=max_span {
+                let mut key = [SyllableId::MAX; 4];
+                key[..n].copy_from_slice(&ids[i..i + n]);
+                let postings = self
+                    .entries
+                    .entry(key)
+                    .or_insert_with(|| lex.lookup_exact_syllables(&ids[i..i + n], 12));
+                let span = &text[offsets[i]..offsets[i + n]];
+                for e in postings.iter() {
+                    if e.weight < 500. {
+                        break;
+                    }
+                    if lex.text(e) == span {
+                        let (coef, cap) = match n {
+                            2 => (0.04, 0.16),
+                            3 => (1.5, 2.2),
+                            _ => (0.2, 0.6),
+                        };
+                        score += (coef * (e.weight / 500.).ln()).min(cap);
+                        break;
+                    }
+                }
+            }
+        }
+        if text.ends_with([
+            '是', '把', '被', '比', '将', '让', '跟', '与', '和', '但', '或',
+        ]) {
+            score -= 2.0;
+        }
+        if text.starts_with(['的', '了', '着', '吗', '吧', '呢'])
+            || (text.starts_with(['里', '外', '上', '下']) && text.chars().nth(1) == Some('的'))
+        {
+            score -= 0.8;
+        }
+        score
+    }
+}
+
 fn complete(
     beams: &Beams,
     end: usize,
@@ -1081,12 +1138,18 @@ fn complete(
     graph: &Lattice,
 ) -> Vec<Candidate> {
     let mut output = Vec::new();
+    let mut evidence = Evidence::default();
     for path in &beams[end] {
         let mut parts = SmallVec::<[&str; 8]>::new();
         let mut py_parts = SmallVec::<[String; 8]>::new();
         let mut dict_parts = SmallVec::<[String; 8]>::new();
         let mut step = path;
+        let mut ids = SmallVec::<[SyllableId; 16]>::new();
+        let use_context = path.count >= 5 && path.typing != Typing::Initial;
         loop {
+            if use_context {
+                ids.extend(step.syllables.as_slice().iter().rev().copied());
+            }
             parts.push(step.last);
             let (honest, dict) = format_word_readings(
                 lex,
@@ -1117,7 +1180,13 @@ fn complete(
         } else {
             (Kind::Phrase, Source::PhraseIndex)
         };
-        let text = parts.into_iter().rev().collect();
+        let text: String = parts.into_iter().rev().collect();
+        ids.reverse();
+        let context = if use_context && ids.len() == path.count {
+            evidence.score(lex, &text, &ids, py_parts.len())
+        } else {
+            0.
+        };
         py_parts.reverse();
         dict_parts.reverse();
         let pinyin = (!py_parts.is_empty()).then(|| py_parts.join("'"));
@@ -1129,7 +1198,7 @@ fn complete(
             comment,
             end,
             path.count,
-            path.score,
+            path.score + context,
             kind,
             source,
             path.typing == Typing::Initial,

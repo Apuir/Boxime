@@ -794,3 +794,36 @@ fn seeded_perturbations_have_stable_ids_and_consumption() {
         }
     }
 }
+
+#[test]
+fn overlapping_evidence_breaks_sentence_ties_without_reordering_short_words() {
+    let mut b = LexiconBuilder::new();
+    for (word, reading, weight) in [
+        ("我想买", "wo xiang mai", 40_000.),
+        ("新书", "xin shu", 10_000.),
+        ("心术", "xin shu", 20_000.),
+        ("买新书", "mai xin shu", 3_500.),
+        ("今天去玩", "jin tian qu wan", 50_000.),
+        ("把", "ba", 80_000.),
+        ("吧", "ba", 60_000.),
+    ] {
+        b.add_pinyin(word, reading, weight).unwrap();
+    }
+    let lex = Lexicon::from_bytes(b.build().unwrap()).unwrap();
+    let cfg = EngineConfig::default();
+    for (spelling, expected) in [
+        ("woxiangmaixinshu", "我想买新书"),
+        ("xinshu", "心术"),
+        ("jintianquwanba", "今天去玩吧"),
+        ("ba", "把"),
+    ] {
+        assert_eq!(
+            decode_qwerty(&lex, spelling, &[], &cfg, 0)[0].text,
+            expected
+        );
+        assert_eq!(
+            decode_t9(&lex, &syllable_to_t9(spelling), &[], &cfg, 0)[0].text,
+            expected
+        );
+    }
+}
