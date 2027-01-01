@@ -29,7 +29,29 @@ abstract interface class EditorHost {
   void endFloatingDrag({bool commit = true});
 }
 
-class ImeHostChannel implements EditorHost {
+abstract interface class RevisableEditor {
+  void commitCandidate(String text, int generation);
+  Future<bool> replaceCandidate(int generation, String replacement);
+}
+
+class ImeHostChannel implements EditorHost, RevisableEditor {
+  @override
+  void commitCandidate(String text, int generation) =>
+      _fire('edit', _edit('commitCandidate', {'text': text, 'generation': generation}));
+
+  @override
+  Future<bool> replaceCandidate(int generation, String replacement) async {
+    try {
+      return await channel.invokeMethod<bool>('edit', _edit('replaceCandidate', {
+        'generation': generation, 'replacement': replacement,
+      })) == true;
+    } on PlatformException {
+      return false;
+    } on MissingPluginException {
+      return false;
+    }
+  }
+
   static const channel = MethodChannel('com.boxime.ime/host');
 
   int session = 0;

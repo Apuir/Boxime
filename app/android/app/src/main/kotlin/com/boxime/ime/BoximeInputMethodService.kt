@@ -81,6 +81,7 @@ class BoximeInputMethodService : InputMethodService() {
     private var cold = true
     private var lastSyncedCursorContext: String? = null
     private val composition = EditorComposition()
+    private var committedWord: CommittedWord? = null
     private var privateContext = true
     private var currentPolicy = EditorPolicy(false, true, "text")
     private var editorKey: Pair<String?, Int?>? = null
@@ -95,6 +96,7 @@ class BoximeInputMethodService : InputMethodService() {
             (packages != null && (0 until packages.length()).any { packages.optString(it) == editorKey?.first })
         privateContext = currentPolicy.noLearning || incognito || codeInserted
         if (privateContext) {
+            committedWord = null
             lastSyncedCursorContext = null
             undoStack.clear()
             redoStack.clear()
@@ -703,8 +705,10 @@ class BoximeInputMethodService : InputMethodService() {
             channel.invokeMethod("externalCursorMoved", null)
         }
         val notComposing = (candidatesStart < 0 && candidatesEnd < 0) || cursorMovedOutside
+        if (cursorMovedOutside || newSelStart != newSelEnd || newSelStart < 0) committedWord = null
         if (notComposing && newSelStart == newSelEnd && newSelStart >= 0) {
             val leftContext = readLeftContext()
+            if (committedWord?.acknowledge(newSelEnd, leftContext) == false) committedWord = null
             if (cursorMovedOutside || leftContext != lastSyncedCursorContext) {
                 lastSyncedCursorContext = leftContext
                 channel.invokeMethod("cursorContextChanged", leftContext)
@@ -731,6 +735,7 @@ class BoximeInputMethodService : InputMethodService() {
         val policy = EditorPolicy.resolve(info?.inputType ?: 0, info?.imeOptions ?: 0, info?.hintText?.toString().orEmpty())
         val newField = !resumedView || !restarting || key != editorKey || currentPolicy != policy
         if (newField) {
+            committedWord = null
             codeInserted = false
             sessionId++
         }
@@ -787,6 +792,7 @@ class BoximeInputMethodService : InputMethodService() {
     private fun endViewSession() {
         if (!viewActive) return
         viewActive = false
+        committedWord = null
         updateVoiceWindow()
         undoStack.clear()
         redoStack.clear()
@@ -1110,6 +1116,41 @@ class BoximeInputMethodService : InputMethodService() {
         }
     }
 
+    private fun replaceCandidate(ic: InputConnection, id: Long, replacement: String): Boolean {
+        val word = committedWord ?: return false
+        committedWord = null
+        if (!viewActive || privateContext || replacement.isEmpty() || replacement.length > 128) return false
+        val request = ExtractedTextRequest().apply { hintMaxChars = 160 }
+        val state = ic.getExtractedText(request, 0) ?: return false
+        if (state.startOffset != 0) return false
+        val range = word.range(id, SystemClock.uptimeMillis(), state.selectionStart, state.selectionEnd,
+            readLeftContext()) ?: return false
+        if (!ic.beginBatchEdit()) return false
+        try {
+            // Custom editors sometimes accept a selection request without selecting the range.
+            // Never issue a backspace or a replacement on those editors.
+            val end = range.last + 1
+            if (!ic.setSelection(range.first, end)) return false
+            val selected = ic.getExtractedText(request, 0)
+            if (selected == null || selected.startOffset != 0 ||
+                selected.selectionStart != range.first || selected.selectionEnd != end ||
+                ic.getSelectedText(0)?.toString() != word.text) {
+                if (selected?.selectionStart == range.first && selected.selectionEnd == end) {
+                    ic.setSelection(end, end)
+                }
+                return false
+            }
+            if (!ic.commitText(replacement, 1)) {
+                ic.setSelection(end, end)
+                return false
+            }
+            recordEditOp(deleted = word.text, inserted = replacement)
+            return true
+        } finally {
+            ic.endBatchEdit()
+        }
+    }
+
     private fun handleCall(call: MethodCall, result: MethodChannel.Result) {
         val ic = currentInputConnection
         if (call.method == "edit") {
@@ -1117,7 +1158,9 @@ class BoximeInputMethodService : InputMethodService() {
                 result.success(null)
                 return
             }
-            handleCall(MethodCall(call.argument<String>("method")!!, call.argument<Any>("value")), result)
+            val method = call.argument<String>("method")!!
+            if (method != "replaceCandidate") committedWord = null
+            handleCall(MethodCall(method, call.argument<Any>("value")), result)
             return
         }
         when (call.method) {
@@ -1126,13 +1169,26 @@ class BoximeInputMethodService : InputMethodService() {
                 val extend = call.argument<Boolean>("extendSelection") ?: false
                 if (cmd.isNotEmpty()) handleEditorCommand(cmd, extend)
             }
-            "commitText" -> {
+            "replaceCandidate" -> {
+                val id = call.argument<Number>("generation")?.toLong()
+                val replacement = call.argument<String>("replacement")
+                result.success(ic != null && id != null && replacement != null &&
+                    runCatching { replaceCandidate(ic, id, replacement) }.getOrDefault(false))
+                return
+            }
+            "commitText", "commitCandidate" -> {
                 composition.reset()
-                val text = call.arguments as String
+                val candidate = call.method == "commitCandidate"
+                val text = if (candidate) call.argument<String>("text")!! else call.arguments as String
                 if (ic != null) {
                     val selected = if (privateContext) "" else ic.getSelectedText(0)?.toString().orEmpty()
-                    ic.commitText(text, 1)
-                    recordEditOp(deleted = selected, inserted = text)
+                    if (ic.commitText(text, 1)) {
+                        recordEditOp(deleted = selected, inserted = text)
+                        if (candidate && !privateContext && selected.isEmpty() && text.length in 1..48) {
+                            committedWord = CommittedWord(call.argument<Number>("generation")!!.toLong(),
+                                text, SystemClock.uptimeMillis())
+                        }
+                    }
                 }
             }
             "commitSmsCode" -> {

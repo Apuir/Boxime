@@ -106,6 +106,7 @@ class _TextEditPanelViewState extends State<TextEditPanelView> {
 
   @override
   Widget build(BuildContext context) {
+    if (c.browsingCommit) return _Replacements(c);
     final selecting = c.textEditSelecting;
     return Padding(
       padding: const EdgeInsets.fromLTRB(8, 6, 8, 8),
@@ -273,6 +274,49 @@ class _TextEditPanelViewState extends State<TextEditPanelView> {
           ),
         ],
       ),
+    );
+  }
+}
+
+
+class _Replacements extends StatelessWidget {
+  final KeyboardController c;
+  const _Replacements(this.c);
+
+  @override
+  Widget build(BuildContext context) {
+    final p = c.palette;
+    final parts = c.originalSyllables;
+    final chars = c.originalText.runes.toList();
+    final choices = c.replacements;
+    return ListView(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+      children: [
+        Text('原编码  ${c.originalCode}', style: TextStyle(color:p.hintText, fontSize:12)),
+        if (parts.length == chars.length)
+          Wrap(spacing: 4, children: [
+            for (var i=0; i<parts.length; i++)
+              TextButton(
+                key: ValueKey('reselect_part_$i'),
+                style: TextButton.styleFrom(
+                  backgroundColor: c.replacementIndex == i ? p.accent : p.keyBg,
+                  foregroundColor: c.replacementIndex == i ? p.accentText : p.keyText,
+                ),
+                onPressed: () => c.browseCommit(i),
+                child: Text('${String.fromCharCode(chars[i])} ${parts[i]}'),
+              ),
+          ])
+        else
+          Text(c.originalText, style: TextStyle(color:p.keyText)),
+        if (choices.isEmpty)
+          Text('点按音节查看同音词', style: TextStyle(color:p.keyText)),
+        for (final text in choices)
+          TextButton(
+            style:TextButton.styleFrom(alignment:Alignment.centerLeft, foregroundColor:p.keyText),
+            onPressed: () => c.replaceCommit(text),
+            child:Text(text, style:const TextStyle(fontSize:17)),
+          ),
+      ],
     );
   }
 }

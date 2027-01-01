@@ -172,6 +172,14 @@ typedef _Input = _StringPtr Function(_Handle,_StringPtr);
 
 class NativeBoximeBridge implements BoximeBridge {
   final DynamicLibrary _lib;
+  late final _reselect = _lib.lookupFunction<_Input, _Input>('boxime_engine_reselect');
+  Json? reselect(int generation, {int? index, String? replacement}) =>
+      using((a) => _read(_reselect(_handle, _json(a, {
+        'generation': generation,
+        if (index != null) 'index': index,
+        if (replacement != null) 'replacement': replacement,
+      }))));
+
   late final _create=_lib.lookupFunction<_Create,_Create>('boxime_engine_create');
   late final _destroy=_lib.lookupFunction<Void Function(_Handle),void Function(_Handle)>('boxime_engine_destroy');
   late final _setMode=_lib.lookupFunction<_Input,_Input>('boxime_engine_set_mode');

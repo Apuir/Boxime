@@ -191,6 +191,7 @@ class KeyboardController extends ChangeNotifier {
   }
 
   void _beginSession() {
+    _forgetCommit();
     _handwritingCandidates = const [];
     _handwritingClearEpoch++;
     freezeCandidateOrder();
@@ -1024,6 +1025,8 @@ class KeyboardController extends ChangeNotifier {
     _cancelIdlePredictionTimer();
     _actionCandidateIndex = null;
     if (next != KeyboardOverlay.textEditPanel) {
+      _replacementList = null;
+      _browsingCommit = false;
       _textEditSelecting = false;
     }
     if (overlay == KeyboardOverlay.voiceOverlay && next != KeyboardOverlay.voiceOverlay) {
@@ -1119,11 +1122,72 @@ class KeyboardController extends ChangeNotifier {
     showNotice('已复制');
   }
 
+  int? _commitGeneration;
+  Json? _replacementList;
+  int? _replacementIndex;
+  bool _browsingCommit = false;
+
+  bool get canReselect => !privateSession && _replacementList != null;
+  bool get browsingCommit => canReselect && _browsingCommit;
+  int? get replacementIndex => _replacementIndex;
+  String get originalText => _replacementList?['text'] as String? ?? '';
+  String get originalCode => _replacementList?['raw'] as String? ?? '';
+  List<String> get originalSyllables =>
+      (_replacementList?['pinyin'] as String?)?.split("'") ?? const [];
+  List<String> get replacements =>
+      (_replacementList?['options'] as List?)?.cast<String>() ?? const [];
+
+  void _forgetCommit() {
+    _commitGeneration = null;
+    _replacementList = null;
+    _replacementIndex = null;
+    _browsingCommit = false;
+  }
+
+  void browseCommit([int? index]) {
+    final id = _commitGeneration;
+    if (privateSession || id == null || bridge is! NativeBoximeBridge) return;
+    _replacementList = (bridge as NativeBoximeBridge).reselect(id, index: index);
+    if (_replacementList == null) {
+      _forgetCommit();
+      showNotice('原词已过期');
+      return;
+    }
+    _browsingCommit = true;
+    _replacementIndex = index;
+    notifyListeners();
+  }
+
+  Future<void> replaceCommit(String text) async {
+    final id = _commitGeneration;
+    final index = _replacementIndex;
+    if (!browsingCommit || id == null || !replacements.contains(text)) return;
+    final epoch = _sessionEpoch;
+    final native = bridge as NativeBoximeBridge;
+    final offer = native.reselect(id, index: index);
+    _forgetCommit();
+    notifyListeners();
+    final changed = offer != null && (offer['options'] as List).contains(text) &&
+        await (editor as RevisableEditor).replaceCandidate(id, text);
+    if (_disposed || epoch != _sessionEpoch || privateSession) return;
+    if (!changed) {
+      showNotice('无法确认原词位置，未替换');
+      return;
+    }
+    final result = native.reselect(id, index: index, replacement: text);
+    if (result != null) snapshot = EngineSnapshot.fromJson(result);
+    setOverlay(KeyboardOverlay.none);
+  }
+
   void toggleTextEditPanel() {
     if (overlay == KeyboardOverlay.textEditPanel) {
       setOverlay(KeyboardOverlay.none);
     } else {
       _textEditSelecting = false;
+      final id = _commitGeneration;
+      if (id != null && !privateSession && bridge is NativeBoximeBridge) {
+        _replacementList = (bridge as NativeBoximeBridge).reselect(id);
+      }
       setOverlay(KeyboardOverlay.textEditPanel);
     }
   }
@@ -1207,6 +1271,7 @@ class KeyboardController extends ChangeNotifier {
   }
 
   void runTextEditCommand(String command) {
+    _forgetCommit();
     editor.performHaptic();
     if (snapshot.rawInput.isNotEmpty) {
       _flushComposing(commitRawForAscii: false);
@@ -1806,6 +1871,7 @@ class KeyboardController extends ChangeNotifier {
   }
 
   void input(Json key) {
+    _forgetCommit();
     if (_sessionClosed && editor is ImeHostChannel) return;
     if (converting) {
       _convertInput(key);
@@ -1868,7 +1934,14 @@ class KeyboardController extends ChangeNotifier {
     snapshot = frame;
     final commit = frame.committedText;
     if (commit != null && commit.isNotEmpty) {
-      editor.commitText(commit);
+      if (composing && !english && !privateSession && frame.rawInput.isEmpty &&
+          (kindTag == 'select_candidate' || kindTag == 'space') &&
+          editor is RevisableEditor && bridge is NativeBoximeBridge) {
+        _commitGeneration = frame.generation;
+        (editor as RevisableEditor).commitCandidate(commit, frame.generation);
+      } else {
+        editor.commitText(commit);
+      }
       if (kindTag == 'commit_pair') {
         editor.moveCursor(-(key['close'] as String).characters.length);
       }
@@ -1952,6 +2025,7 @@ class KeyboardController extends ChangeNotifier {
   void onCursorContextChanged(String context) => setLeftContext(context);
 
   void onExternalCursorMoved() {
+    _forgetCommit();
     _cancelIdlePredictionTimer();
     if (snapshot.rawInput.isEmpty) return;
     _poll?.cancel();

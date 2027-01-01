@@ -3,7 +3,28 @@ import 'package:flutter/material.dart';
 import '../ime/ime_host_channel.dart';
 import '../models/settings.dart';
 
-class SimulatorEditor extends TextEditingController implements EditorHost {
+class SimulatorEditor extends TextEditingController implements EditorHost, RevisableEditor {
+  int? _candidateId;
+  TextEditingValue? _candidateState;
+  int _candidateLength = 0;
+
+  @override
+  void commitCandidate(String text, int generation) {
+    commitText(text);
+    _candidateId = generation;
+    _candidateState = value;
+    _candidateLength = text.length;
+  }
+
+  @override
+  Future<bool> replaceCandidate(int generation, String replacement) async {
+    if (_candidateId != generation || value != _candidateState) return false;
+    _candidateId = null;
+    _candidateState = null;
+    _replace(TextRange(start: selection.end - _candidateLength, end: selection.end), replacement);
+    return true;
+  }
+
   final VoidCallback switchIme;
   final VoidCallback? onDismiss;
   final VoidCallback? onOpenSettings;

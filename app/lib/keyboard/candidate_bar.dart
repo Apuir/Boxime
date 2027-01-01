@@ -1481,6 +1481,12 @@ class _TextEditHeader extends StatelessWidget {
                 ),
               ),
             ),
+            if (controller.canReselect)
+              TextButton(
+                onPressed: () => controller.browseCommit(),
+                child: Text(controller.browsingCommit ? '全部候选' : '重选原词',
+                    style: TextStyle(color: p.accent)),
+              ),
             for (final tool in [BoximeToolId.undo, BoximeToolId.redo])
               _ToolIcon(
                 key: Key('text_edit_${tool.wire}'),
