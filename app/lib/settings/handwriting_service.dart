@@ -3,6 +3,8 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
+import 'stroke_backend.dart';
+
 @immutable
 class HandwritingStrokePoint {
   final double x;
@@ -22,9 +24,9 @@ class HandwritingCandidate {
   const HandwritingCandidate({required this.text, this.pinyin = ''});
 
   factory HandwritingCandidate.fromMap(Map<Object?, Object?> map) => HandwritingCandidate(
-        text: map['text']?.toString() ?? '',
-        pinyin: map['pinyin']?.toString() ?? '',
-      );
+    text: map['text']?.toString() ?? '',
+    pinyin: map['pinyin']?.toString() ?? '',
+  );
 }
 
 @immutable
@@ -55,17 +57,23 @@ class HandwritingModelStatus {
   }
 }
 
-typedef HandwritingRecognizerCallback = Future<List<HandwritingCandidate>> Function(
-  List<List<HandwritingStrokePoint>> strokes,
-  double width,
-  double height,
-  String preContext,
-);
+typedef HandwritingRecognizerCallback =
+    Future<List<HandwritingCandidate>> Function(
+      List<List<HandwritingStrokePoint>> strokes,
+      double width,
+      double height,
+      String preContext,
+    );
 
-/// Bridges Google ML Kit Digital Ink Recognition & tone-marked pinyin lookup.
+typedef StrokeMatches = ({String code, bool corrected, List<HandwritingCandidate> candidates});
+
+/// ML Kit and the local stroke dictionary can be used independently.
+
 class BoximeHandwritingService extends ChangeNotifier {
   static const MethodChannel _channel = MethodChannel('com.boxime.ime/handwriting');
 
+  static final _clients = <BoximeHandwritingService>{};
+  StrokeBackend? _backend;
   final bool _bindPlatform;
   final HandwritingRecognizerCallback? _mockRecognizer;
   HandwritingModelStatus _status;
@@ -75,90 +83,96 @@ class BoximeHandwritingService extends ChangeNotifier {
     bool bindPlatform = true,
     HandwritingModelStatus? initialStatus,
     HandwritingRecognizerCallback? mockRecognizer,
-  })  : _bindPlatform = bindPlatform,
-        _mockRecognizer = mockRecognizer,
-        _status = initialStatus ?? const HandwritingModelStatus() {
+    StrokeBackend? strokeBackend,
+  }) : _bindPlatform = bindPlatform,
+       _mockRecognizer = mockRecognizer,
+       _backend = strokeBackend,
+       _status = initialStatus ?? const HandwritingModelStatus() {
     if (_bindPlatform) {
-      _channel.setMethodCallHandler(_handlePlatformCall);
+      if (_clients.isEmpty) _channel.setMethodCallHandler(_handlePlatformCall);
+      _clients.add(this);
     }
   }
 
   HandwritingModelStatus get status => _status;
+  static Future<void> _handlePlatformCall(MethodCall call) async {
+    if (call.method != 'handwritingStatusChanged' || call.arguments is! Map) return;
+    final status = HandwritingModelStatus.fromMap(call.arguments as Map<Object?, Object?>);
+    for (final client in _clients.toList()) {
+      client._setStatus(status);
+    }
+  }
 
-  Future<void> _handlePlatformCall(MethodCall call) async {
+  void _setStatus(HandwritingModelStatus value) {
     if (_disposed) return;
-    if (call.method == 'handwritingStatusChanged' && call.arguments is Map) {
-      _status = HandwritingModelStatus.fromMap(call.arguments as Map<Object?, Object?>);
-      notifyListeners();
-    }
+    _status = value;
+    notifyListeners();
   }
 
-  Future<HandwritingModelStatus> refreshStatus() async {
-    if (!_bindPlatform) return _status;
+  void _unavailable([String? message]) {
+    _setStatus(HandwritingModelStatus(error: message ?? '中文手写服务不可用，可切换至离线笔画'));
+  }
+
+  Future<HandwritingModelStatus> _action(String method) async {
+    if (_disposed) return _status;
+    if (!_bindPlatform) {
+      if (method != 'getStatus') _unavailable();
+      return _status;
+    }
+    if (method == 'downloadModel') {
+      _setStatus(HandwritingModelStatus(ready: _status.ready, downloading: true));
+    }
     try {
-      final raw = await _channel.invokeMethod<Map<Object?, Object?>>('getStatus');
-      if (!_disposed && raw != null) {
-        _status = HandwritingModelStatus.fromMap(raw);
-        notifyListeners();
-      }
+      final raw = await _channel.invokeMethod<Map<Object?, Object?>>(method);
+      raw == null ? _unavailable() : _setStatus(HandwritingModelStatus.fromMap(raw));
     } on MissingPluginException {
-      // Desktop / headless test environment.
-    } catch (_) {}
+      _unavailable();
+    } on PlatformException catch (e) {
+      _unavailable(e.message);
+    }
     return _status;
   }
 
-  Future<HandwritingModelStatus> downloadModel() async {
-    if (!_bindPlatform) {
-      _status = const HandwritingModelStatus(ready: true, diskBytes: 20 * 1024 * 1024);
-      notifyListeners();
-      return _status;
-    }
+  Future<HandwritingModelStatus> refreshStatus() => _action('getStatus');
+  Future<HandwritingModelStatus> downloadModel() => _action('downloadModel');
+  Future<HandwritingModelStatus> deleteModel() => _action('deleteModel');
+
+  Future<StrokeMatches?> lookupStrokes({
+    String code = '',
+    List<List<HandwritingStrokePoint>> strokes = const [],
+    String? character,
+  }) async {
     try {
-      _status = HandwritingModelStatus(
-        ready: _status.ready,
-        downloading: true,
-        modelTag: _status.modelTag,
-        diskBytes: _status.diskBytes,
+      if (_backend == null && _bindPlatform) {
+        final root = await _channel.invokeMethod<String>('getStrokeRoot');
+        if (root == null || root.isEmpty) return null;
+        _backend = NativeStrokeBackend(root);
+      }
+      final result = await _backend?.query({
+        'code': code,
+        if (character != null) 'character': character,
+        if (strokes.isNotEmpty)
+          'ink': [
+            for (final s in strokes)
+              [
+                for (final pt in s) [pt.x, pt.y],
+              ],
+          ],
+      });
+      if (_disposed || result == null) return null;
+      return (
+        code: result['code'] as String,
+        corrected: result['corrected'] == true,
+        candidates: [
+          for (final entry in result['candidates'] as List)
+            if (entry is Map) HandwritingCandidate.fromMap(entry),
+        ],
       );
-      notifyListeners();
-      final raw = await _channel.invokeMethod<Map<Object?, Object?>>('downloadModel');
-      if (!_disposed && raw != null) {
-        _status = HandwritingModelStatus.fromMap(raw);
-        notifyListeners();
-      }
     } on MissingPluginException {
-      // Ignore in headless tests.
-    } catch (e) {
-      if (!_disposed) {
-        _status = HandwritingModelStatus(
-          ready: false,
-          downloading: false,
-          modelTag: _status.modelTag,
-          diskBytes: _status.diskBytes,
-          error: '$e',
-        );
-        notifyListeners();
-      }
+      return null;
+    } on PlatformException {
+      return null;
     }
-    return _status;
-  }
-
-  Future<HandwritingModelStatus> deleteModel() async {
-    if (!_bindPlatform) {
-      _status = const HandwritingModelStatus(ready: false, diskBytes: 0);
-      notifyListeners();
-      return _status;
-    }
-    try {
-      final raw = await _channel.invokeMethod<Map<Object?, Object?>>('deleteModel');
-      if (!_disposed && raw != null) {
-        _status = HandwritingModelStatus.fromMap(raw);
-        notifyListeners();
-      }
-    } on MissingPluginException {
-      // Ignore in headless tests.
-    } catch (_) {}
-    return _status;
   }
 
   Future<List<HandwritingCandidate>> recognize({
@@ -188,8 +202,10 @@ class BoximeHandwritingService extends ChangeNotifier {
           if (entry is Map) HandwritingCandidate.fromMap(entry),
       ];
     } on MissingPluginException {
+      _unavailable();
       return const [];
-    } catch (_) {
+    } on PlatformException catch (e) {
+      _unavailable(e.message);
       return const [];
     }
   }
@@ -198,7 +214,8 @@ class BoximeHandwritingService extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     if (_bindPlatform) {
-      _channel.setMethodCallHandler(null);
+      _clients.remove(this);
+      if (_clients.isEmpty) _channel.setMethodCallHandler(null);
     }
     super.dispose();
   }

@@ -159,7 +159,9 @@ impl Dictionary {
             found.select_nth_unstable_by_key(48, order);
             found.truncate(48);
         }
-        found.sort_unstable_by_key(order);
+        // Keep rare exact matches in the result set without filling the initial
+        // row with extension glyphs missing from many Android system fonts.
+        found.sort_unstable_by_key(|e| (e.pinyin.is_empty(), order(e)));
         let candidates = found
             .into_iter()
             .map(|e| Candidate {

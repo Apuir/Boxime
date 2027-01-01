@@ -6,10 +6,7 @@ import '../models/layout.dart';
 import '../settings/handwriting_service.dart';
 import 'keyboard_controller.dart';
 
-/// Half-screen and full-screen handwriting input panel powered by Google ML Kit
-/// Digital Ink Recognition, with tone-marked pinyin annotations in CandidateBar,
-/// ergonomic layout matching standard bottom-row muscle memory, repeating
-/// backspace with pressed feedback, and swipe-up clear-all.
+/// Single and continuous handwriting, with an independent local stroke lookup mode.
 class HandwritingPanelView extends StatefulWidget {
   final KeyboardController controller;
   final bool fullScreen;
@@ -48,6 +45,14 @@ class _HandwritingPanelViewState extends State<HandwritingPanelView> {
   int _recognizeSeq = 0;
   Size _canvasSize = const Size(300, 200);
   int _lastClearEpoch = 0;
+  int _sessionEpoch = 0;
+  int? _pointer;
+  bool _local = false;
+  String _manual = '';
+  String _resolvedCode = '';
+  String? _localHint;
+  bool get _hasInk => _strokes.isNotEmpty || _manual.isNotEmpty;
+  static const _labels = {'H': '横', 'S': '竖', 'P': '撇', 'N': '捺', 'Z': '折'};
 
   KeyboardController get c => widget.controller;
 
@@ -55,6 +60,7 @@ class _HandwritingPanelViewState extends State<HandwritingPanelView> {
   void initState() {
     super.initState();
     _lastClearEpoch = c.handwritingClearEpoch;
+    _sessionEpoch = c.sessionEpoch;
     c.addListener(_onControllerChanged);
     unawaited(c.handwritingService.refreshStatus());
   }
@@ -66,6 +72,8 @@ class _HandwritingPanelViewState extends State<HandwritingPanelView> {
       oldWidget.controller.removeListener(_onControllerChanged);
       widget.controller.addListener(_onControllerChanged);
       _lastClearEpoch = widget.controller.handwritingClearEpoch;
+      _sessionEpoch = c.sessionEpoch;
+      _clearInk(clearCandidates: false);
     }
   }
 
@@ -79,7 +87,10 @@ class _HandwritingPanelViewState extends State<HandwritingPanelView> {
   }
 
   void _onControllerChanged() {
-    if (c.handwritingClearEpoch != _lastClearEpoch) {
+    if (c.sessionEpoch != _sessionEpoch || c.handwritingClearEpoch != _lastClearEpoch) {
+      _sessionEpoch = c.sessionEpoch;
+      _cancelBackspaceTimers();
+      _backspaceDown = false;
       _lastClearEpoch = c.handwritingClearEpoch;
       _clearInk(clearCandidates: false);
     }
@@ -95,27 +106,56 @@ class _HandwritingPanelViewState extends State<HandwritingPanelView> {
   void _clearInk({bool clearCandidates = true}) {
     _recognizeTimer?.cancel();
     _recognizeSeq += 1;
-    if (mounted) {
-      setState(() {
-        _strokes.clear();
-        _activeStroke = null;
-      });
-    } else {
-      _strokes.clear();
-      _activeStroke = null;
-    }
-    if (clearCandidates) {
-      c.setHandwritingCandidates(const []);
-    }
+    _strokes.clear();
+    _pointer = null;
+    _activeStroke = null;
+    _manual = '';
+    _resolvedCode = '';
+    _localHint = null;
+    if (mounted) setState(() {});
+    if (clearCandidates) c.setHandwritingCandidates(const []);
   }
 
-  void _onStrokeStart(Offset localPosition) {
-    if (!c.handwritingService.status.ready) return;
+  void _switchMode() {
+    _clearInk();
+    setState(() => _local = !_local);
+  }
+
+  void _addStroke(String code) {
+    if (_pointer != null || _manual.length + _strokes.length >= 96) return;
+    if (_strokes.isNotEmpty && _resolvedCode.length != _manual.length + _strokes.length) {
+      return;
+    }
+    _recognizeSeq++;
     _recognizeTimer?.cancel();
+    setState(() {
+      _manual = (_strokes.isEmpty ? _manual : _resolvedCode) + code;
+      _strokes.clear();
+      _localHint = null;
+      _resolvedCode = _manual;
+    });
+    c.setHandwritingCandidates(const []);
+    unawaited(_runRecognize());
+  }
+
+  void _onStrokeStart(PointerDownEvent event) {
+    if ((!_local && !c.handwritingService.status.ready) ||
+        _pointer != null ||
+        c.passwordField ||
+        _manual.length + _strokes.length >= 96)
+      return;
+    final localPosition = event.localPosition;
+    _pointer = event.pointer;
+    _recognizeTimer?.cancel();
+    _recognizeSeq++;
+    if (_local) {
+      _localHint = null;
+      c.setHandwritingCandidates(const []);
+    }
     // When the canvas was already cleared after recognizing the previous character,
     // starting a new stroke auto-commits candidate #0 in persistent handwriting so
     // the user can write character after character uninterrupted.
-    if (_strokes.isEmpty && c.handwritingCandidates.isNotEmpty) {
+    if (!_local && _strokes.isEmpty && c.handwritingCandidates.isNotEmpty) {
       c.prepareNextHandwritingStroke();
     }
     final pt = HandwritingStrokePoint(
@@ -132,7 +172,7 @@ class _HandwritingPanelViewState extends State<HandwritingPanelView> {
 
   void _onStrokeUpdate(Offset localPosition) {
     final active = _activeStroke;
-    if (active == null) return;
+    if (active == null || active.length >= 4096) return;
     final prev = active.last;
     final dx = localPosition.dx - prev.x;
     final dy = localPosition.dy - prev.y;
@@ -150,7 +190,12 @@ class _HandwritingPanelViewState extends State<HandwritingPanelView> {
 
   void _onStrokeEnd() {
     if (_activeStroke == null) return;
+    _pointer = null;
     _activeStroke = null;
+    if (_local) {
+      unawaited(_runRecognize());
+      return;
+    }
     if (!c.settings.handwriting.autoRecognize) return;
     _scheduleRecognize();
   }
@@ -162,17 +207,43 @@ class _HandwritingPanelViewState extends State<HandwritingPanelView> {
   }
 
   Future<void> _runRecognize() async {
-    if (_strokes.isEmpty) return;
+    if (!_hasInk || _pointer != null || c.passwordField) return;
     final seq = ++_recognizeSeq;
+    final epoch = c.sessionEpoch;
     final snapshotStrokes = [
       for (final s in _strokes) List<HandwritingStrokePoint>.unmodifiable(s),
     ];
+    bool current() =>
+        mounted &&
+        seq == _recognizeSeq &&
+        c.sessionEpoch == epoch &&
+        c.kind == KeyboardKind.handwriting &&
+        !c.passwordField;
+    if (_local) {
+      final result = await c.handwritingService.lookupStrokes(
+        code: _manual,
+        strokes: snapshotStrokes,
+      );
+      if (!current()) return;
+      setState(() {
+        _resolvedCode = result?.code ?? _manual;
+        _localHint = result == null
+            ? '词典不可用，请重试'
+            : result.candidates.isEmpty
+            ? '无匹配，退一笔试试'
+            : result.corrected
+            ? '已尝试纠正一笔'
+            : null;
+      });
+      c.setHandwritingCandidates(result?.candidates ?? const []);
+      return;
+    }
     final results = await c.handwritingService.recognize(
       strokes: snapshotStrokes,
       width: _canvasSize.width,
       height: _canvasSize.height,
     );
-    if (!mounted || seq != _recognizeSeq) return;
+    if (!current()) return;
     c.setHandwritingCandidates(results);
     // Clear ink strokes right after recognition settles while KEEPING the
     // CandidateBar intact so the user can immediately write the next character.
@@ -184,16 +255,28 @@ class _HandwritingPanelViewState extends State<HandwritingPanelView> {
   }
 
   Future<void> _onBackspaceAction({required bool first}) async {
-    if (_strokes.isNotEmpty) {
+    if (_hasInk) {
+      _recognizeSeq++;
+      _recognizeTimer?.cancel();
       c.editor.performHaptic();
       setState(() {
-        _strokes.removeLast();
+        if (_strokes.isNotEmpty) {
+          _strokes.removeLast();
+        } else {
+          _manual = _manual.substring(0, _manual.length - 1);
+        }
+        _localHint = null;
+        _resolvedCode = _manual;
+        _pointer = null;
         _activeStroke = null;
       });
-      if (_strokes.isEmpty) {
-        c.setHandwritingCandidates(const []);
-      } else {
-        _scheduleRecognize();
+      c.setHandwritingCandidates(const []);
+      if (_hasInk) {
+        if (_local) {
+          unawaited(_runRecognize());
+        } else if (c.settings.handwriting.autoRecognize) {
+          _scheduleRecognize();
+        }
       }
       return;
     }
@@ -254,6 +337,7 @@ class _HandwritingPanelViewState extends State<HandwritingPanelView> {
   }
 
   void _onBackspaceUp({bool cancel = false}) {
+    if (!_backspaceDown) return;
     _cancelBackspaceTimers();
     final swipeClear = _backspaceSwipeClear;
     final repeated = _backspaceRepeating;
@@ -301,6 +385,91 @@ class _HandwritingPanelViewState extends State<HandwritingPanelView> {
 
   Widget _buildCanvas({required bool transparent}) {
     final p = c.palette;
+    if (!_local) return _drawSurface(transparent: transparent);
+    final code = _resolvedCode.split('').map((x) => _labels[x]).join();
+    return Column(
+      children: [
+        Expanded(
+          flex: 5,
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              _drawSurface(transparent: transparent),
+              Positioned(
+                top: 2,
+                left: 6,
+                right: 6,
+                child: Row(
+                  children: [
+                    _miniButton('手写', _switchMode, const Key('hw_exit_strokes_btn')),
+                    const SizedBox(width: 4),
+                    Expanded(
+                      child: SingleChildScrollView(
+                        scrollDirection: Axis.horizontal,
+                        reverse: true,
+                        child: Text(
+                          _localHint ?? (code.isEmpty ? '离线笔画' : code),
+                          style: TextStyle(
+                            color: p.accent,
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    if (_hasInk) _miniButton('重画', _clearInk, const Key('hw_clear_ink_btn')),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+        Flexible(
+          flex: 2,
+          child: SizedBox(
+            height: 46,
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                for (final item in _labels.entries)
+                  Expanded(
+                    child: _funcKey(
+                      key: Key('hw_stroke_${item.key}'),
+                      onTap: () => _addStroke(item.key),
+                      child: Text(
+                        item.value,
+                        style: TextStyle(color: p.keyText, fontWeight: FontWeight.w600),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _miniButton(String label, VoidCallback onTap, Key key) {
+    final p = c.palette;
+    return Material(
+      key: key,
+      color: p.functionKeyBg,
+      borderRadius: BorderRadius.circular(12),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(12),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+          child: Text(label, style: TextStyle(color: p.keyText, fontSize: 12)),
+        ),
+      ),
+    );
+  }
+
+  Widget _drawSurface({required bool transparent}) {
+    final p = c.palette;
     final status = c.handwritingService.status;
     final hw = c.settings.handwriting;
     return LayoutBuilder(
@@ -315,10 +484,16 @@ class _HandwritingPanelViewState extends State<HandwritingPanelView> {
             Listener(
               key: const Key('handwriting_ink_canvas'),
               behavior: HitTestBehavior.opaque,
-              onPointerDown: (e) => _onStrokeStart(e.localPosition),
-              onPointerMove: (e) => _onStrokeUpdate(e.localPosition),
-              onPointerUp: (_) => _onStrokeEnd(),
-              onPointerCancel: (_) => _onStrokeEnd(),
+              onPointerDown: _onStrokeStart,
+              onPointerMove: (e) {
+                if (e.pointer == _pointer) _onStrokeUpdate(e.localPosition);
+              },
+              onPointerUp: (e) {
+                if (e.pointer == _pointer) _onStrokeEnd();
+              },
+              onPointerCancel: (e) {
+                if (e.pointer == _pointer) unawaited(_onBackspaceAction(first: true));
+              },
               child: DecoratedBox(
                 decoration: BoxDecoration(
                   color: transparent ? Colors.transparent : p.keyBg,
@@ -330,16 +505,20 @@ class _HandwritingPanelViewState extends State<HandwritingPanelView> {
                     strokeColor: _strokeColor(p),
                     strokeWidth: hw.strokeWidthDp,
                   ),
-                  child: _strokes.isEmpty && status.ready
+                  child: !_hasInk && (status.ready || _local) && box.maxHeight > 80
                       ? Center(
                           child: IgnorePointer(
                             child: Text(
-                              c.handwritingTemporary ? '手写找字' : '在此手写',
+                              _local
+                                  ? '按笔顺书写或点下方笔画'
+                                  : c.handwritingTemporary
+                                  ? '手写找字'
+                                  : '在此手写',
                               style: TextStyle(
                                 color: transparent
                                     ? p.keyText.withValues(alpha: 0.50)
                                     : p.hintText.withValues(alpha: 0.55),
-                                fontSize: 16,
+                                fontSize: _local ? 13 : 16,
                                 fontWeight: FontWeight.w500,
                                 letterSpacing: 1.0,
                                 shadows: transparent
@@ -358,7 +537,17 @@ class _HandwritingPanelViewState extends State<HandwritingPanelView> {
                 ),
               ),
             ),
-            if (_strokes.isNotEmpty)
+            if (!_local && status.ready)
+              Positioned(
+                top: 8,
+                left: 8,
+                child: _miniButton(
+                  !hw.autoRecognize && _hasInk ? '识别' : '笔画',
+                  !hw.autoRecognize && _hasInk ? _runRecognize : _switchMode,
+                  const Key('hw_mode_btn'),
+                ),
+              ),
+            if (!_local && _strokes.isNotEmpty)
               Positioned(
                 right: 10,
                 bottom: transparent ? 10 : null,
@@ -387,54 +576,44 @@ class _HandwritingPanelViewState extends State<HandwritingPanelView> {
                   ),
                 ),
               ),
-            if (!status.ready)
+            if (!_local && !status.ready)
               Center(
-                child: Container(
-                  margin: const EdgeInsets.all(14),
-                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                  decoration: BoxDecoration(
-                    color: p.keyboardBg.withValues(alpha: 0.95),
-                    borderRadius: BorderRadius.circular(14),
-                    border: Border.all(color: p.keyShadow.withValues(alpha: 0.6)),
-                  ),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        status.downloading
-                            ? '正在下载 Google 中文手写模型…'
-                            : '尚未安装 Google 中文手写模型（约 20 MB）',
-                        style: TextStyle(
-                          color: p.keyText,
-                          fontSize: 13,
-                          fontWeight: FontWeight.w600,
+                child: SingleChildScrollView(
+                  child: Container(
+                    margin: const EdgeInsets.all(14),
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                    decoration: BoxDecoration(
+                      color: p.keyboardBg.withValues(alpha: 0.95),
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(color: p.keyShadow.withValues(alpha: 0.6)),
+                    ),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        FilledButton.icon(
+                          style: FilledButton.styleFrom(
+                            foregroundColor: p.accentText,
+                            backgroundColor: p.accent,
+                          ),
+                          key: const Key('hw_mode_btn'),
+                          onPressed: _switchMode,
+                          icon: const Icon(Icons.gesture_rounded, size: 18),
+                          label: const Text('离线笔画找字'),
                         ),
-                        textAlign: TextAlign.center,
-                      ),
-                      if (status.error != null && status.error!.isNotEmpty) ...[
-                        const SizedBox(height: 4),
                         Text(
-                          status.error!,
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(color: p.hintText, fontSize: 11),
+                          status.error ?? (status.downloading ? '正在下载中文手写模型…' : '笔画输入无需下载模型'),
+                          style: TextStyle(color: p.hintText, fontSize: 12),
                           textAlign: TextAlign.center,
                         ),
+                        if (!status.downloading)
+                          TextButton(
+                            style: TextButton.styleFrom(foregroundColor: p.keyText),
+                            key: const Key('handwriting_download_btn'),
+                            onPressed: () => unawaited(c.handwritingService.downloadModel()),
+                            child: const Text('下载 Google 手写模型'),
+                          ),
                       ],
-                      const SizedBox(height: 8),
-                      if (status.downloading)
-                        SizedBox(
-                          width: 22,
-                          height: 22,
-                          child: CircularProgressIndicator(strokeWidth: 2.2, color: p.accent),
-                        )
-                      else
-                        FilledButton.tonal(
-                          key: const Key('handwriting_download_btn'),
-                          onPressed: () => unawaited(c.handwritingService.downloadModel()),
-                          child: const Text('立即下载模型'),
-                        ),
-                    ],
+                    ),
                   ),
                 ),
               ),
@@ -458,10 +637,10 @@ class _HandwritingPanelViewState extends State<HandwritingPanelView> {
     final bg = pressed
         ? (_backspaceSwipeClear ? p.accent : p.keyPressed)
         : accent
-            ? p.accent
-            : normal
-                ? p.keyBg
-                : p.functionKeyBg;
+        ? p.accent
+        : normal
+        ? p.keyBg
+        : p.functionKeyBg;
     final decoration = BoxDecoration(
       color: bg,
       borderRadius: BorderRadius.circular(p.cornerRadiusDp),
@@ -548,7 +727,10 @@ class _HandwritingPanelViewState extends State<HandwritingPanelView> {
     if (c.handwritingCandidates.isNotEmpty) {
       c.commitHandwritingCandidate(0);
     } else {
-      if (_strokes.isNotEmpty) _clearInk(clearCandidates: false);
+      if (_hasInk) {
+        unawaited(_runRecognize());
+        return;
+      }
       if (c.settings.inputBehavior.enterFollowsEditorAction) {
         c.editor.performEditorAction();
       } else {
@@ -559,28 +741,30 @@ class _HandwritingPanelViewState extends State<HandwritingPanelView> {
 
   Widget _buildLangBadge(ThemePalette p) {
     return Text.rich(
-      TextSpan(children: [
-        TextSpan(
-          text: '中',
-          style: TextStyle(
-            color: c.english ? p.hintText : p.keyText,
-            fontSize: c.english ? 12.5 : 15,
-            fontWeight: c.english ? FontWeight.w400 : FontWeight.w700,
+      TextSpan(
+        children: [
+          TextSpan(
+            text: '中',
+            style: TextStyle(
+              color: c.english ? p.hintText : p.keyText,
+              fontSize: c.english ? 12.5 : 15,
+              fontWeight: c.english ? FontWeight.w400 : FontWeight.w700,
+            ),
           ),
-        ),
-        TextSpan(
-          text: '/',
-          style: TextStyle(color: p.hintText, fontSize: 12.5),
-        ),
-        TextSpan(
-          text: '英',
-          style: TextStyle(
-            color: c.english ? p.accent : p.hintText,
-            fontSize: c.english ? 15 : 12.5,
-            fontWeight: c.english ? FontWeight.w700 : FontWeight.w400,
+          TextSpan(
+            text: '/',
+            style: TextStyle(color: p.hintText, fontSize: 12.5),
           ),
-        ),
-      ]),
+          TextSpan(
+            text: '英',
+            style: TextStyle(
+              color: c.english ? p.accent : p.hintText,
+              fontSize: c.english ? 15 : 12.5,
+              fontWeight: c.english ? FontWeight.w700 : FontWeight.w400,
+            ),
+          ),
+        ],
+      ),
     );
   }
 
@@ -820,10 +1004,7 @@ class _HandwritingPanelViewState extends State<HandwritingPanelView> {
               ],
             ),
           ),
-          Expanded(
-            flex: 1,
-            child: _buildBottomRow(p),
-          ),
+          Expanded(flex: 1, child: _buildBottomRow(p)),
         ],
       ),
     );
@@ -835,11 +1016,7 @@ class _InkCanvasPainter extends CustomPainter {
   final Color strokeColor;
   final double strokeWidth;
 
-  _InkCanvasPainter({
-    required this.strokes,
-    required this.strokeColor,
-    required this.strokeWidth,
-  });
+  _InkCanvasPainter({required this.strokes, required this.strokeColor, required this.strokeWidth});
 
   @override
   void paint(Canvas canvas, Size size) {

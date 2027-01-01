@@ -10,11 +10,7 @@ class HandwritingSettingsPage extends StatefulWidget {
   final BoximeSettingsStore store;
   final BoximeHandwritingService service;
 
-  const HandwritingSettingsPage({
-    super.key,
-    required this.store,
-    required this.service,
-  });
+  const HandwritingSettingsPage({super.key, required this.store, required this.service});
 
   @override
   State<HandwritingSettingsPage> createState() => _HandwritingSettingsPageState();
@@ -30,10 +26,13 @@ class _HandwritingSettingsPageState extends State<HandwritingSettingsPage> {
     ('绛紫', 0xFF7C3AED),
   ];
 
+  late Future<StrokeMatches?> _strokeStatus;
+
   @override
   void initState() {
     super.initState();
     unawaited(widget.service.refreshStatus());
+    _strokeStatus = widget.service.lookupStrokes(character: '中');
   }
 
   String _formatBytes(int bytes) {
@@ -60,6 +59,44 @@ class _HandwritingSettingsPageState extends State<HandwritingSettingsPage> {
           body: ListView(
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
             children: [
+              _SectionTitle('离线笔画找字'),
+              Card(
+                child: FutureBuilder<StrokeMatches?>(
+                  future: _strokeStatus,
+                  builder: (context, snapshot) {
+                    final loading = snapshot.connectionState != ConnectionState.done;
+                    final ready = snapshot.data?.candidates.isNotEmpty == true;
+                    return ListTile(
+                      leading: Icon(
+                        Icons.gesture_rounded,
+                        color: ready ? cs.primary : cs.onSurfaceVariant,
+                      ),
+                      title: Text(
+                        loading
+                            ? '正在检查本地词典…'
+                            : ready
+                            ? '万象笔画词典可用'
+                            : '未找到可用的笔画词典',
+                      ),
+                      subtitle: Text(
+                        ready
+                            ? '按顺序手写笔画或点按横、竖、撇、捺、折。点和捺共用一键。候选带拼音，无需 Google 服务。'
+                            : '使用当前方案目录下的 wanxiang_reverse.dict.yaml 和 dicts/zi.dict.yaml。',
+                      ),
+                      trailing: loading || ready
+                          ? null
+                          : IconButton(
+                              tooltip: '重新检测本地笔画词典',
+                              icon: const Icon(Icons.refresh_rounded),
+                              onPressed: () => setState(
+                                () => _strokeStatus = widget.service.lookupStrokes(character: '中'),
+                              ),
+                            ),
+                    );
+                  },
+                ),
+              ),
+              const SizedBox(height: 12),
               _SectionTitle('Google 中文手写识别模型'),
               Card(
                 child: Padding(
@@ -70,7 +107,9 @@ class _HandwritingSettingsPageState extends State<HandwritingSettingsPage> {
                       Row(
                         children: [
                           Icon(
-                            status.ready ? Icons.check_circle_rounded : Icons.cloud_download_outlined,
+                            status.ready
+                                ? Icons.check_circle_rounded
+                                : Icons.cloud_download_outlined,
                             color: status.ready ? cs.primary : cs.onSurfaceVariant,
                           ),
                           const SizedBox(width: 10),
@@ -80,10 +119,12 @@ class _HandwritingSettingsPageState extends State<HandwritingSettingsPage> {
                               children: [
                                 Text(
                                   status.ready
-                                      ? '手写模型已就绪 (${_formatBytes(status.diskBytes)})'
+                                      ? (status.diskBytes > 0
+                                            ? '手写模型已就绪 (${_formatBytes(status.diskBytes)})'
+                                            : '手写模型已就绪')
                                       : status.downloading
-                                          ? '正在下载…'
-                                          : '未下载手写模型',
+                                      ? '正在下载…'
+                                      : '未下载手写模型',
                                   style: const TextStyle(fontWeight: FontWeight.w700),
                                 ),
                                 if (status.error != null) ...[
@@ -121,7 +162,27 @@ class _HandwritingSettingsPageState extends State<HandwritingSettingsPage> {
                             if (status.ready)
                               OutlinedButton.icon(
                                 style: OutlinedButton.styleFrom(foregroundColor: cs.error),
-                                onPressed: () => unawaited(widget.service.deleteModel()),
+                                onPressed: () async {
+                                  final confirmed = await showDialog<bool>(
+                                    context: context,
+                                    builder: (context) => AlertDialog(
+                                      title: const Text('删除 Google 手写模型？'),
+                                      content: const Text('离线笔画词典会保留。'),
+                                      actions: [
+                                        TextButton(
+                                          onPressed: () => Navigator.pop(context),
+                                          child: const Text('取消'),
+                                        ),
+                                        TextButton(
+                                          onPressed: () => Navigator.pop(context, true),
+                                          child: const Text('删除'),
+                                        ),
+                                      ],
+                                    ),
+                                  );
+                                  if (mounted && confirmed == true)
+                                    await widget.service.deleteModel();
+                                },
                                 icon: const Icon(Icons.delete_outline_rounded, size: 18),
                                 label: const Text('删除模型'),
                               ),

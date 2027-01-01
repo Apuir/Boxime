@@ -19,15 +19,10 @@ import com.google.mlkit.vision.digitalink.recognition.WritingArea
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
-import java.io.File
 import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.Executors
 
-/**
- * Encapsulates Google ML Kit Digital Ink Recognition (zh-Hani-CN) with honest
- * on-disk model verification and tone-marked Mandarin pinyin lookup for every
- * recognized candidate.
- */
+/** Optional Google Digital Ink backend. Stroke lookup only needs the local Rime directory. */
 object BoximeHandwritingManager {
     private const val TAG = "BoximeHandwriting"
     private const val CHANNEL_NAME = "com.boxime.ime/handwriting"
@@ -80,16 +75,25 @@ object BoximeHandwritingManager {
             } else {
                 lastError = "不支持的模型标识：$MODEL_TAG"
             }
-        } catch (e: Exception) {
-            lastError = e.message
-            Log.e(TAG, "Failed to initialize ML Kit model identifier", e)
+        } catch (_: Exception) {
+            lastError = "无法加载中文手写模型，可使用离线笔画"
+        } catch (_: LinkageError) {
+            lastError = "此设备缺少中文手写服务，可使用离线笔画"
         }
     }
 
     fun attachChannel(messenger: BinaryMessenger): AutoCloseable {
         val channel = MethodChannel(messenger, CHANNEL_NAME)
         channels.add(channel)
-        channel.setMethodCallHandler { call, result -> handleCall(call, result) }
+        channel.setMethodCallHandler { call, result ->
+            try {
+                handleCall(call, result)
+            } catch (_: Exception) {
+                unavailable(result)
+            } catch (_: LinkageError) {
+                unavailable(result)
+            }
+        }
         return AutoCloseable {
             channels.remove(channel)
             channel.setMethodCallHandler(null)
@@ -98,6 +102,13 @@ object BoximeHandwritingManager {
 
     private fun handleCall(call: MethodCall, result: MethodChannel.Result) {
         when (call.method) {
+            "getStrokeRoot" -> worker.execute {
+                val path = runCatching {
+                    BoximeSchemeManager.awaitSeedIfInitialized()
+                    BoximeSchemeManager.schemeDir().absolutePath
+                }.getOrNull()
+                mainHandler.post { result.success(path) }
+            }
             "getStatus" -> queryStatus(forceBroadcast = false) { status ->
                 result.success(status)
             }
@@ -117,37 +128,28 @@ object BoximeHandwritingManager {
             }
             "lookupPinyin" -> {
                 val text = call.argument<String>("text") ?: ""
-                result.success(toTonePinyin(text))
+                worker.execute {
+                    val pinyin = toTonePinyin(text)
+                    mainHandler.post { result.success(pinyin) }
+                }
             }
             else -> result.notImplemented()
         }
     }
 
-    /**
-     * Checks real files under ML Kit's private download directory so we never report
-     * a stale "ready" state when model weights are absent from disk.
-     */
-    private fun diskModelBytes(): Long {
-        val ctx = appContext ?: return 0L
-        val root = File(ctx.filesDir, "mlkit_digital_ink_recognition")
-        if (!root.exists()) return 0L
-        var total = 0L
-        fun walk(f: File) {
-            if (f.isFile) {
-                total += f.length()
-            } else if (f.isDirectory) {
-                f.listFiles()?.forEach(::walk)
-            }
-        }
-        walk(root)
-        return total
+    private fun unavailable(result: MethodChannel.Result) {
+        downloading = false
+        lastReady = false
+        lastError = "中文手写服务不可用，可切换至离线笔画"
+        broadcastStatus(buildStatusMap())
+        result.error("unavailable", lastError, null)
     }
 
-    private fun buildStatusMap(ready: Boolean, bytes: Long): Map<String, Any?> = mapOf(
-        "ready" to ready,
+    // The ML Kit storage layout is private and may differ across devices or SDK versions.
+    private fun buildStatusMap(): Map<String, Any?> = mapOf(
+        "ready" to lastReady,
         "downloading" to downloading,
         "modelTag" to MODEL_TAG,
-        "diskBytes" to bytes,
         "error" to lastError,
     )
 
@@ -162,89 +164,74 @@ object BoximeHandwritingManager {
         }
     }
 
+    private var revision = 0L
+
     private fun queryStatus(forceBroadcast: Boolean, callback: (Map<String, Any?>) -> Unit) {
-        val m = model
-        if (m == null) {
-            val status = buildStatusMap(ready = false, bytes = 0L)
+        fun publish() {
+            val status = buildStatusMap()
             callback(status)
             if (forceBroadcast) broadcastStatus(status)
-            return
         }
-        val bytes = diskModelBytes()
-        RemoteModelManager.getInstance()
-            .isModelDownloaded(m)
-            .addOnSuccessListener { downloaded ->
-                val verified = downloaded && bytes > 1024L
-                lastReady = verified
-                if (verified) lastError = null
-                val status = buildStatusMap(ready = verified, bytes = bytes)
-                callback(status)
-                if (forceBroadcast) broadcastStatus(status)
+        val m = model ?: return publish()
+        val expected = revision
+        try {
+            RemoteModelManager.getInstance().isModelDownloaded(m).addOnCompleteListener { task ->
+                if (revision == expected) {
+                    lastReady = task.isSuccessful && task.result == true
+                    if (lastReady) lastError = null
+                    if (!task.isSuccessful) lastError = "无法检测手写模型，可使用离线笔画"
+                }
+                publish()
             }
-            .addOnFailureListener { e ->
-                lastReady = false
-                lastError = e.localizedMessage ?: "模型状态探测失败"
-                val status = buildStatusMap(ready = false, bytes = bytes)
-                callback(status)
-                if (forceBroadcast) broadcastStatus(status)
-            }
+        } catch (_: Exception) {
+            lastError = "无法连接手写服务，可使用离线笔画"
+            lastReady = false
+            publish()
+        } catch (_: LinkageError) {
+            lastError = "此设备缺少手写服务，可使用离线笔画"
+            lastReady = false
+            publish()
+        }
     }
 
     private fun downloadModel(result: MethodChannel.Result) {
         val m = model
-        if (m == null) {
-            result.success(buildStatusMap(ready = false, bytes = 0L))
-            return
-        }
-        if (downloading) {
-            result.success(buildStatusMap(ready = lastReady, bytes = diskModelBytes()))
-            return
-        }
+        if (m == null || downloading) return result.success(buildStatusMap())
         downloading = true
+        revision++
         lastError = null
-        broadcastStatus(buildStatusMap(ready = false, bytes = diskModelBytes()))
-        val conditions = DownloadConditions.Builder().build()
-        RemoteModelManager.getInstance()
-            .download(m, conditions)
-            .addOnSuccessListener {
+        broadcastStatus(buildStatusMap())
+        RemoteModelManager.getInstance().download(m, DownloadConditions.Builder().build())
+            .addOnCompleteListener { task ->
+                revision++
                 downloading = false
-                resetRecognizer()
-                queryStatus(forceBroadcast = true) { status ->
-                    result.success(status)
+                if (task.isSuccessful) {
+                    resetRecognizer()
+                    queryStatus(forceBroadcast = true) { status -> result.success(status) }
+                } else {
+                    lastError = "下载失败，请检查网络或使用离线笔画"
+                    broadcastStatus(buildStatusMap())
+                    result.success(buildStatusMap())
                 }
-            }
-            .addOnFailureListener { e ->
-                downloading = false
-                lastReady = false
-                lastError = e.localizedMessage ?: "下载失败，请检查网络或 Google Play 服务"
-                val status = buildStatusMap(ready = false, bytes = diskModelBytes())
-                broadcastStatus(status)
-                result.success(status)
             }
     }
 
     private fun deleteModel(result: MethodChannel.Result) {
         val m = model
-        if (m == null) {
-            result.success(buildStatusMap(ready = false, bytes = 0L))
-            return
-        }
+        if (m == null || downloading) return result.success(buildStatusMap())
         resetRecognizer()
-        RemoteModelManager.getInstance()
-            .deleteDownloadedModel(m)
-            .addOnSuccessListener {
+        revision++
+        RemoteModelManager.getInstance().deleteDownloadedModel(m).addOnCompleteListener { task ->
+            revision++
+            if (task.isSuccessful) {
                 lastReady = false
                 lastError = null
-                val status = buildStatusMap(ready = false, bytes = diskModelBytes())
-                broadcastStatus(status)
-                result.success(status)
+            } else {
+                lastError = "无法删除模型，请稍后重试"
             }
-            .addOnFailureListener { e ->
-                lastError = e.localizedMessage ?: "删除模型失败"
-                val status = buildStatusMap(ready = lastReady, bytes = diskModelBytes())
-                broadcastStatus(status)
-                result.success(status)
-            }
+            broadcastStatus(buildStatusMap())
+            result.success(buildStatusMap())
+        }
     }
 
     @Synchronized
@@ -324,10 +311,13 @@ object BoximeHandwritingManager {
                     mainHandler.post { result.success(items) }
                 }
             }
-            .addOnFailureListener { e ->
-                Log.w(TAG, "ML Kit recognition failed: ${e.message}")
-                lastError = e.localizedMessage
-                result.success(emptyList<Map<String, String>>())
+            .addOnFailureListener {
+                lastError = "手写识别失败，可切换至离线笔画"
+                broadcastStatus(buildStatusMap())
+                result.error("recognition", lastError, null)
+            }
+            .addOnCanceledListener {
+                result.error("cancelled", "手写识别已取消", null)
             }
     }
 
