@@ -12,20 +12,23 @@ import java.util.zip.ZipInputStream
 internal class SchemeImport(
     directory: File,
     private val validate: (File) -> Boolean,
-    private val byteLimit: Long = 512L * 1024 * 1024,
+    private val byteLimit: Long = MAX_BYTES,
 ) : Closeable {
     private val root = directory.canonicalFile
     private val work = Files.createTempDirectory(checkNotNull(root.parentFile).toPath(), ".boxime-import-").toFile()
     private val files = linkedMapOf<File, File>()
-    private var bytes = 0L
+    private val paths = hashSetOf<String>()
+    var bytes = 0L
+        private set
     private var keepBackup = false
 
     companion object {
-        private const val MAX_ENTRIES = 4096
+        const val MAX_ENTRIES = 4096
+        const val MAX_BYTES = 512L * 1024 * 1024
         private val deployLock = Any()
 
         fun checkName(name: String): String {
-            require(name.isNotBlank() && name != "." && name != ".." &&
+            require(name.isNotBlank() && name != "." && name != ".." && name.toByteArray().size <= 255 &&
                 name.none { it == '/' || it == '\\' || it.isISOControl() }) { "文件名无效" }
             return name
         }
@@ -40,7 +43,7 @@ internal class SchemeImport(
         require(parts.size <= 24) { "方案目录超过 24 层" }
         parts.forEach(::checkName)
         val file = File(root, relative)
-        require(file == file.canonicalFile) { "方案目录包含链接" }
+        require(!Files.isSymbolicLink(file.toPath()) && file == file.canonicalFile) { "方案目录包含链接" }
         return file
     }
 
@@ -53,6 +56,7 @@ internal class SchemeImport(
                 while (true) {
                     val entry = zip.nextEntry ?: break
                     require(++count <= MAX_ENTRIES) { "压缩包条目过多" }
+                    require(entry.name != SchemeBackup.MANIFEST) { "请从「恢复方案备份」打开此文件" }
                     if (entry.isDirectory) {
                         target(entry.name.removeSuffix("/"))
                         require(zip.read() == -1) { "压缩包目录损坏" }
@@ -74,7 +78,8 @@ internal class SchemeImport(
 
     fun add(relative: String, input: InputStream): File {
         val dest = target(relative)
-        require(files.size < MAX_ENTRIES && !files.containsKey(dest)) { "文件数量过多或路径重复" }
+        // External storage may alias file names differing only by case.
+        require(files.size < MAX_ENTRIES && paths.add(relative.lowercase())) { "文件数量过多或路径重复" }
         val staged = File(work, "new-${files.size}")
         staged.outputStream().buffered().use { output ->
             val buffer = ByteArray(65536)
@@ -93,11 +98,13 @@ internal class SchemeImport(
         return dest
     }
 
-    fun install(): Int = synchronized(deployLock) {
+    fun install(include: (File, File) -> Boolean = { _, _ -> true }): Int = synchronized(deployLock) {
         require(files.isNotEmpty() && bytes > 0) { "没有可导入的内容" }
+        // Run every preview freshness check before replacing the first file.
+        val selected = files.filter { (dest, staged) -> include(dest, staged) }
         val installed = mutableListOf<Pair<File, File?>>()
         try {
-            for ((dest, staged) in files) {
+            for ((dest, staged) in selected) {
                 val parent = checkNotNull(dest.parentFile)
                 check((parent.isDirectory || parent.mkdirs()) && dest == dest.canonicalFile) { "无法创建目标目录" }
                 val backup = if (dest.exists()) {

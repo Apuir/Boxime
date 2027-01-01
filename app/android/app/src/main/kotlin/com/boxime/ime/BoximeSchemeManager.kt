@@ -19,6 +19,8 @@ import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
 
 /**
@@ -628,17 +630,69 @@ object BoximeSchemeManager {
         }
     }
 
-    fun attachChannel(
+    private class BackupSession(private val picker: LocalDocuments?) : AutoCloseable {
+        private val pending = AtomicReference<SchemeBackup?>()
+        private val closed = AtomicBoolean(false)
+
+        fun pick(export: Boolean, result: MethodChannel.Result) {
+            if (picker == null) return result.error("UNAVAILABLE", "请在设置应用内操作", null)
+            val intent = if (export) Intent(Intent.ACTION_CREATE_DOCUMENT)
+                .setType("application/zip")
+                .putExtra(Intent.EXTRA_TITLE, "Boxime-schemes.zip")
+            else Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*")
+            picker.pick(intent.addCategory(Intent.CATEGORY_OPENABLE), result) { uri ->
+                check(seedLatch.await(30, TimeUnit.SECONDS))
+                val resolver = requireCtx().contentResolver
+                if (export) {
+                    checkNotNull(resolver.openOutputStream(uri, "wt")).use { SchemeBackup.export(schemeDir(), it) }
+                } else {
+                    val backup = checkNotNull(resolver.openInputStream(uri)).use { SchemeBackup.open(schemeDir(), it) }
+                    pending.getAndSet(backup)?.close()
+                    if (closed.get()) pending.getAndSet(null)?.close()
+                    backup.preview()
+                }
+            }
+        }
+
+        fun finish(token: String?, overwrite: Boolean?, result: MethodChannel.Result) {
+            val backup = pending.get()
+            if (backup == null || backup.token != token || !pending.compareAndSet(backup, null)) {
+                return result.error("STALE", "方案预览已失效，请重新选择备份", null)
+            }
+            thread(name = "boxime-scheme-restore") {
+                try {
+                    val count = backup.use { if (overwrite == null) 0 else it.apply(overwrite) }
+                    mainHandler.post { result.success(count) }
+                } catch (e: Exception) {
+                    val message = if (e is IllegalStateException) e.message else "方案恢复失败，请检查可用空间"
+                    mainHandler.post { result.error("RESTORE", message, null) }
+                }
+            }
+        }
+
+        override fun close() {
+            closed.set(true)
+            val backup = pending.getAndSet(null) ?: return
+            thread(name = "boxime-scheme-cleanup") { backup.close() }
+        }
+    }
+
+    internal fun attachChannel(
         messenger: BinaryMessenger,
         activityProvider: () -> Activity? = { null },
+        documents: LocalDocuments? = null,
         onRequestPickFile: ((MethodChannel.Result) -> Unit)? = null,
         onRequestPickFolder: ((MethodChannel.Result) -> Unit)? = null,
     ): AutoCloseable {
         val channel = MethodChannel(messenger, CHANNEL_NAME)
+        val backups = BackupSession(documents)
         channels.add(channel)
         channel.setMethodCallHandler { call, result ->
             try {
                 when (call.method) {
+                    "exportBackup" -> backups.pick(true, result)
+                    "previewBackup" -> backups.pick(false, result)
+                    "finishBackup" -> backups.finish(call.argument("token"), call.argument("overwrite"), result)
                     "getStatus" -> result.success(getStatusMap())
                     "listFiles" -> {
                         val rel = call.argument<String>("path") ?: ""
@@ -704,6 +758,7 @@ object BoximeSchemeManager {
             }
         }
         return AutoCloseable {
+            backups.close()
             channels.remove(channel)
             channel.setMethodCallHandler(null)
         }

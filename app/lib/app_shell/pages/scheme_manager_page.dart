@@ -104,6 +104,86 @@ class _SchemeManagerPageState extends State<SchemeManagerPage> {
     }
   }
 
+  Future<bool?> _confirmBackup(SchemeBackupPreview preview) {
+    var overwrite = false;
+    return showDialog<bool>(
+      context: context,
+      builder: (context) => StatefulBuilder(
+        builder: (context, change) {
+          final selected = preview.added + (overwrite ? preview.conflicts : 0);
+          return AlertDialog(
+            scrollable: true,
+            title: const Text('恢复方案备份'),
+            content: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text('共 ${preview.count} 个文件，${_formatBytes(preview.bytes)}'),
+                Text('新增 ${preview.added} 个，同名且内容不同 ${preview.conflicts} 个。'),
+                if (preview.conflicts > 0) ...[
+                  const SizedBox(height: 12),
+                  for (final path in preview.examples)
+                    Text(path, style: Theme.of(context).textTheme.bodySmall),
+                  if (preview.conflicts > preview.examples.length)
+                    Text('另有 ${preview.conflicts - preview.examples.length} 个同名文件'),
+                  CheckboxListTile(
+                    contentPadding: EdgeInsets.zero,
+                    controlAffinity: ListTileControlAffinity.leading,
+                    title: const Text('覆盖同名文件'),
+                    value: overwrite,
+                    onChanged: (value) => change(() => overwrite = value == true),
+                  ),
+                ],
+                const SizedBox(height: 8),
+                const Text('默认保留本机文件。恢复后需重新部署方案。'),
+              ],
+            ),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(context), child: const Text('取消')),
+              FilledButton(
+                onPressed: selected > 0 ? () => Navigator.pop(context, overwrite) : null,
+                child: Text(selected > 0 ? '恢复 $selected 个文件' : '无可恢复项'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  Future<void> _backup({required bool restore}) async {
+    if (_busy) return;
+    final store = widget.schemeStore;
+    setState(() {
+      _busy = true;
+      _busyMessage = restore ? '正在校验方案备份…' : '正在导出方案文件…';
+    });
+    try {
+      if (!restore) {
+        final count = await store.exportBackup();
+        if (count != null) _snack('已备份 $count 个方案文件');
+        return;
+      }
+      final preview = await store.previewBackup();
+      if (preview == null) return;
+      if (mounted) setState(() => _busyMessage = null);
+      final overwrite = mounted ? await _confirmBackup(preview) : null;
+      if (mounted && overwrite != null) setState(() => _busyMessage = '正在恢复方案文件…');
+      final count = await store.finishBackup(preview, overwrite);
+      if (overwrite == null || !mounted) return;
+      _snack(count > 0 ? '已恢复 $count 个文件，请重新部署方案' : '本机文件未更改');
+      await _refreshAll();
+    } on PlatformException catch (e) {
+      _snack(e.message ?? '方案文件操作失败');
+    } on MissingPluginException {
+      _snack('请在 Android 设置应用中操作');
+    } on StateError catch (e) {
+      _snack(e.message);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   Future<void> _deploy({
     String? schemeId,
     String? schemaId,
@@ -364,6 +444,20 @@ class _SchemeManagerPageState extends State<SchemeManagerPage> {
                         ),
                         const Divider(height: 1, indent: 56),
                         ListTile(
+                          leading: const Icon(Icons.folder_zip_outlined),
+                          title: const Text('备份方案文件'),
+                          subtitle: const Text('导出未加密 ZIP，含自定义词典、词包和配置，不含学习库和编译词库。'),
+                          onTap: _busy ? null : () => _backup(restore: false),
+                        ),
+                        const Divider(height: 1, indent: 56),
+                        ListTile(
+                          leading: const Icon(Icons.settings_backup_restore_rounded),
+                          title: const Text('恢复方案备份'),
+                          subtitle: const Text('选择本页导出的 ZIP，预览新增和冲突文件。'),
+                          onTap: _busy ? null : () => _backup(restore: true),
+                        ),
+                        const Divider(height: 1, indent: 56),
+                        ListTile(
                           leading: const Icon(Icons.restore_rounded),
                           title: const Text('恢复初始方案文件'),
                           onTap: _busy
@@ -495,7 +589,7 @@ class _SchemeManagerPageState extends State<SchemeManagerPage> {
                   ),
                 ],
               ),
-              if (_busy)
+              if (_busy && _busyMessage != null)
                 Positioned.fill(
                   child: ColoredBox(
                     color: Colors.black.withValues(alpha: 0.35),

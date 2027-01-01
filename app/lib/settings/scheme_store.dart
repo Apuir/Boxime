@@ -133,6 +133,24 @@ class SchemeStatus {
   }
 }
 
+@immutable
+class SchemeBackupPreview {
+  final String token;
+  final int count;
+  final int bytes;
+  final int added;
+  final int conflicts;
+  final List<String> examples;
+
+  SchemeBackupPreview.fromMap(Map<String, Object?> map)
+      : token = map['token'] as String,
+        count = map['count'] as int,
+        bytes = map['bytes'] as int,
+        added = map['added'] as int,
+        conflicts = map['conflicts'] as int,
+        examples = List.unmodifiable((map['examples'] as List).cast<String>());
+}
+
 class BoximeSchemeStore extends ChangeNotifier {
   static const _channel = MethodChannel('com.boxime.ime/schemes');
 
@@ -307,6 +325,23 @@ class BoximeSchemeStore extends ChangeNotifier {
     } on MissingPluginException {
       return const {'ok': false};
     }
+  }
+
+  Future<int?> exportBackup() => _channel.invokeMethod<int>('exportBackup');
+
+  Future<SchemeBackupPreview?> previewBackup() async {
+    final map = await _channel.invokeMapMethod<String, Object?>('previewBackup');
+    return map == null ? null : SchemeBackupPreview.fromMap(map);
+  }
+
+  // Null releases the staged files. False only installs new paths.
+  Future<int> finishBackup(SchemeBackupPreview preview, bool? overwrite) async {
+    final count = await _channel.invokeMethod<int>('finishBackup', {
+      'token': preview.token,
+      'overwrite': overwrite,
+    });
+    if (count == null) throw StateError('无法确认恢复结果');
+    return count;
   }
 
   Future<void> activateScheme({
