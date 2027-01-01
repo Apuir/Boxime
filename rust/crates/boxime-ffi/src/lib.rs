@@ -280,6 +280,38 @@ pub unsafe extern "C" fn boxime_engine_attach_ai(
 }
 
 /// # Safety
+/// The handle must be live. Non-null strings must be NUL-terminated UTF-8.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn boxime_engine_replace_models(
+    handle: *mut BoximeHandle,
+    model_dir: *const c_char,
+    lm: *const c_char,
+    ort: *const c_char,
+) -> bool {
+    guard(|| unsafe {
+        engine(handle)?.replace_models(path(model_dir)?, path(lm)?, path(ort)?);
+        Some(true)
+    })
+}
+
+/// # Safety
+/// The caller must keep the staged directory descriptor open and immutable.
+#[cfg(any(target_os = "android", all(test, target_os = "linux")))]
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_com_boxime_ime_ModelPackages_validateDirectory(
+    _env: *mut std::ffi::c_void,
+    _instance: *mut std::ffi::c_void,
+    fd: i32,
+) -> u8 {
+    guard(|| {
+        let root = PathBuf::from(format!("/proc/self/fd/{fd}"));
+        Some(u8::from(
+            fd >= 0 && root.is_dir() && BoximeEngine::validate_model_dir(&root),
+        ))
+    })
+}
+
+/// # Safety
 /// A non-null handle must remain live throughout the call.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn boxime_engine_ai_status(handle: *mut BoximeHandle) -> *mut c_char {
@@ -443,4 +475,42 @@ pub unsafe extern "C" fn boxime_convert(request: *const c_char) -> *mut c_char {
         let values = boxime_engine::conversion::convert_at(&args.raw, args.local);
         json(json_value!({"values":values}))
     })
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn model_install_validates_fd_and_unload_supersedes_pending_load() {
+    use std::os::fd::AsRawFd;
+    use std::{fs, ptr::null_mut, thread, time::Duration};
+    let path = std::env::temp_dir().join(format!("boxime-validate-{}", std::process::id()));
+    fs::create_dir(&path).unwrap();
+    let dir = fs::File::open(&path).unwrap();
+    let verify = || unsafe {
+        Java_com_boxime_ime_ModelPackages_validateDirectory(null_mut(), null_mut(), dir.as_raw_fd())
+    };
+    assert_eq!(verify(), 0);
+    let lm = path.join("daily.bxlm");
+    fs::write(&lm, b"invalid").unwrap();
+    assert_eq!(verify(), 0);
+    let mut header = [0; 24];
+    header[..5].copy_from_slice(b"BXLM\x01");
+    fs::write(&lm, header).unwrap();
+    assert_eq!(verify(), 1);
+    let mut engine = BoximeEngine::new(Default::default(), None, None, None).unwrap();
+    engine.replace_models(None, Some(lm), None);
+    for _ in 0..100 {
+        if engine.ai_status().state != "loading" {
+            break;
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert!(engine.ai_status().has_static_lm);
+    fs::write(path.join("manifest.json"), b"{}").unwrap();
+    assert_eq!(verify(), 0);
+    engine.replace_models(Some(path.clone()), None, None);
+    engine.replace_models(None, None, None);
+    thread::sleep(Duration::from_millis(50));
+    assert_eq!(engine.ai_status().state, "idle");
+    assert!(!engine.ai_status().has_static_lm);
+    fs::remove_dir_all(path).unwrap();
 }

@@ -35,12 +35,14 @@ pub struct AiStatus {
     pub backend: String,
     pub model_dir: String,
     pub has_static_lm: bool,
+    pub load_ms: Option<u64>,
     pub error: Option<String>,
 }
 
 struct AiLoadSlot {
     status: AiStatus,
     pending_worker: Option<AiWorker>,
+    pending_lm: Option<Arc<StaticLm>>,
 }
 
 fn is_cjk_ideograph(ch: char) -> bool {
@@ -133,9 +135,11 @@ impl BoximeEngine {
                     backend: String::new(),
                     model_dir: String::new(),
                     has_static_lm,
+                    load_ms: None,
                     error: None,
                 },
                 pending_worker: None,
+                pending_lm: None,
             })),
             custom_ai: false,
             shuangpin: Shuangpin::parse(&cfg.shuangpin),
@@ -197,71 +201,116 @@ impl BoximeEngine {
         self
     }
 
-    /// Asynchronously verifies and loads an external BoximeLM directory (`manifest.json` +
-    /// `vocab.json` + ONNX buckets) on a background thread so Frame 0 never blocks.
+    pub fn validate_model_dir(dir: &Path) -> bool {
+        let lm = dir.join("daily.bxlm");
+        let neural = dir.join("manifest.json").is_file();
+        (neural || lm.is_file())
+            && (!lm.is_file() || StaticLm::open(&lm).is_ok())
+            && (!neural || BoximeLmBackend::validate_files(dir, &QnnHtpConfig::default()).is_ok())
+    }
+
     pub fn attach_ai_model_async(&mut self, model_dir: PathBuf, ort_library: Option<PathBuf>) {
-        // Also opportunistically mmap `daily.bxlm` in the same model directory if not yet loaded.
-        if self.static_lm.is_none() {
-            let candidate_lm = model_dir.join("daily.bxlm");
-            if candidate_lm.is_file()
-                && let Ok(lm) = StaticLm::open(&candidate_lm)
-            {
-                self.static_lm = Some(Arc::new(lm));
-            }
-        }
-        let has_static_lm = self.static_lm.is_some();
-        let dir_str = model_dir.to_string_lossy().into_owned();
-        {
-            let mut slot = self.ai_slot.lock();
-            slot.pending_worker = None;
-            slot.status = AiStatus {
-                state: "loading".into(),
+        let lm = model_dir.join("daily.bxlm");
+        let optional_lm = (self.static_lm.is_none() && lm.is_file()).then_some(lm);
+        self.load_models(Some(model_dir), optional_lm, ort_library);
+    }
+
+    pub fn replace_models(
+        &mut self,
+        model_dir: Option<PathBuf>,
+        lm: Option<PathBuf>,
+        ort_library: Option<PathBuf>,
+    ) {
+        self.static_lm = None;
+        self.load_models(model_dir, lm, ort_library);
+    }
+
+    fn load_models(
+        &mut self,
+        model_dir: Option<PathBuf>,
+        lm: Option<PathBuf>,
+        ort_library: Option<PathBuf>,
+    ) {
+        // A detached loader may finish after uninstall. A fresh slot prevents it
+        // from publishing its worker or status into the new configuration.
+        self.ai = None;
+        self.custom_ai = false;
+        let loading = model_dir.is_some() || lm.is_some();
+        self.ai_slot = Arc::new(FastMutex::new(AiLoadSlot {
+            status: AiStatus {
+                state: if loading { "loading" } else { "idle" }.into(),
                 backend: String::new(),
-                model_dir: dir_str.clone(),
-                has_static_lm,
+                model_dir: model_dir
+                    .as_deref()
+                    .unwrap_or_else(|| Path::new(""))
+                    .display()
+                    .to_string(),
+                has_static_lm: self.static_lm.is_some(),
                 error: None,
-            };
+                load_ms: None,
+            },
+            pending_worker: None,
+            pending_lm: None,
+        }));
+        if !loading {
+            return;
         }
         let slot = self.ai_slot.clone();
-        let timeout_ms = self.cfg.npu_timeout_ms.max(80);
-        let _ = std::thread::Builder::new()
+        let timeout = Duration::from_millis(self.cfg.npu_timeout_ms.max(80));
+        let result = std::thread::Builder::new()
             .name("boxime-ai-loader".into())
             .spawn(move || {
-                let outcome = BoximeLmBackend::open(
-                    &model_dir,
-                    ort_library.as_deref(),
-                    QnnHtpConfig::default(),
-                )
-                .and_then(|backend| {
+                let start = Instant::now();
+                let outcome = (|| -> BoximeResult<_> {
+                    if let Some(path) = lm {
+                        let mapped = StaticLm::open(path)?;
+                        slot.lock().pending_lm = Some(Arc::new(mapped));
+                    }
+                    let Some(dir) = model_dir else {
+                        return Ok(None);
+                    };
+                    let mut backend = BoximeLmBackend::open(
+                        &dir,
+                        ort_library.as_deref(),
+                        QnnHtpConfig::default(),
+                    )?;
+                    // Validate one real execution before reporting the backend ready.
+                    backend.warmup_context("日")?;
+                    backend.truncate_kv_cache(0)?;
                     let name = backend.backend_info().name;
-                    let worker = AiWorker::spawn(backend, Duration::from_millis(timeout_ms))?;
-                    Ok((name, worker))
-                });
+                    Ok(Some((name, AiWorker::spawn(backend, timeout)?)))
+                })();
                 let mut guard = slot.lock();
+                guard.status.load_ms = Some(start.elapsed().as_millis() as u64);
                 match outcome {
-                    Ok((backend_name, worker)) => {
+                    Ok(Some((name, worker))) => {
                         guard.status.state = "ready".into();
-                        guard.status.backend = backend_name;
-                        guard.status.error = None;
+                        guard.status.backend = name;
                         guard.pending_worker = Some(worker);
                     }
-                    Err(e) => {
-                        tracing::warn!(%e, "external BoximeLM load failed");
+                    Ok(None) => guard.status.state = "idle".into(),
+                    Err(error) => {
                         guard.status.state = "error".into();
-                        guard.status.backend.clear();
-                        guard.status.error = Some(e.to_string());
-                        guard.pending_worker = None;
+                        guard.status.error = Some(error.to_string());
                     }
                 }
             });
+        if let Err(error) = result {
+            let mut slot = self.ai_slot.lock();
+            slot.status.state = "error".into();
+            slot.status.error = Some(error.to_string());
+        }
     }
 
     fn sync_loaded_ai(&mut self) {
-        if let Some(mut slot) = self.ai_slot.try_lock()
-            && let Some(worker) = slot.pending_worker.take()
-        {
-            self.ai = Some(worker);
-            self.custom_ai = true;
+        if let Some(mut slot) = self.ai_slot.try_lock() {
+            if let Some(lm) = slot.pending_lm.take() {
+                self.static_lm = Some(lm);
+            }
+            if let Some(worker) = slot.pending_worker.take() {
+                self.ai = Some(worker);
+                self.custom_ai = true;
+            }
         }
     }
 
