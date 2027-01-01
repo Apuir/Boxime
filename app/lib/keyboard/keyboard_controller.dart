@@ -191,6 +191,8 @@ class KeyboardController extends ChangeNotifier {
   }
 
   void _beginSession() {
+    _handwritingCandidates = const [];
+    _handwritingClearEpoch++;
     freezeCandidateOrder();
     _sessionEpoch++;
     _conversion = null;
@@ -335,7 +337,8 @@ class KeyboardController extends ChangeNotifier {
     preferences = s.layoutPreferences;
 
     final engineBehaviorChanged =
-        _lastAppliedInputBehavior.enableAbbreviation != s.inputBehavior.enableAbbreviation ||
+        _lastAppliedInputBehavior.shuangpin != s.inputBehavior.shuangpin ||
+            _lastAppliedInputBehavior.enableAbbreviation != s.inputBehavior.enableAbbreviation ||
             _lastAppliedInputBehavior.enableTypoCorrection != s.inputBehavior.enableTypoCorrection ||
             _lastAppliedInputBehavior.enableEmojiCandidates !=
                 s.inputBehavior.enableEmojiCandidates ||
@@ -1824,7 +1827,12 @@ class KeyboardController extends ChangeNotifier {
     }
     if (privateSession && key['kind'] == 'demote_candidate') return;
     if (kind == KeyboardKind.qwerty && !english && snapshot.rawInput.isNotEmpty &&
-        key['kind'] == 'commit_text' && RegExp(r'^[0-9-]$').hasMatch(key['text'] as String)) {
+        key['kind'] == 'commit_text' &&
+        (RegExp(r'^[0-9-]$').hasMatch(key['text'] as String) ||
+            (key['text'] == ';' &&
+                (settings.inputBehavior.shuangpin.contains(';=') ||
+                    const {'mspy', 'sogou'}.contains(
+                        settings.inputBehavior.shuangpin.split(':').first))))) {
       key = {'kind': 'char', 'ch': key['text']};
     }
     final kindTag = key['kind'];
