@@ -4,6 +4,8 @@
 import 'dart:io';
 import 'dart:ui' as ui;
 
+import 'package:boxime_app/app_shell/pages/personal_words_page.dart';
+import 'package:boxime_app/app_shell/pages/voice_page.dart';
 import 'package:boxime_app/app_shell/simulator.dart';
 import 'package:boxime_app/app_shell/simulator_editor.dart';
 import 'package:boxime_app/ffi/boxime_ffi.dart';
@@ -11,7 +13,10 @@ import 'package:boxime_app/keyboard/boxime_keyboard_view.dart';
 import 'package:boxime_app/keyboard/keyboard_controller.dart';
 import 'package:boxime_app/models/layout.dart';
 import 'package:boxime_app/models/settings.dart';
+import 'package:boxime_app/settings/handwriting_service.dart';
 import 'package:boxime_app/settings/settings_store.dart';
+import 'package:boxime_app/settings/stroke_backend.dart';
+import 'package:boxime_app/settings/voice_service.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
@@ -51,7 +56,14 @@ void main() {
     final editor = SimulatorEditor(() {});
     final bridge = BoximeBridge.open(lexiconPath: lexicon, userDbPath: '${db.path}/user.db');
     expect(bridge, isA<NativeBoximeBridge>());
-    final c = KeyboardController(bridge, editor);
+    final strokes = BoximeHandwritingService(
+      bindPlatform: false,
+      strokeBackend: const NativeStrokeBackend('android/app/src/main/assets/rime'),
+    );
+    final voice = BoximeVoiceService(bindPlatform: false);
+    final c = KeyboardController(bridge, editor, handwritingService: strokes, voiceService: voice);
+    addTearDown(strokes.dispose);
+    addTearDown(voice.dispose);
     Future<void> capture(String name) async {
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull, reason: name);
@@ -131,6 +143,50 @@ void main() {
       await keyboard('symbol', width: 360);
       c.selectChineseSlot(KeyboardKind.handwriting);
       await keyboard('handwriting', width: 390);
+      await tester.tap(find.byKey(const Key('hw_mode_btn')));
+      await tester.pumpAndSettle();
+      Future<void> stroke(Future<void> Function() write) async {
+        await tester.runAsync(() async {
+          await write();
+          final deadline = DateTime.now().add(const Duration(seconds: 3));
+          while (c.handwritingCandidates.isEmpty && DateTime.now().isBefore(deadline)) {
+            await Future<void>.delayed(const Duration(milliseconds: 10));
+          }
+          expect(c.handwritingCandidates, isNotEmpty);
+        });
+        await tester.pumpAndSettle();
+      }
+
+      for (final code in 'SZHS'.split('')) {
+        await stroke(() => tester.tap(find.byKey(Key('hw_stroke_$code'))));
+      }
+      expect(c.handwritingCandidates.first.text, '中');
+      await capture('strokes');
+      c.clearHandwriting();
+      await tester.pumpAndSettle();
+      final origin =
+          tester.getCenter(find.byKey(const Key('handwriting_ink_canvas'))) + const Offset(0, 9);
+      for (final path in const [
+        [Offset(-31, -15), Offset(-30, 15)],
+        [Offset(-31, -15), Offset(0, -16), Offset(31, -17), Offset(30, 15)],
+        [Offset(-30, 14), Offset(30, 13)],
+        [Offset(1, -32), Offset(0, 32)],
+      ]) {
+        await stroke(() async {
+          final gesture = await tester.startGesture(origin + path.first);
+          for (final point in path.skip(1)) {
+            await gesture.moveTo(origin + point);
+          }
+          await gesture.up();
+        });
+      }
+      expect(c.handwritingCandidates.first.text, '中');
+      await capture('drawn_strokes');
+      c.commitHandwritingCandidate(0);
+      c.selectChineseSlot(KeyboardKind.t9);
+      c.openVoiceOverlay();
+      await keyboard('voice_permission', width: 360);
+      c.cancelVoiceOverlay();
       c.selectChineseSlot(KeyboardKind.t9);
       c.setThemeMode(BoximeThemeMode.dark);
       await keyboard('dark', width: 390);
@@ -164,6 +220,44 @@ void main() {
       );
       c.setThemeStyle(ThemeStyle.dynamic);
       await keyboard('large_dynamic', width: 1024, height: 390);
+
+      tester.view.physicalSize = const Size(360, 800);
+      Future<void> page(Widget child) => tester.pumpWidget(
+        RepaintBoundary(
+          key: boundary,
+          child: MaterialApp(
+            debugShowCheckedModeBanner: false,
+            theme: ThemeData(fontFamily: 'Roboto', fontFamilyFallback: const ['Emoji']),
+            home: child,
+          ),
+        ),
+      );
+      await page(VoiceSettingsPage(store: c.settingsStore, service: voice));
+      await capture('voice_settings');
+      const channel = MethodChannel('com.boxime.ime/setup');
+      final messenger = tester.binding.defaultBinaryMessenger;
+      // Only Android's platform hop is replaced. The same SQLite and FFI path handles all writes.
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        expect(call.method, 'personalWords');
+        return c.personalWords(Map<String, dynamic>.from(call.arguments as Map));
+      });
+      for (final (word, code, pinned) in [
+        ('纸箱输入法', 'zhi xiang shu ru fa', true),
+        ('离线语音', 'li xian yu yin', false),
+        ('万象词库', 'wan xiang ci ku', false),
+      ]) {
+        c.personalWords({
+          'action': 'save',
+          'entry': {'word': word, 'code': code, 'pinned': pinned},
+        });
+      }
+      await page(const PersonalWordsPage());
+      await tester.pumpAndSettle();
+      expect(find.text('万象词库'), findsOneWidget);
+      await capture('personal_words');
+      await tester.tap(find.text('纸箱输入法'));
+      await capture('personal_edit');
+      messenger.setMockMethodCallHandler(channel, null);
     } finally {
       await tester.pumpWidget(const SizedBox());
       c.dispose();
