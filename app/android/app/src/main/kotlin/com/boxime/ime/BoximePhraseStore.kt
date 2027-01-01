@@ -11,7 +11,6 @@ import org.json.JSONObject
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
-import java.util.concurrent.Executors
 
 data class PhraseRecord(
     val id: String,
@@ -51,7 +50,6 @@ data class PhraseRecord(
 object BoximePhraseStore {
     const val CHANNEL_NAME = "com.boxime.ime/phrases"
     private const val TAG = "BoximePhrases"
-    private const val FILE_NAME = "boxime_phrases.json"
 
     interface Listener {
         val origin: String
@@ -59,9 +57,9 @@ object BoximePhraseStore {
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val ioExecutor = Executors.newSingleThreadExecutor { r ->
-        Thread(r, "boxime-phrases-io").apply { isDaemon = true }
-    }
+    @Volatile
+    internal var revision = 0L
+        private set
     private val listeners = CopyOnWriteArrayList<Listener>()
     private val items = ArrayList<PhraseRecord>()
 
@@ -69,14 +67,14 @@ object BoximePhraseStore {
     private var initialized = false
 
     @Volatile
-    private var storeFile: File? = null
+    private lateinit var files: BackupFiles
 
     @Synchronized
     fun init(filesDir: File) {
         if (initialized) return
-        val file = File(filesDir, FILE_NAME)
-        storeFile = file
-        if (file.isFile) {
+        files = BackupFiles(filesDir)
+        val file = files.original(BackupFiles.PHRASES)
+        if (file?.isFile == true) {
             loadFromDisk(file)
         } else {
             val now = System.currentTimeMillis()
@@ -160,7 +158,9 @@ object BoximePhraseStore {
 
     private fun broadcast(maps: List<Map<String, Any>>, senderOrigin: String) {
         val snapshot = listeners.toList()
+        val publishedRevision = revision
         val task = Runnable {
+            if (revision != publishedRevision) return@Runnable
             for (listener in snapshot) {
                 if (listener.origin == senderOrigin) continue
                 try {
@@ -186,22 +186,32 @@ object BoximePhraseStore {
         }
     }
 
+    internal fun parseBackup(text: String): List<PhraseRecord> {
+        val arr = JSONArray(text)
+        val ids = mutableSetOf<String>()
+        return List(arr.length()) { i ->
+            val item = requireNotNull(PhraseRecord.fromJson(arr.getJSONObject(i)))
+            require(ids.add(item.id))
+            item
+        }
+    }
+
+    @Synchronized
+    internal fun publishBackup(snapshot: List<PhraseRecord>) {
+        items.clear()
+        items.addAll(snapshot)
+        revision++
+        broadcast(listMaps(), "restore")
+    }
+
     private fun persistAsync(snapshot: List<PhraseRecord>) {
-        val target = storeFile ?: return
-        ioExecutor.execute {
-            val tmp = File(target.parentFile, "$FILE_NAME.tmp")
+        revision++
+        BoximeSettingsStore.ioExecutor.execute {
             try {
                 val arr = JSONArray()
                 for (item in snapshot) arr.put(item.toJson())
-                target.parentFile?.mkdirs()
-                tmp.writeText(arr.toString(), Charsets.UTF_8)
-                if (target.exists()) target.delete()
-                if (!tmp.renameTo(target)) {
-                    target.writeText(arr.toString(), Charsets.UTF_8)
-                    tmp.delete()
-                }
+                files.write(BackupFiles.PHRASES, arr.toString())
             } catch (e: Exception) {
-                tmp.delete()
                 Log.e(TAG, "Failed to persist phrases", e)
             }
         }

@@ -19,7 +19,6 @@ import java.util.concurrent.atomic.AtomicLong
 object BoximeSettingsStore {
     const val CHANNEL_NAME = "com.boxime.ime/settings"
     private const val TAG = "BoximeSettingsStore"
-    private const val FILE_NAME = "boxime_settings.json"
 
     interface Listener {
         val origin: String
@@ -27,7 +26,7 @@ object BoximeSettingsStore {
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val ioExecutor = Executors.newSingleThreadExecutor { runnable ->
+    internal val ioExecutor = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "boxime-settings-io").apply { isDaemon = true }
     }
     private val listeners = CopyOnWriteArrayList<Listener>()
@@ -37,7 +36,7 @@ object BoximeSettingsStore {
     private var initialized = false
 
     @Volatile
-    private var settingsFile: File? = null
+    private lateinit var files: BackupFiles
 
     @Volatile
     private var cachedJson: String? = null
@@ -45,9 +44,13 @@ object BoximeSettingsStore {
     @Synchronized
     fun init(filesDir: File) {
         if (initialized) return
-        val file = File(filesDir, FILE_NAME)
-        settingsFile = file
-        cachedJson = readValidatedFile(file)
+        files = BackupFiles(filesDir)
+        try {
+            files.recover()
+        } catch (_: Exception) {
+            Log.e(TAG, "Restore recovery pending")
+        }
+        cachedJson = files.original(BackupFiles.SETTINGS)?.let(::readValidatedFile)
         if (cachedJson != null) {
             revisionCounter.compareAndSet(0L, 1L)
         }
@@ -84,12 +87,12 @@ object BoximeSettingsStore {
 
     @Synchronized
     fun reset(origin: String): Long {
-        if (cachedJson == null && settingsFile?.exists() != true) {
+        if (cachedJson == null && (!initialized || files.original(BackupFiles.SETTINGS)?.exists() != true)) {
             return revisionCounter.get()
         }
         cachedJson = null
         val nextRev = revisionCounter.incrementAndGet()
-        deleteAsync()
+        persistAsync(null)
         broadcast(null, nextRev, origin)
         return nextRev
     }
@@ -108,6 +111,8 @@ object BoximeSettingsStore {
         addListener(listener)
         channel.setMethodCallHandler { call: MethodCall, result: MethodChannel.Result ->
             when (call.method) {
+                "backupSnapshot" -> result.success(backupSnapshot())
+                "restoreSections" -> restoreSections(call, result)
                 "loadSettings" -> {
                     result.success(
                         mapOf(
@@ -157,34 +162,64 @@ object BoximeSettingsStore {
         }
     }
 
-    private fun persistAsync(json: String) {
-        val target = settingsFile ?: return
+    private fun persistAsync(json: String?) {
+        if (!initialized) return
         ioExecutor.execute {
-            val tmp = File(target.parentFile, "$FILE_NAME.tmp")
             try {
-                target.parentFile?.mkdirs()
-                tmp.writeText(json, Charsets.UTF_8)
-                if (target.exists() && !target.delete()) {
-                    Log.w(TAG, "Could not remove previous settings file before rename")
-                }
-                if (!tmp.renameTo(target)) {
-                    target.writeText(json, Charsets.UTF_8)
-                    tmp.delete()
-                }
+                files.write(BackupFiles.SETTINGS, json)
             } catch (e: Exception) {
-                tmp.delete()
-                Log.e(TAG, "Failed to persist settings atomically", e)
+                Log.e(TAG, "Failed to persist settings", e)
             }
         }
     }
 
-    private fun deleteAsync() {
-        val target = settingsFile ?: return
+    private class StalePreview : Exception()
+
+    @Synchronized
+    private fun backupSnapshot() = synchronized(BoximePhraseStore) {
+        mapOf(
+            "revision" to currentRevision(),
+            "json" to cachedJson,
+            "phraseRevision" to BoximePhraseStore.revision,
+            "phrases" to BoximePhraseStore.listMaps()
+        )
+    }
+
+    private fun restoreSections(call: MethodCall, result: MethodChannel.Result) {
         ioExecutor.execute {
             try {
-                if (target.exists()) target.delete()
-            } catch (e: Exception) {
-                Log.w(TAG, "Failed to delete settings file", e)
+                val json = call.argument<String>("json")
+                val rawPhrases = call.argument<String>("phrases")
+                require(json == null || isValidJsonObject(json))
+                val phrases = rawPhrases?.let(BoximePhraseStore::parseBackup)
+                val expected = call.argument<Number>("revision")?.toLong()
+                val expectedPhrases = call.argument<Number>("phraseRevision")?.toLong()
+                fun checkRevision() {
+                    if (json != null && currentRevision() != expected ||
+                        phrases != null && BoximePhraseStore.revision != expectedPhrases
+                    ) throw StalePreview()
+                }
+
+                checkRevision()
+                files.restore(json, rawPhrases) { commit ->
+                    synchronized(this) {
+                        synchronized(BoximePhraseStore) {
+                            checkRevision()
+                            commit()
+                            // Include the initiating Flutter isolate in the normal live update.
+                            if (json != null) {
+                                cachedJson = json
+                                broadcast(json, revisionCounter.incrementAndGet(), "restore")
+                            }
+                            if (phrases != null) BoximePhraseStore.publishBackup(phrases)
+                        }
+                    }
+                }
+                mainHandler.post { result.success(true) }
+            } catch (_: StalePreview) {
+                mainHandler.post { result.error("STALE", "预览后数据有变化，请重新选择备份", null) }
+            } catch (_: Exception) {
+                mainHandler.post { result.error("RESTORE", "恢复失败，请检查可用空间后重试", null) }
             }
         }
     }
