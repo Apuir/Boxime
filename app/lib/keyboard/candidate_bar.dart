@@ -187,6 +187,36 @@ class _CandidateBarState extends State<CandidateBar> {
   Widget build(BuildContext context) {
     final bh = widget.barHeight;
     final vPad = bh < 48 ? 3.0 : 6.0;
+    if (c.converting) {
+      final choices = c.conversions;
+      return SizedBox(
+        height: bh,
+        child: Row(children: [
+          _ToolIcon(palette: c.palette,
+            icon: c.kind == KeyboardKind.number ? Icons.abc : Icons.pin_outlined,
+            tooltip: c.kind == KeyboardKind.number ? '输入字母' : '输入数字',
+            onTap: () => c.switchLayout(
+              c.kind == KeyboardKind.number ? KeyboardKind.qwerty : KeyboardKind.number,
+              preserveLanguage: true, pushHistory: false,
+            )),
+          Expanded(child: choices.isEmpty
+            ? Text('输入算式、单位、金额或 date', maxLines: 1, overflow: TextOverflow.ellipsis,
+                style: TextStyle(color:c.palette.keyText,fontSize:13))
+            : ListView.separated(scrollDirection: Axis.horizontal,
+                key: ValueKey(choices.last), itemCount:choices.length,
+                separatorBuilder: (_,_) => const SizedBox(width: 6),
+                itemBuilder: (_,i) => TextButton(
+                  onPressed: ()=>c.finishConversion(choices[i]),
+                  child:Text(choices[i],style:TextStyle(
+                    color: c.palette.keyText, fontWeight: i==0?FontWeight.w700:FontWeight.w400,
+                    fontSize:17,
+                  )),
+                ))),
+          _ToolIcon(palette: c.palette, icon: Icons.close_rounded, tooltip: '取消转换',
+              onTap: () => c.finishConversion()),
+        ]),
+      );
+    }
     if (c.passwordField && c.kind != KeyboardKind.symbol && c.kind != KeyboardKind.emoji) {
       return SizedBox(
         height: bh,

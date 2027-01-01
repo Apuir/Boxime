@@ -21,6 +21,11 @@ class ToolVisualSpec {
 ToolVisualSpec describeTool(BoximeToolId tool, KeyboardController c) {
   final b = c.settings.inputBehavior;
   return switch (tool) {
+    BoximeToolId.convert => const ToolVisualSpec(
+        icon: Icons.calculate_outlined,
+        label: '本地转换',
+        tooltip: '算式、单位、金额与日期',
+      ),
     BoximeToolId.incognito => ToolVisualSpec(
         icon: c.settings.incognito ? Icons.shield_rounded : Icons.shield_outlined,
         label: '无痕输入',

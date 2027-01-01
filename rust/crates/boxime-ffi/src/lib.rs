@@ -427,3 +427,19 @@ pub unsafe extern "C" fn boxime_engine_words(
         }
     })
 }
+
+/// # Safety
+/// The argument must point to a readable NUL-terminated JSON request.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn boxime_convert(request: *const c_char) -> *mut c_char {
+    #[derive(serde::Deserialize)]
+    struct Conversion {
+        raw: String,
+        local: [i32; 6],
+    }
+    guard(|| unsafe {
+        let args: Conversion = parse(request)?;
+        let values = boxime_engine::conversion::convert_at(&args.raw, args.local);
+        json(json_value!({"values":values}))
+    })
+}

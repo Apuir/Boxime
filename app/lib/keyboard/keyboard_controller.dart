@@ -140,6 +140,36 @@ class KeyboardController extends ChangeNotifier {
   Timer? _idlePredictionTimer;
   DateTime? _lastShiftTap;
   bool _disposed = false;
+  String? _conversion;
+  bool get converting => _conversion != null;
+  List<String> conversions = const [];
+
+  void finishConversion([String? text]) {
+    _conversion = null;
+    conversions = const [];
+    if (text != null && text.isNotEmpty) editor.commitText(text);
+    switchLayout(baseLayout, preserveLanguage: true, pushHistory: false);
+  }
+
+  void _convertInput(Json key) {
+    final raw = _conversion!;
+    if (key['kind'] == 'enter') {
+      finishConversion(raw);
+      return;
+    }
+    if (key['kind'] == 'backspace') {
+      _conversion = raw.characters.skipLast(1).toString();
+    } else if (key['kind'] == 'clear') {
+      _conversion = '';
+    } else {
+      final next = raw + (literalInput(key) ?? '');
+      if (next.length > 64) return;
+      _conversion = next;
+    }
+    conversions = (bridge as NativeBoximeBridge).convert(_conversion!, DateTime.now());
+    notifyListeners();
+  }
+
   bool _passwordField = false;
   bool _editorPrivate = false;
   bool _hostIncognito = false;
@@ -163,6 +193,8 @@ class KeyboardController extends ChangeNotifier {
   void _beginSession() {
     freezeCandidateOrder();
     _sessionEpoch++;
+    _conversion = null;
+    conversions = const [];
     _noticeTimer?.cancel();
     _statusNotice = null;
     _voiceAllowed = false;
@@ -921,7 +953,8 @@ class KeyboardController extends ChangeNotifier {
     bool giveHapticOnEmpty = true,
   }) async {
     _cancelIdlePredictionTimer();
-    if (snapshot.rawInput.isNotEmpty) {
+    if (converting || snapshot.rawInput.isNotEmpty) {
+      if (converting && _conversion!.isEmpty) return (deleted: false, hasMore: false);
       editor.performHaptic();
       input({'kind': 'backspace'});
       return (deleted: true, hasMore: true);
@@ -982,6 +1015,7 @@ class KeyboardController extends ChangeNotifier {
   }
 
   void setOverlay(KeyboardOverlay next) {
+    if (converting && next != KeyboardOverlay.none) finishConversion();
     if (overlay == next) return;
     if (next == KeyboardOverlay.candidateGrid) freezeCandidateOrder();
     _cancelIdlePredictionTimer();
@@ -1144,6 +1178,10 @@ class KeyboardController extends ChangeNotifier {
   }
 
   void clearEntireInputField() {
+    if (converting) {
+      _convertInput({'kind': 'clear'});
+      return;
+    }
     _cancelIdlePredictionTimer();
     _poll?.cancel();
     _actionCandidateIndex = null;
@@ -1341,6 +1379,16 @@ class KeyboardController extends ChangeNotifier {
   void executeTool(BoximeToolId tool) {
     editor.performHaptic();
     switch (tool) {
+      case BoximeToolId.convert:
+        if (_passwordField || bridge is! NativeBoximeBridge) {
+          showNotice('当前无法使用转换');
+          return;
+        }
+        if (snapshot.rawInput.isNotEmpty) _commitPendingComposing();
+        freezeCandidateOrder();
+        _conversion = '';
+        conversions = const [];
+        switchLayout(KeyboardKind.number, preserveLanguage: true);
       case BoximeToolId.incognito:
         _settingsStore.update((s) => s.copyWith(incognito: !s.incognito), persistImmediately: true);
         setOverlay(KeyboardOverlay.none);
@@ -1690,7 +1738,7 @@ class KeyboardController extends ChangeNotifier {
   }
 
   void moveCursor(int steps) {
-    if (steps == 0) return;
+    if (steps == 0 || converting) return;
     _cancelIdlePredictionTimer();
     if (snapshot.rawInput.isNotEmpty) {
       _flushComposing(commitRawForAscii: english || _chinese == KeyboardKind.qwerty);
@@ -1756,6 +1804,10 @@ class KeyboardController extends ChangeNotifier {
 
   void input(Json key) {
     if (_sessionClosed && editor is ImeHostChannel) return;
+    if (converting) {
+      _convertInput(key);
+      return;
+    }
     _cancelIdlePredictionTimer();
     if (_passwordField || bridge is LiteralBoximeBridge ||
         (english && (_fieldLayout == 'email' || _fieldLayout == 'url'))) {

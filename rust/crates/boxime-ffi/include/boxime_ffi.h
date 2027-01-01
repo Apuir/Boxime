@@ -24,6 +24,7 @@ char *boxime_engine_set_mode(BoximeHandle *handle, const char *mode_json);
 char *boxime_engine_handle_input(BoximeHandle *handle, const char *input_json);
 /* NULL when no refinement is ready. */
 char *boxime_engine_poll_ai(BoximeHandle *handle);
+char *boxime_convert(const char *request);
 char *boxime_engine_words(BoximeHandle *handle, const char *command);
 bool boxime_engine_reset_learning(BoximeHandle *handle);
 bool boxime_engine_update_config(BoximeHandle *handle, const char *config_json);

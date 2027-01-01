@@ -161,6 +161,15 @@ class NativeBoximeBridge implements BoximeBridge {
   late final _setMode=_lib.lookupFunction<_Input,_Input>('boxime_engine_set_mode');
   late final _handleInput=_lib.lookupFunction<_Input,_Input>('boxime_engine_handle_input');
   late final _poll=_lib.lookupFunction<_StringPtr Function(_Handle),_StringPtr Function(_Handle)>('boxime_engine_poll_ai');
+  late final _convert = _lib.lookupFunction<_StringPtr Function(_StringPtr), _StringPtr Function(_StringPtr)>('boxime_convert');
+
+  List<String> convert(String raw, DateTime now) => using((a) {
+    final result = _read(_convert(_json(a, {
+      'raw': raw,
+      'local': [now.year, now.month, now.day, now.hour, now.minute, now.second],
+    })));
+    return (result?['values'] as List?)?.cast<String>() ?? const [];
+  });
   late final _words=_lib.lookupFunction<_Input,_Input>('boxime_engine_words');
   Json manageWords(Json cmd) => using((a) =>
       _read(_words(_handle, _json(a, cmd))) ?? (throw StateError('个人词库不可用')));

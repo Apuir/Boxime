@@ -1,4 +1,5 @@
 //! Frame 0 owns composition. Workers only see immutable requests.
+pub mod conversion;
 mod emoji;
 mod layout;
 mod learning;

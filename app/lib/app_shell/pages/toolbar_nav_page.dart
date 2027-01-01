@@ -9,6 +9,7 @@ class ToolbarNavSettingsPage extends StatelessWidget {
   const ToolbarNavSettingsPage({super.key, required this.store});
 
   static const _toolPool = <BoximeToolId>[
+    BoximeToolId.convert,
     BoximeToolId.incognito,
     BoximeToolId.undo,
     BoximeToolId.redo,
@@ -33,6 +34,7 @@ class ToolbarNavSettingsPage extends StatelessWidget {
   ];
 
   static IconData _toolIcon(BoximeToolId tool) => switch (tool) {
+        BoximeToolId.convert => Icons.calculate_outlined,
         BoximeToolId.incognito => Icons.shield_outlined,
         BoximeToolId.undo => Icons.undo_rounded,
         BoximeToolId.redo => Icons.redo_rounded,

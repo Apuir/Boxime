@@ -33,6 +33,7 @@ class ToolDrawerView extends StatelessWidget {
       BoximeToolId.emojiCandidates,
     ],
     '编辑与效率': [
+      BoximeToolId.convert,
       BoximeToolId.clipboard,
       BoximeToolId.phrases,
       BoximeToolId.textEdit,
@@ -278,6 +279,7 @@ class ToolbarCustomizeView extends StatelessWidget {
 
   static const _customizablePool = <BoximeToolId>[
     BoximeToolId.incognito,
+    BoximeToolId.convert,
     BoximeToolId.undo,
     BoximeToolId.redo,
     BoximeToolId.textEdit,

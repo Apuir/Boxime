@@ -47,6 +47,7 @@ enum KeyboardHorizontalAlign {
 }
 
 enum BoximeToolId {
+  convert('convert', '本地转换', '转换', true),
   incognito('incognito', '无痕输入', '无痕', true),
   undo('undo', '撤销', '撤销', true),
   redo('redo', '重做', '重做', true),
