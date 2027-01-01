@@ -26,6 +26,7 @@ import 'pages/layout_size_page.dart';
 import 'pages/playground_page.dart';
 import 'pages/privacy_page.dart';
 import 'pages/personal_words_page.dart';
+import 'pages/models_page.dart';
 import 'pages/scheme_manager_page.dart';
 import 'pages/sms_code_page.dart';
 import 'pages/toolbar_nav_page.dart';
@@ -396,6 +397,7 @@ class _SettingsHomeScreen extends StatelessWidget {
         ],
         '输入偏好': [
           _SettingsEntry('words', '个人词库', Icons.menu_book_outlined, () => push(const PersonalWordsPage()), keywords: '自造词 简拼 固定 忘记 导出 个人学习'),
+          _SettingsEntry('models', '离线模型', Icons.memory_outlined, () => push(const ModelsPage()), keywords: '离线智能 NPU CPU ONNX 语言模型 导入 回退 卸载'),
           _SettingsEntry(
             'engine',
             '输入与引擎',
@@ -414,7 +416,7 @@ class _SettingsHomeScreen extends StatelessWidget {
               ),
             ),
             summary: _engineSummary(s),
-            keywords: '候选 字号 预测 预编辑 纠错 简拼 词频 重置 联想 模糊音 表情 标点 模型 拼音',
+            keywords: '候选 字号 预测 预编辑 纠错 简拼 词频 重置 联想 模糊音 表情 标点 模型 拼音 双拼 小鹤 自然码 微软 搜狗',
           ),
           _SettingsEntry(
             'feedback',

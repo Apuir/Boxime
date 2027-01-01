@@ -105,7 +105,7 @@ class _ImeState extends State<_ImeSurface> with WidgetsBindingObserver {
       final state = st['state']?.toString() ?? 'idle';
       if (state != 'loading') {
         debugPrint(
-          'BoximeNWP status: state=$state backend=${st['backend']} static_lm=${st['has_static_lm']} error=${st['error']}',
+          'BoximeNWP status: state=$state backend=${st['backend']} static_lm=${st['has_static_lm']}',
         );
         timer.cancel();
       }
@@ -129,6 +129,15 @@ class _ImeState extends State<_ImeSurface> with WidgetsBindingObserver {
           return controller.personalWords(Map<String, dynamic>.from(call.arguments as Map));
         case 'resetLearning':
           return controller.bridge is NativeBoximeBridge && controller.resetUserLearning();
+        case 'applyModels':
+          final bridge = controller.bridge;
+          final disk = call.arguments as Map;
+          final lib = widget.nativeLibDir;
+          return bridge is NativeBoximeBridge && bridge.replaceModels(
+            disk['nwpInstalled'] == true ? disk['nwpDir'] as String? : null,
+            disk['lmPath'] as String?,
+            lib == null ? 'libonnxruntime.so' : '$lib/libonnxruntime.so',
+          );
         case 'aiStatus':
           return controller.bridge.aiStatus();
         case 'resetSession':

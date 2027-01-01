@@ -25,6 +25,18 @@ class MainActivity : FlutterActivity() {
     }
 
     private val documents = LocalDocuments(this)
+    private val packages by lazy { ModelPackages(File(filesDir, "model/managed")) }
+
+    private fun modelOperation(result: MethodChannel.Result, operation: () -> Unit) {
+        kotlin.concurrent.thread(name = "boxime-model-files") {
+            val outcome = runCatching { operation() }
+            runOnUiThread {
+                outcome.fold({ result.success(true) }, {
+                    result.error("MODEL", "操作失败，请检查模型完整性和可用空间", null)
+                })
+            }
+        }
+    }
     private val bindings = mutableListOf<AutoCloseable>()
     private var pendingSmsPermissionResult: MethodChannel.Result? = null
     private var pendingAudioPermissionResult: MethodChannel.Result? = null
@@ -57,7 +69,9 @@ class MainActivity : FlutterActivity() {
 
     private fun nwpDiskStatus(): Map<String, Any?> {
         val ext = getExternalFilesDir(null)
+        val current = packages.current()
         val dirs = listOfNotNull(
+            current,
             ext?.let { File(it, "model/ctx") },
             File(filesDir, "model/ctx"),
             ext?.let { File(it, "model/nwp") },
@@ -65,11 +79,13 @@ class MainActivity : FlutterActivity() {
         )
         val modelDir = dirs.firstOrNull { File(it, "manifest.json").isFile }
         val lmFile = listOfNotNull(
+            current?.let { File(it, "daily.bxlm") },
             ext?.let { File(it, "model/ctx/daily.bxlm") },
             ext?.let { File(it, "model/nwp/daily.bxlm") },
             ext?.let { File(it, "daily.bxlm") },
             File(filesDir, "model/ctx/daily.bxlm"),
             File(filesDir, "model/nwp/daily.bxlm"),
+            File(filesDir, "daily.bxlm"),
             File(filesDir, "boxime.bxlm"),
         ).firstOrNull { it.isFile && it.length() > 0L }
         val modelBytes = modelDir?.listFiles()?.filter { it.isFile }?.sumOf { it.length() } ?: 0L
@@ -79,6 +95,7 @@ class MainActivity : FlutterActivity() {
             "nwpBytes" to modelBytes,
             "lmInstalled" to (lmFile != null),
             "lmBytes" to (lmFile?.length() ?: 0L),
+            "lmPath" to lmFile?.absolutePath,
         )
     }
 
@@ -102,6 +119,7 @@ class MainActivity : FlutterActivity() {
         bindings += BoximeHandwritingManager.attachChannel(messenger)
         bindings += BoximeVoiceManager.attachChannel(messenger, this)
         bindings += BoximeSchemeManager.attachChannel(
+            documents = documents,
             messenger = messenger,
             activityProvider = { this },
             onRequestPickFile = { res ->
@@ -128,7 +146,19 @@ class MainActivity : FlutterActivity() {
                 when (call.method) {
                     "writeBackup" -> documents.backup(call.arguments as String, result)
                     "readBackup" -> documents.backup(null, result)
-                    "personalWords", "resetLearning", "aiStatus" -> {
+                    "modelStatus" -> kotlin.concurrent.thread(name = "boxime-model-status") {
+                        val state = runCatching { nwpDiskStatus() + packages.status() }
+                        runOnUiThread {
+                            state.fold(result::success) { result.error("MODEL", "读取模型目录失败", null) }
+                        }
+                    }
+                    "importModel" -> documents.pick(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), result) {
+                        packages.importTree(applicationContext, it)
+                        true
+                    }
+                    "rollbackModel" -> modelOperation(result) { packages.rollback() }
+                    "uninstallModel" -> modelOperation(result) { packages.uninstall() }
+                    "personalWords", "resetLearning", "aiStatus", "applyModels" -> {
                         // Application prewarms this isolate even while the IME view is stopped.
                         val ime = FlutterEngineCache.getInstance().get(BoximeApplication.IME_ENGINE)
                         if (ime == null) result.error("UNAVAILABLE", "输入引擎未启动", null)

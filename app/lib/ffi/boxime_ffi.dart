@@ -61,6 +61,18 @@ abstract interface class BoximeBridge {
             '/sdcard/Android/data/com.boxime.ime/files',
           ])
         : null;
+    String? managed;
+    if (androidDir != null) {
+      final root = '$androidDir/model/managed';
+      try {
+        final id = File('$root/active').readAsLinesSync().firstOrNull;
+        if (id != null && RegExp(r'^slot-[a-f0-9-]{36}$').hasMatch(id)) {
+          managed = '$root/$id';
+        }
+      } on FileSystemException {
+        // Existing installations may only have the legacy external folders.
+      }
+    }
     final resolvedLexicon = lexiconPath ??
         (Platform.isLinux
             ? _findFile(['../bench/work/wanxiang.bxlex', 'bench/work/wanxiang.bxlex'])
@@ -72,6 +84,7 @@ abstract interface class BoximeBridge {
         (Platform.isLinux
             ? _findFile(['../bench/work/boxime.bxlm', 'bench/work/boxime.bxlm'])
             : _findFile([
+                if (managed != null) '$managed/daily.bxlm',
                 if (androidExtDir != null) '$androidExtDir/model/ctx/daily.bxlm',
                 if (androidExtDir != null) '$androidExtDir/model/nwp/daily.bxlm',
                 if (androidExtDir != null) '$androidExtDir/daily.bxlm',
@@ -83,6 +96,7 @@ abstract interface class BoximeBridge {
     final resolvedUserDb = userDbPath ?? (androidDir != null ? '$androidDir/user_lm.db' : null);
     final resolvedNwpDir = nwpModelDir ??
         _findDir([
+          if (managed != null && File('$managed/manifest.json').existsSync()) managed,
           if (androidExtDir != null && File('$androidExtDir/model/ctx/manifest.json').existsSync())
             '$androidExtDir/model/ctx',
           if (androidDir != null && File('$androidDir/model/ctx/manifest.json').existsSync())
@@ -110,7 +124,7 @@ abstract interface class BoximeBridge {
         final bridge = NativeBoximeBridge(
           DynamicLibrary.open(path),
           lexiconPath: resolvedLexicon,
-          lmPath: resolvedLm,
+          lmPath: Platform.isAndroid ? null : resolvedLm,
           userDbPath: resolvedUserDb,
         );
         if (emojiMapPath != null &&
@@ -118,7 +132,9 @@ abstract interface class BoximeBridge {
             FileSystemEntity.typeSync(emojiMapPath) != FileSystemEntityType.notFound) {
           bridge.reloadLexicon(emojiMapPath: emojiMapPath);
         }
-        if (resolvedNwpDir != null) {
+        if (Platform.isAndroid && (resolvedNwpDir != null || resolvedLm != null)) {
+          bridge.replaceModels(resolvedNwpDir, resolvedLm, resolvedOrtLib);
+        } else if (resolvedNwpDir != null) {
           bridge.attachAi(resolvedNwpDir, ortLibPath: resolvedOrtLib);
         }
         return bridge;
@@ -209,11 +225,11 @@ class NativeBoximeBridge implements BoximeBridge {
 
   _StringPtr _json(Arena arena,Object value)=>jsonEncode(value).toNativeUtf8(allocator:arena);
 
-  Json? _read(_StringPtr ptr){
+  Json? _read(_StringPtr ptr, {bool status = false}){
     if(ptr==nullptr) return null;
     try {
       final result=jsonDecode(ptr.toDartString()) as Json?;
-      if(result?['error']!=null) throw StateError(result!['error'].toString());
+      if(!status && result?['error']!=null) throw StateError(result!['error'].toString());
       return result;
     } finally {
       _free(ptr);
@@ -305,8 +321,17 @@ class NativeBoximeBridge implements BoximeBridge {
         modelDir.toNativeUtf8(allocator: a),
         ortLibPath == null ? nullptr : ortLibPath.toNativeUtf8(allocator: a),
       ));
+  late final _replaceModels = _lib.lookupFunction<
+      Bool Function(_Handle, _StringPtr, _StringPtr, _StringPtr),
+      bool Function(_Handle, _StringPtr, _StringPtr, _StringPtr)>('boxime_engine_replace_models');
+
+  bool replaceModels(String? model, String? lm, String? ort) => using((a) {
+    _StringPtr path(String? path) => path == null ? nullptr : path.toNativeUtf8(allocator: a);
+    return _replaceModels(_handle, path(model), path(lm), path(ort));
+  });
+
   @override
-  Json aiStatus() => _read(_aiStatus(_handle)) ?? const {'state': 'idle', 'backend': ''};
+  Json aiStatus() => _read(_aiStatus(_handle), status: true) ?? const {'state': 'error'};
   @override
   KeyboardSpec layout(KeyboardKind kind,LayoutPreferences prefs,{bool halfWidth=false})=>using((a)=>
     KeyboardSpec.fromJson(_read(_layout(_json(a,kind.name),_json(a,prefs),
