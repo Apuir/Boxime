@@ -11,11 +11,7 @@ class VoiceSettingsPage extends StatefulWidget {
   final BoximeSettingsStore store;
   final BoximeVoiceService service;
 
-  const VoiceSettingsPage({
-    super.key,
-    required this.store,
-    required this.service,
-  });
+  const VoiceSettingsPage({super.key, required this.store, required this.service});
 
   @override
   State<VoiceSettingsPage> createState() => _VoiceSettingsPageState();
@@ -32,17 +28,35 @@ class _VoiceSettingsPageState extends State<VoiceSettingsPage> {
 
   String _formatBytes(int bytes) {
     if (bytes <= 0) return '0 B';
-    if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KB';
-    return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+    if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KiB';
+    return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MiB';
   }
 
   Future<void> _requestMicPermission() async {
     try {
       await _setupChannel.invokeMethod<bool>('requestAudioPermission');
     } on MissingPluginException {
-      // Ignore in headless tests.
+      await widget.service.requestPermission();
+    } on PlatformException {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('请在系统设置中授予麦克风权限')));
     }
     await widget.service.refreshStatus();
+  }
+
+  Future<void> _delete() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('删除离线语音模型？'),
+        content: const Text('仅删除由 Boxime 安装的语音模型，保留本地压缩包和手动放置的文件。'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context), child: const Text('取消')),
+          TextButton(onPressed: () => Navigator.pop(context, true), child: const Text('删除')),
+        ],
+      ),
+    );
+    if (confirmed == true && mounted) await widget.service.deleteModel();
   }
 
   @override
@@ -63,7 +77,7 @@ class _VoiceSettingsPageState extends State<VoiceSettingsPage> {
           body: ListView(
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
             children: [
-              _Title('权限与离线语音模型（Sherpa-ONNX）'),
+              _Title('麦克风与中英双语模型'),
               Card(
                 child: Column(
                   children: [
@@ -87,17 +101,28 @@ class _VoiceSettingsPageState extends State<VoiceSettingsPage> {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            status.modelReady
-                                ? '离线模型已就绪 (${_formatBytes(status.diskBytes)})'
-                                : status.downloading
-                                    ? '正在下载 ${(status.downloadProgress * 100).round()}%…'
-                                    : '未安装离线语音模型',
+                            status.downloading
+                                ? '正在处理模型 ${(status.downloadProgress * 100).round()}%…'
+                                : status.modelReady
+                                ? '${status.managed ? '已校验安装包' : '已发现手动安装的模型'}（${_formatBytes(status.diskBytes)}）'
+                                : '未安装离线语音模型',
                             style: const TextStyle(fontWeight: FontWeight.w700),
                           ),
-                          if (status.error != null || status.modelDir.isNotEmpty) ...[
+                          if (!status.downloading && !status.managed) ...[
+                            const SizedBox(height: 8),
+                            const Text(
+                              '下载约 488 MiB，安装时需至少 700 MiB 可用空间。也可在其他设备下载以下 Sherpa-ONNX 官方包，复制到手机后导入。',
+                            ),
+                            const SizedBox(height: 6),
+                            const Text(
+                              'https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-streaming-zipformer-bilingual-zh-en-2023-02-20.tar.bz2',
+                              style: TextStyle(fontSize: 12),
+                            ),
+                          ],
+                          if (widget.service.lastError != null || status.modelDir.isNotEmpty) ...[
                             const SizedBox(height: 4),
                             Text(
-                              status.error ?? status.modelDir,
+                              widget.service.lastError ?? status.modelDir,
                               style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant),
                             ),
                           ],
@@ -109,7 +134,7 @@ class _VoiceSettingsPageState extends State<VoiceSettingsPage> {
                               spacing: 8,
                               runSpacing: 8,
                               children: [
-                                if (!status.modelReady)
+                                if (!status.managed)
                                   FilledButton.icon(
                                     key: const Key('voice_settings_download_btn'),
                                     onPressed: () => unawaited(widget.service.downloadModel()),
@@ -117,14 +142,20 @@ class _VoiceSettingsPageState extends State<VoiceSettingsPage> {
                                     label: const Text('下载离线模型'),
                                   ),
                                 OutlinedButton.icon(
+                                  key: const Key('voice_settings_import_btn'),
+                                  onPressed: widget.service.importModel,
+                                  icon: const Icon(Icons.folder_open_rounded, size: 18),
+                                  label: const Text('导入本地包'),
+                                ),
+                                OutlinedButton.icon(
                                   onPressed: () => unawaited(widget.service.refreshStatus()),
                                   icon: const Icon(Icons.refresh_rounded, size: 18),
                                   label: const Text('重新检测'),
                                 ),
-                                if (status.modelReady)
+                                if (status.managed)
                                   OutlinedButton.icon(
                                     style: OutlinedButton.styleFrom(foregroundColor: cs.error),
-                                    onPressed: () => unawaited(widget.service.deleteModel()),
+                                    onPressed: _delete,
                                     icon: const Icon(Icons.delete_outline_rounded, size: 18),
                                     label: const Text('删除模型'),
                                   ),
@@ -165,9 +196,9 @@ class _VoiceSettingsPageState extends State<VoiceSettingsPage> {
                       SwitchListTile.adaptive(
                         contentPadding: EdgeInsets.zero,
                         title: const Text('静音自动停止'),
+                        subtitle: const Text('关闭后可连续说话。语音面板中按住麦克风说话，松开上屏，上滑取消。'),
                         value: v.autoStopOnSilence,
-                        onChanged: (val) =>
-                            updateVoice((c) => c.copyWith(autoStopOnSilence: val)),
+                        onChanged: (val) => updateVoice((c) => c.copyWith(autoStopOnSilence: val)),
                       ),
                       Row(
                         children: [
@@ -182,8 +213,7 @@ class _VoiceSettingsPageState extends State<VoiceSettingsPage> {
                         max: 6000,
                         divisions: 9,
                         onChanged: v.autoStopOnSilence
-                            ? (val) =>
-                                updateVoice((c) => c.copyWith(silenceTimeoutMs: val.round()))
+                            ? (val) => updateVoice((c) => c.copyWith(silenceTimeoutMs: val.round()))
                             : null,
                       ),
                     ],

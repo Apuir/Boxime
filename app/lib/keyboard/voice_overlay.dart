@@ -16,22 +16,46 @@ class VoiceOverlayView extends StatefulWidget {
   State<VoiceOverlayView> createState() => _VoiceOverlayViewState();
 }
 
-class _VoiceOverlayViewState extends State<VoiceOverlayView> with SingleTickerProviderStateMixin {
+class _VoiceOverlayViewState extends State<VoiceOverlayView>
+    with SingleTickerProviderStateMixin, WidgetsBindingObserver {
   late final AnimationController _phase;
 
   KeyboardController get c => widget.controller;
+  bool _hold = false;
+  bool _cancel = false;
+
+  void _syncAnimation() {
+    if (c.voiceService.isListening) {
+      if (!_phase.isAnimating) _phase.repeat();
+    } else {
+      _phase.stop();
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed && c.voiceService.pending) {
+      c.cancelVoiceOverlay();
+    }
+  }
 
   @override
   void initState() {
     super.initState();
-    _phase = AnimationController(vsync: this, duration: const Duration(milliseconds: 1400))
-      ..repeat();
+    _phase = AnimationController(vsync: this, duration: const Duration(milliseconds: 1400));
+    WidgetsBinding.instance.addObserver(this);
+    c.voiceService.addListener(_syncAnimation);
     unawaited(_bootstrap());
   }
 
   Future<void> _bootstrap() async {
+    final epoch = c.sessionEpoch;
     final status = await c.voiceService.refreshStatus();
-    if (!mounted) return;
+    if (!mounted ||
+        epoch != c.sessionEpoch ||
+        c.passwordField ||
+        c.overlay != KeyboardOverlay.voiceOverlay)
+      return;
     if (status.permissionGranted && status.modelReady && !status.listening) {
       await c.voiceService.startListening(c.settings.voice);
     }
@@ -39,6 +63,8 @@ class _VoiceOverlayViewState extends State<VoiceOverlayView> with SingleTickerPr
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    c.voiceService.removeListener(_syncAnimation);
     _phase.dispose();
     super.dispose();
   }
@@ -50,6 +76,7 @@ class _VoiceOverlayViewState extends State<VoiceOverlayView> with SingleTickerPr
     final status = vs.status;
     final listening = status.listening;
     final partial = vs.partialText;
+    final busy = vs.pending && !listening || vs.finishing;
 
     return Padding(
       key: const Key('voice_overlay_panel'),
@@ -67,14 +94,14 @@ class _VoiceOverlayViewState extends State<VoiceOverlayView> with SingleTickerPr
                 onAction: () => unawaited(vs.requestPermission()),
               ),
             )
-          else if (!status.modelReady)
+          else if (!status.modelReady || status.downloading)
             Expanded(
               child: _buildGuidanceCard(
                 icon: Icons.downloading_rounded,
-                title: status.downloading ? '正在下载离线语音模型…' : '尚未安装 Sherpa-ONNX 离线语音模型',
+                title: status.downloading ? '正在安装离线语音模型…' : '尚未安装 Sherpa-ONNX 离线语音模型',
                 subtitle: status.downloading
-                    ? '已完成 ${(status.downloadProgress * 100).round()}%（下载并解压约 85 MB）'
-                    : (vs.lastError ?? '可一键下载，或将模型推送到 model/speech/ 目录。'),
+                    ? '已完成 ${(status.downloadProgress * 100).round()}%'
+                    : (vs.lastError ?? '下载约 488 MiB，也可在语音设置中导入本地模型包。'),
                 actionLabel: status.downloading ? null : '下载离线语音模型',
                 actionKey: const Key('voice_download_model_btn'),
                 progress: status.downloading ? status.downloadProgress : null,
@@ -82,7 +109,6 @@ class _VoiceOverlayViewState extends State<VoiceOverlayView> with SingleTickerPr
               ),
             )
           else ...[
-            // Live streaming transcript area
             Expanded(
               flex: 4,
               child: Container(
@@ -108,7 +134,17 @@ class _VoiceOverlayViewState extends State<VoiceOverlayView> with SingleTickerPr
                         ),
                         const SizedBox(width: 6),
                         Text(
-                          listening ? '正在聆听…' : '语音已暂停',
+                          _cancel
+                              ? '松开取消'
+                              : _hold
+                              ? '松开上屏 · 上滑取消'
+                              : vs.finishing
+                              ? '正在整理文字…'
+                              : listening
+                              ? '正在聆听…'
+                              : vs.pending
+                              ? '准备录音…'
+                              : '录音已停止',
                           style: TextStyle(
                             color: listening ? p.accent : p.hintText,
                             fontSize: 12,
@@ -116,14 +152,20 @@ class _VoiceOverlayViewState extends State<VoiceOverlayView> with SingleTickerPr
                           ),
                         ),
                         const Spacer(),
-                        if (partial.isNotEmpty)
+                        if (partial.isNotEmpty && !_hold && !vs.pending)
+                          InkWell(
+                            key: const Key('voice_delete_last_btn'),
+                            onTap: vs.deleteLastCharacter,
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(horizontal: 8),
+                              child: Icon(Icons.backspace_outlined, color: p.hintText, size: 18),
+                            ),
+                          ),
+                        if (partial.isNotEmpty && !_hold)
                           GestureDetector(
                             key: const Key('voice_clear_text_btn'),
                             onTap: vs.clearPartialText,
-                            child: Text(
-                              '清空',
-                              style: TextStyle(color: p.hintText, fontSize: 12),
-                            ),
+                            child: Text('清空', style: TextStyle(color: p.hintText, fontSize: 12)),
                           ),
                       ],
                     ),
@@ -132,9 +174,7 @@ class _VoiceOverlayViewState extends State<VoiceOverlayView> with SingleTickerPr
                       child: SingleChildScrollView(
                         reverse: true,
                         child: Text(
-                          partial.isNotEmpty
-                              ? partial
-                              : (vs.lastError ?? '请直接说话，识别结果将实时显示并支持一键上屏'),
+                          vs.lastError ?? (partial.isNotEmpty ? partial : '轻点暂停可修改文字，点完成上屏。'),
                           style: TextStyle(
                             color: partial.isNotEmpty ? p.keyText : p.hintText,
                             fontSize: partial.isNotEmpty ? 15.5 : 13,
@@ -148,29 +188,33 @@ class _VoiceOverlayViewState extends State<VoiceOverlayView> with SingleTickerPr
               ),
             ),
             const SizedBox(height: 8),
-            // Real-time waveform / spectrum visualizer
-            SizedBox(
-              height: 44,
-              width: double.infinity,
-              child: AnimatedBuilder(
-                animation: _phase,
-                builder: (_, _) => CustomPaint(
-                  painter: _VoiceVisualizerPainter(
-                    style: c.settings.voice.visualStyle,
-                    rms: listening ? vs.rms : 0.0,
-                    bands: listening ? vs.bands : const [0, 0, 0, 0, 0, 0, 0, 0],
-                    phase: _phase.value * 2 * math.pi,
-                    color: p.accent,
-                    idleColor: p.hintText.withValues(alpha: 0.35),
+            Flexible(
+              flex: 2,
+              child: SizedBox(
+                height: 42,
+                width: double.infinity,
+                child: AnimatedBuilder(
+                  animation: _phase,
+                  builder: (_, _) => CustomPaint(
+                    painter: _VoiceVisualizerPainter(
+                      style: c.settings.voice.visualStyle,
+                      rms: listening ? vs.rms : 0.0,
+                      bands: listening ? vs.bands : const [0, 0, 0, 0, 0, 0, 0, 0],
+                      phase: _phase.value * 2 * math.pi,
+                      color: p.accent,
+                      idleColor: p.hintText.withValues(alpha: 0.35),
+                    ),
                   ),
                 ),
               ),
             ),
             const SizedBox(height: 6),
-            // Action row: Cancel / Primary Mic Toggle / Commit & Close
             Row(
               children: [
                 OutlinedButton(
+                  style: OutlinedButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                  ),
                   key: const Key('voice_cancel_btn'),
                   onPressed: () {
                     c.editor.performHaptic();
@@ -180,32 +224,81 @@ class _VoiceOverlayViewState extends State<VoiceOverlayView> with SingleTickerPr
                 ),
                 const SizedBox(width: 8),
                 Expanded(
-                  child: FilledButton.icon(
-                    key: const Key('voice_toggle_listen_btn'),
-                    style: FilledButton.styleFrom(
-                      backgroundColor: listening ? p.accent : p.functionKeyBg,
-                      foregroundColor: listening ? p.accentText : p.keyText,
-                      padding: const EdgeInsets.symmetric(vertical: 10),
-                    ),
-                    onPressed: () {
-                      c.editor.performHaptic();
-                      if (listening) {
-                        unawaited(vs.stopListening(commit: true));
+                  child: GestureDetector(
+                    onLongPressStart: busy
+                        ? null
+                        : (_) {
+                            setState(() {
+                              _hold = true;
+                              _cancel = false;
+                            });
+                            if (!listening) {
+                              unawaited(
+                                vs.startListening(
+                                  c.settings.voice.copyWith(autoStopOnSilence: false),
+                                ),
+                              );
+                            }
+                          },
+                    onLongPressMoveUpdate: (event) {
+                      final cancel = event.offsetFromOrigin.dy < -40;
+                      if (_cancel != cancel) setState(() => _cancel = cancel);
+                    },
+                    onLongPressCancel: () {
+                      if (!_hold) return;
+                      setState(() {
+                        _hold = false;
+                        _cancel = false;
+                      });
+                      c.cancelVoiceOverlay();
+                    },
+                    onLongPressEnd: (_) {
+                      if (!_hold) return;
+                      final cancel = _cancel;
+                      setState(() {
+                        _hold = false;
+                        _cancel = false;
+                      });
+                      if (cancel) {
+                        c.cancelVoiceOverlay();
                       } else {
-                        unawaited(vs.startListening(c.settings.voice));
+                        unawaited(vs.stopListening());
                       }
                     },
-                    icon: Icon(listening ? Icons.stop_rounded : Icons.mic_rounded, size: 20),
-                    label: Text(listening ? '说完上屏' : '继续说话'),
+                    child: FilledButton.icon(
+                      key: const Key('voice_toggle_listen_btn'),
+                      style: FilledButton.styleFrom(
+                        backgroundColor: listening ? p.accent : p.functionKeyBg,
+                        foregroundColor: listening ? p.accentText : p.keyText,
+                        padding: const EdgeInsets.symmetric(vertical: 9),
+                      ),
+                      onPressed: busy
+                          ? null
+                          : () {
+                              c.editor.performHaptic();
+                              if (listening) {
+                                unawaited(vs.stopListening(review: true));
+                              } else {
+                                unawaited(vs.startListening(c.settings.voice));
+                              }
+                            },
+                      icon: Icon(listening ? Icons.pause_rounded : Icons.mic_rounded, size: 18),
+                      label: Text(listening ? '暂停' : '继续说话', maxLines: 1),
+                    ),
                   ),
                 ),
                 const SizedBox(width: 8),
                 FilledButton.tonal(
                   key: const Key('voice_done_btn'),
-                  onPressed: () {
-                    c.editor.performHaptic();
-                    c.finishVoiceOverlay();
-                  },
+                  style: FilledButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                  ),
+                  onPressed: busy
+                      ? null
+                      : () {
+                          c.editor.performHaptic();
+                          c.finishVoiceOverlay();
+                        },
                   child: const Text('完成'),
                 ),
               ],
@@ -253,7 +346,7 @@ class _VoiceOverlayViewState extends State<VoiceOverlayView> with SingleTickerPr
                 textAlign: TextAlign.center,
               ),
               const SizedBox(height: 10),
-              if (progress != null)
+              if (progress != null) ...[
                 ClipRRect(
                   borderRadius: BorderRadius.circular(4),
                   child: LinearProgressIndicator(
@@ -261,20 +354,14 @@ class _VoiceOverlayViewState extends State<VoiceOverlayView> with SingleTickerPr
                     minHeight: 6,
                     color: p.accent,
                   ),
-                )
-              else if (actionLabel != null)
+                ),
+                TextButton(onPressed: c.cancelVoiceOverlay, child: const Text('返回键盘')),
+              ] else if (actionLabel != null)
                 Wrap(
                   spacing: 8,
                   children: [
-                    FilledButton(
-                      key: actionKey,
-                      onPressed: onAction,
-                      child: Text(actionLabel),
-                    ),
-                    OutlinedButton(
-                      onPressed: c.cancelVoiceOverlay,
-                      child: const Text('返回'),
-                    ),
+                    FilledButton(key: actionKey, onPressed: onAction, child: Text(actionLabel)),
+                    OutlinedButton(onPressed: c.cancelVoiceOverlay, child: const Text('返回')),
                   ],
                 ),
             ],
@@ -320,7 +407,11 @@ class _VoiceVisualizerPainter extends CustomPainter {
         final h = math.max(5.0, size.height * amp);
         paint.color = bandVal > 0.02 ? color : idleColor;
         final rect = RRect.fromRectAndRadius(
-          Rect.fromCenter(center: Offset(startX + i * (barW + gap) + barW / 2, midY), width: barW, height: h),
+          Rect.fromCenter(
+            center: Offset(startX + i * (barW + gap) + barW / 2, midY),
+            width: barW,
+            height: h,
+          ),
           Radius.circular(barW / 2),
         );
         canvas.drawRRect(rect, paint);
@@ -339,7 +430,8 @@ class _VoiceVisualizerPainter extends CustomPainter {
     for (var x = 0.0; x <= size.width; x += 3.0) {
       final norm = x / size.width;
       final env = math.sin(norm * math.pi);
-      final y = midY +
+      final y =
+          midY +
           env *
               amp *
               (0.7 * math.sin(norm * 4 * math.pi + phase) +

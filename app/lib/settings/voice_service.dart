@@ -1,6 +1,6 @@
 import 'dart:async';
 
-import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter/services.dart';
 
 import '../models/settings.dart';
@@ -9,6 +9,7 @@ import '../models/settings.dart';
 class VoiceModelStatus {
   final bool permissionGranted;
   final bool modelReady;
+  final bool managed;
   final bool downloading;
   final double downloadProgress;
   final bool listening;
@@ -20,6 +21,7 @@ class VoiceModelStatus {
   const VoiceModelStatus({
     this.permissionGranted = false,
     this.modelReady = false,
+    this.managed = false,
     this.downloading = false,
     this.downloadProgress = 0.0,
     this.listening = false,
@@ -34,6 +36,7 @@ class VoiceModelStatus {
     return VoiceModelStatus(
       permissionGranted: map['permissionGranted'] as bool? ?? false,
       modelReady: map['modelReady'] as bool? ?? false,
+      managed: map['managed'] as bool? ?? false,
       downloading: map['downloading'] as bool? ?? false,
       downloadProgress: (map['downloadProgress'] as num?)?.toDouble() ?? 0.0,
       listening: map['listening'] as bool? ?? false,
@@ -43,29 +46,47 @@ class VoiceModelStatus {
       error: map['error']?.toString(),
     );
   }
+
+  VoiceModelStatus withRecording(bool value) => VoiceModelStatus(
+    permissionGranted: permissionGranted,
+    modelReady: modelReady,
+    managed: managed,
+    downloading: downloading,
+    downloadProgress: downloadProgress,
+    listening: value,
+    modelDir: modelDir,
+    diskBytes: diskBytes,
+    provider: provider,
+    error: error,
+  );
 }
 
-/// Bridges Sherpa-ONNX offline streaming voice recognition and live waveform/spectrum telemetry.
 class BoximeVoiceService extends ChangeNotifier {
-  static const MethodChannel _channel = MethodChannel('com.boxime.ime/voice');
-
+  static const _channel = MethodChannel('com.boxime.ime/voice');
+  static const _quiet = <double>[0, 0, 0, 0, 0, 0, 0, 0];
+  // The playground and settings pages share one messenger. Only the owner gets text.
+  static final _clients = <BoximeVoiceService>{};
+  static int _serial = 0;
   final bool _bindPlatform;
   VoiceModelStatus _status;
+  int? _session;
+  bool _disposed = false;
+  bool _review = false;
+  bool _finishing = false;
+  String _prefix = '';
   double _rms = 0.0;
-  List<double> _bands = const [0, 0, 0, 0, 0, 0, 0, 0];
+  List<double> _bands = _quiet;
   String _partialText = '';
   String? _lastError;
   ValueChanged<String>? onFinalText;
   VoidCallback? onCancelled;
-  bool _disposed = false;
 
-  BoximeVoiceService({
-    bool bindPlatform = true,
-    VoiceModelStatus? initialStatus,
-  })  : _bindPlatform = bindPlatform,
-        _status = initialStatus ?? const VoiceModelStatus() {
+  BoximeVoiceService({bool bindPlatform = true, VoiceModelStatus? initialStatus})
+    : _bindPlatform = bindPlatform,
+      _status = initialStatus ?? const VoiceModelStatus() {
     if (_bindPlatform) {
-      _channel.setMethodCallHandler(_handlePlatformCall);
+      if (_clients.isEmpty) _channel.setMethodCallHandler(_dispatch);
+      _clients.add(this);
     }
   }
 
@@ -75,180 +96,182 @@ class BoximeVoiceService extends ChangeNotifier {
   String get partialText => _partialText;
   String? get lastError => _lastError ?? _status.error;
   bool get isListening => _status.listening;
+  bool get pending => _session != null;
+  bool get finishing => _finishing;
 
-  Future<void> _handlePlatformCall(MethodCall call) async {
-    if (_disposed) return;
-    if (call.method == 'voiceStatusChanged' && call.arguments is Map) {
-      _status = VoiceModelStatus.fromMap(call.arguments as Map<Object?, Object?>);
-      if (!_status.listening) {
-        _rms = 0.0;
-        _bands = const [0, 0, 0, 0, 0, 0, 0, 0];
-      }
-      notifyListeners();
-    } else if (call.method == 'voiceEvent' && call.arguments is Map) {
-      final map = call.arguments as Map<Object?, Object?>;
-      switch (map['type']?.toString()) {
-        case 'started':
-          _lastError = null;
-          _partialText = '';
-          notifyListeners();
-        case 'level':
-          _rms = (map['rms'] as num?)?.toDouble() ?? 0.0;
-          final rawBands = map['bands'];
-          if (rawBands is List && rawBands.length == 8) {
-            _bands = [for (final v in rawBands) (v as num).toDouble()];
-          }
-          notifyListeners();
-        case 'partial':
-          _partialText = map['text']?.toString() ?? '';
-          notifyListeners();
-        case 'final':
-          final text = (map['text']?.toString() ?? '').trim();
-          _partialText = text;
-          _rms = 0.0;
-          _bands = const [0, 0, 0, 0, 0, 0, 0, 0];
-          notifyListeners();
-          if (text.isNotEmpty) {
-            onFinalText?.call(text);
-          }
-        case 'cancelled':
-          _partialText = '';
-          _rms = 0.0;
-          _bands = const [0, 0, 0, 0, 0, 0, 0, 0];
-          notifyListeners();
-          onCancelled?.call();
-        case 'error':
-          _lastError = map['message']?.toString() ?? '语音识别出错';
-          _rms = 0.0;
-          notifyListeners();
+  static Future<void> _dispatch(MethodCall call) async {
+    final map = call.arguments;
+    if (map is! Map) return;
+    for (final client in _clients.toList()) {
+      if (client._disposed) continue;
+      if (call.method == 'voiceStatusChanged') {
+        client._update(VoiceModelStatus.fromMap(map));
+      } else if (call.method == 'voiceEvent' &&
+          client._session != null &&
+          client._session == map['session']) {
+        client._event(map);
       }
     }
+  }
+
+  void _update(VoiceModelStatus status) {
+    _status = status.withRecording(pending && status.listening);
+    if (!_status.listening) {
+      _rms = 0;
+      _bands = _quiet;
+    }
+    if (!_disposed) notifyListeners();
+  }
+
+  void _end() {
+    _session = null;
+    _prefix = '';
+    _finishing = false;
+    _update(_status);
+  }
+
+  void _event(Map<Object?, Object?> map) {
+    switch (map['type']) {
+      case 'started':
+        _update(_status.withRecording(true));
+      case 'level':
+        _rms = (map['rms'] as num?)?.toDouble() ?? 0.0;
+        final raw = map['bands'];
+        if (raw is List && raw.length == 8) {
+          _bands = [for (final v in raw) (v as num).toDouble()];
+        }
+        notifyListeners();
+      case 'partial':
+        _partialText = _prefix + (map['text']?.toString() ?? '');
+        notifyListeners();
+      case 'final':
+        final text = (_prefix + (map['text']?.toString() ?? '')).trim();
+        _partialText = text;
+        if (text.isEmpty) _lastError = '没有听清，请再说一次';
+        final commit = !_review;
+        _end();
+        if (!_disposed && text.isNotEmpty && commit && _partialText == text) {
+          onFinalText?.call(text);
+        }
+      case 'cancelled':
+        _partialText = '';
+        _end();
+        onCancelled?.call();
+      case 'error':
+        _lastError = map['message']?.toString() ?? '语音识别出错';
+        _partialText = _prefix;
+        _end();
+    }
+  }
+
+  Future<void> _command(String method) async {
+    if (_disposed) return;
+    if (!_bindPlatform) {
+      if (method != 'getStatus') {
+        _lastError = '当前环境没有可用的离线语音服务';
+        notifyListeners();
+      }
+      return;
+    }
+    _lastError = null;
+    try {
+      final raw = await _channel.invokeMethod<Object?>(method);
+      if (!_disposed && raw is Map) _update(VoiceModelStatus.fromMap(raw));
+    } on MissingPluginException {
+      _lastError = '当前环境没有可用的离线语音服务';
+    } on PlatformException catch (e) {
+      _lastError = e.message ?? '语音服务暂时不可用，请重试';
+    }
+    if (!_disposed && _lastError != null) notifyListeners();
   }
 
   Future<VoiceModelStatus> refreshStatus() async {
-    if (!_bindPlatform) return _status;
-    try {
-      final raw = await _channel.invokeMethod<Map<Object?, Object?>>('getStatus');
-      if (!_disposed && raw != null) {
-        _status = VoiceModelStatus.fromMap(raw);
-        notifyListeners();
-      }
-    } on MissingPluginException {
-      // Ignore in headless tests.
-    } catch (_) {}
+    await _command('getStatus');
     return _status;
   }
 
-  Future<void> requestPermission() async {
-    if (!_bindPlatform) return;
-    try {
-      await _channel.invokeMethod<void>('requestPermission');
-    } on MissingPluginException {
-      // Ignore in headless tests.
-    } catch (_) {}
-  }
-
-  Future<void> downloadModel() async {
-    if (!_bindPlatform) {
-      _status = VoiceModelStatus(
-        permissionGranted: _status.permissionGranted,
-        modelReady: true,
-        diskBytes: 85 * 1024 * 1024,
-        provider: 'sherpa-onnx',
-      );
-      notifyListeners();
-      return;
-    }
-    try {
-      final raw = await _channel.invokeMethod<Map<Object?, Object?>>('downloadModel');
-      if (!_disposed && raw != null) {
-        _status = VoiceModelStatus.fromMap(raw);
-        notifyListeners();
-      }
-    } on MissingPluginException {
-      // Ignore in headless tests.
-    } catch (_) {}
-  }
-
-  Future<void> deleteModel() async {
-    if (!_bindPlatform) {
-      _status = VoiceModelStatus(permissionGranted: _status.permissionGranted, modelReady: false);
-      notifyListeners();
-      return;
-    }
-    try {
-      final raw = await _channel.invokeMethod<Map<Object?, Object?>>('deleteModel');
-      if (!_disposed && raw != null) {
-        _status = VoiceModelStatus.fromMap(raw);
-        notifyListeners();
-      }
-    } on MissingPluginException {
-      // Ignore in headless tests.
-    } catch (_) {}
-  }
+  Future<void> requestPermission() => _command('requestPermission');
+  Future<void> downloadModel() => _command('downloadModel');
+  Future<void> importModel() => _command('importModel');
+  Future<void> deleteModel() => _command('deleteModel');
 
   Future<bool> startListening(VoiceSettings settings) async {
-    _partialText = '';
+    if (_disposed ||
+        pending ||
+        _status.downloading ||
+        !_status.permissionGranted ||
+        !_status.modelReady)
+      return false;
+    _prefix = _partialText;
     _lastError = null;
+    _review = false;
+    final id = _session = ++_serial;
     if (!_bindPlatform) {
-      _status = VoiceModelStatus(
-        permissionGranted: _status.permissionGranted,
-        modelReady: _status.modelReady,
-        listening: _status.permissionGranted && _status.modelReady,
-        provider: _status.provider,
-      );
-      notifyListeners();
-      return _status.listening;
+      _event(const {'type': 'started'});
+      return true;
     }
+    notifyListeners();
     try {
-      final started = await _channel.invokeMethod<bool>('startListening', {
+      final accepted = await _channel.invokeMethod<bool>('startListening', {
+        'session': id,
         'silenceTimeoutMs': settings.silenceTimeoutMs,
         'autoStopOnSilence': settings.autoStopOnSilence,
         'autoPunctuation': settings.autoPunctuation,
       });
-      await refreshStatus();
-      return started ?? false;
+      if (accepted == true) return _session == id;
     } on MissingPluginException {
-      return false;
-    } catch (e) {
-      _lastError = '$e';
-      notifyListeners();
-      return false;
+      if (_session == id) _lastError = '语音服务不可用';
+    } on PlatformException catch (e) {
+      if (_session == id) _lastError = e.message;
     }
+    if (_session == id) {
+      _lastError ??= '无法打开麦克风，请重试';
+      _end();
+    }
+    return false;
   }
 
-  Future<void> stopListening({bool commit = true}) async {
+  Future<void> stopListening({bool commit = true, bool review = false}) async {
+    final id = _session;
+    if (id == null || (commit && _finishing)) return;
+    _review = review;
+    if (!commit) {
+      // Invalidate first. A queued native final may arrive before the stop acknowledgement.
+      _partialText = '';
+      _end();
+    } else {
+      _finishing = true;
+      if (!_disposed) notifyListeners();
+    }
     if (!_bindPlatform) {
-      final pending = _partialText.trim();
-      _status = VoiceModelStatus(
-        permissionGranted: _status.permissionGranted,
-        modelReady: _status.modelReady,
-        listening: false,
-        provider: _status.provider,
-      );
-      _rms = 0.0;
-      notifyListeners();
-      if (commit && pending.isNotEmpty) {
-        onFinalText?.call(pending);
-      } else if (!commit) {
-        _partialText = '';
-        onCancelled?.call();
-      }
+      if (commit) _event({'type': 'final', 'text': _partialText.substring(_prefix.length)});
       return;
     }
     try {
-      await _channel.invokeMethod<void>('stopListening', {'commit': commit});
+      await _channel.invokeMethod<void>('stopListening', {'commit': commit, 'session': id});
     } on MissingPluginException {
-      // Ignore in headless tests.
-    } catch (_) {}
+      if (_session == id) _end();
+    } on PlatformException {
+      if (_session == id) {
+        _lastError = '语音服务连接中断';
+        _end();
+      }
+    }
   }
 
   void clearPartialText() {
+    if (pending) unawaited(stopListening(commit: false));
+    if (_partialText.isEmpty) return;
     _partialText = '';
+    if (!_disposed) notifyListeners();
+  }
+
+  void deleteLastCharacter() {
+    if (pending || _partialText.isEmpty) return;
+    _partialText = _partialText.characters.skipLast(1).toString();
     notifyListeners();
   }
 
-  /// Test helper to inject simulated partial speech text in widget tests.
   @visibleForTesting
   void debugEmitPartial(String text, {double rms = 0.5}) {
     _partialText = text;
@@ -260,8 +283,10 @@ class BoximeVoiceService extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    unawaited(stopListening(commit: false));
     if (_bindPlatform) {
-      _channel.setMethodCallHandler(null);
+      _clients.remove(this);
+      if (_clients.isEmpty) _channel.setMethodCallHandler(null);
     }
     super.dispose();
   }

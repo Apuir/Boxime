@@ -10,7 +10,9 @@ import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.os.Handler
 import android.os.Looper
-import android.util.Log
+import android.app.Activity
+import android.media.AudioManager
+import android.os.SystemClock
 import androidx.core.content.ContextCompat
 import com.k2fsa.sherpa.onnx.EndpointConfig
 import com.k2fsa.sherpa.onnx.EndpointRule
@@ -22,35 +24,24 @@ import com.k2fsa.sherpa.onnx.OnlineTransducerModelConfig
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
-import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
-import org.apache.commons.compress.compressors.bzip2.BZip2CompressorInputStream
-import java.io.BufferedInputStream
 import java.io.File
-import java.io.FileInputStream
-import java.io.FileOutputStream
+import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.Executors
-import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.ln1p
 import kotlin.math.min
 import kotlin.math.sqrt
 
-/**
- * Offline streaming ASR manager powered by Sherpa-ONNX Zipformer Transducer.
- * Model files are strictly checked on disk (never cached falsely) and live under
- * `<externalFilesDir>/model/speech/` or `<filesDir>/model/speech/`.
- */
 object BoximeVoiceManager {
-    private const val TAG = "BoximeVoice"
     private const val CHANNEL_NAME = "com.boxime.ime/voice"
     private const val SAMPLE_RATE = 16000
+    private const val REQUEST_IMPORT = 0x5350
     private const val MODEL_ARCHIVE_URL =
-        "https://github.com/k2fsa/sherpa-onnx/releases/download/asr-models/" +
-            "sherpa-onnx-streaming-zipformer-bilingual-zh-en-2023-02-20.tar.bz2"
+        "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/" + SpeechModelStore.ARCHIVE_NAME
 
     private data class ResolvedSpeechModel(
         val dir: File,
@@ -59,82 +50,74 @@ object BoximeVoiceManager {
         val decoder: File,
         val joiner: File,
         val totalBytes: Long,
+        val managed: Boolean,
     )
 
+    private class Capture(val owner: MethodChannel, val id: Long) {
+        @Volatile var stop = false
+        @Volatile var cancel = false
+        @Volatile var recording = false
+    }
+
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val ioWorker = Executors.newSingleThreadExecutor { r ->
-        Thread(r, "boxime-voice-io").apply { isDaemon = true }
+    // Model loads, replacement, stream decoding and native releases must never overlap.
+    private val worker = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "boxime-voice").apply { isDaemon = true }
     }
     private val channels = CopyOnWriteArraySet<MethodChannel>()
+    private lateinit var appContext: Context
+    private val store by lazy { SpeechModelStore(File(appContext.filesDir, "model/speech-managed")) }
 
-    @Volatile
-    private var appContext: Context? = null
-
-    @Volatile
     private var recognizer: OnlineRecognizer? = null
-
-    @Volatile
     private var loadedModelDir: String? = null
-
-    @Volatile
-    private var downloading: Boolean = false
-
-    @Volatile
-    private var downloadProgress: Double = 0.0
-
-    @Volatile
-    private var lastError: String? = null
-
-    private val listening = AtomicBoolean(false)
-    private val commitOnStop = AtomicBoolean(true)
-
-    @Volatile
-    private var recordThread: Thread? = null
+    @Volatile private var model: ResolvedSpeechModel? = null
+    @Volatile private var downloading = false
+    @Volatile private var downloadProgress = 0.0
+    @Volatile private var lastError: String? = null
+    @Volatile private var active: Capture? = null
 
     fun init(context: Context) {
-        if (appContext != null) return
+        if (::appContext.isInitialized) return
         appContext = context.applicationContext
     }
 
-    fun hasAudioPermission(context: Context? = appContext): Boolean {
-        val ctx = context ?: return false
-        return ContextCompat.checkSelfPermission(
-            ctx,
-            Manifest.permission.RECORD_AUDIO
-        ) == PackageManager.PERMISSION_GRANTED
-    }
+    fun hasAudioPermission(context: Context = appContext): Boolean =
+        ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
 
-    fun attachChannel(messenger: BinaryMessenger): AutoCloseable {
+    fun attachChannel(messenger: BinaryMessenger, activity: Activity? = null): AutoCloseable {
         val channel = MethodChannel(messenger, CHANNEL_NAME)
         channels.add(channel)
-        channel.setMethodCallHandler { call, result -> handleCall(call, result) }
+        channel.setMethodCallHandler { call, result -> handleCall(call, result, channel, activity) }
         return AutoCloseable {
+            if (active?.owner === channel) stopListening(commit = false)
             channels.remove(channel)
             channel.setMethodCallHandler(null)
         }
     }
 
     fun notifyPermissionChanged() {
+        if (!hasAudioPermission()) stopListening(commit = false)
         broadcastStatus()
     }
 
-    private fun primaryModelDir(): File {
-        val ctx = checkNotNull(appContext)
-        val base = ctx.getExternalFilesDir(null) ?: ctx.filesDir
-        return File(base, "model/speech")
+    fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?): Boolean {
+        if (requestCode != REQUEST_IMPORT) return false
+        val uri = data?.data
+        if (resultCode == Activity.RESULT_OK && uri != null) {
+            changeModel {
+                checkNotNull(appContext.contentResolver.openInputStream(uri)).use { install(it) }
+            }
+        }
+        return true
     }
 
     private fun candidateModelDirs(): List<File> {
-        val ctx = appContext ?: return emptyList()
-        val roots = ArrayList<File>(4)
-        ctx.getExternalFilesDir(null)?.let { roots.add(File(it, "model/speech")) }
-        roots.add(File(ctx.filesDir, "model/speech"))
-        val expanded = ArrayList<File>(6)
-        for (root in roots) {
+        val expanded = arrayListOf(store.current())
+        for (base in listOfNotNull(appContext.getExternalFilesDir(null), appContext.filesDir)) {
+            val root = File(base, "model/speech")
             expanded.add(root)
-            if (root.isDirectory) {
-                root.listFiles()?.filter { it.isDirectory }?.forEach { expanded.add(it) }
-            }
+            root.listFiles()?.filterTo(expanded) { it.isDirectory }
         }
         return expanded
     }
@@ -150,7 +133,7 @@ object BoximeVoiceManager {
     }
 
     private fun probeModelOnDisk(): ResolvedSpeechModel? {
-        for (dir in candidateModelDirs()) {
+        for ((index, dir) in candidateModelDirs().withIndex()) {
             if (!dir.isDirectory) continue
             val files = dir.listFiles() ?: continue
             val tokens = files.firstOrNull {
@@ -160,20 +143,31 @@ object BoximeVoiceManager {
             val decoder = pickModelFile(files, "decoder") ?: continue
             val joiner = pickModelFile(files, "joiner") ?: continue
             val total = tokens.length() + encoder.length() + decoder.length() + joiner.length()
-            return ResolvedSpeechModel(dir, tokens, encoder, decoder, joiner, total)
+            return ResolvedSpeechModel(dir, tokens, encoder, decoder, joiner, total, index == 0)
         }
         return null
     }
 
-    fun statusMap(): Map<String, Any?> {
-        val found = probeModelOnDisk()
+    private fun refreshModel() {
+        model = try {
+            probeModelOnDisk()
+        } catch (_: Exception) {
+            lastError = "无法读取语音模型，请检查存储空间"
+            null
+        }
+    }
+
+    private fun statusMap(channel: MethodChannel): Map<String, Any?> {
+        val found = model
+        val session = active
         return mapOf(
             "permissionGranted" to hasAudioPermission(),
             "modelReady" to (found != null),
+            "managed" to (found?.managed == true),
             "downloading" to downloading,
             "downloadProgress" to downloadProgress,
-            "listening" to listening.get(),
-            "modelDir" to (found?.dir?.absolutePath ?: primaryModelDir().absolutePath),
+            "listening" to (session?.owner === channel && session.recording),
+            "modelDir" to (found?.dir?.absolutePath ?: ""),
             "diskBytes" to (found?.totalBytes ?: 0L),
             "provider" to if (found != null) "sherpa-onnx" else "",
             "error" to lastError,
@@ -181,170 +175,138 @@ object BoximeVoiceManager {
     }
 
     private fun broadcastStatus() {
-        val map = statusMap()
         mainHandler.post {
-            for (ch in channels) {
-                try {
-                    ch.invokeMethod("voiceStatusChanged", map)
-                } catch (_: Exception) {
-                }
+            for (channel in channels) channel.invokeMethod("voiceStatusChanged", statusMap(channel))
+        }
+    }
+
+    private fun emit(session: Capture, event: Map<String, Any?>) {
+        // The settings engine must never receive IME transcription or microphone data.
+        mainHandler.post {
+            if (active === session && !session.cancel && session.owner in channels) {
+                session.owner.invokeMethod("voiceEvent", event + ("session" to session.id))
             }
         }
     }
 
-    private fun broadcastEvent(event: Map<String, Any?>) {
-        mainHandler.post {
-            for (ch in channels) {
-                try {
-                    ch.invokeMethod("voiceEvent", event)
-                } catch (_: Exception) {
-                }
-            }
-        }
-    }
-
-    private fun handleCall(call: MethodCall, result: MethodChannel.Result) {
+    private fun handleCall(
+        call: MethodCall, result: MethodChannel.Result, channel: MethodChannel, activity: Activity?,
+    ) {
         when (call.method) {
-            "getStatus" -> result.success(statusMap())
+            "getStatus" -> {
+                if (active != null || downloading) return result.success(statusMap(channel))
+                worker.execute {
+                    refreshModel()
+                    mainHandler.post { result.success(statusMap(channel)) }
+                }
+            }
             "requestPermission" -> {
-                val ctx = appContext
-                if (ctx != null && !hasAudioPermission(ctx)) {
-                    val intent = Intent(ctx, MainActivity::class.java).apply {
+                if (!hasAudioPermission()) {
+                    val intent = Intent(appContext, MainActivity::class.java).apply {
                         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
                         putExtra(MainActivity.EXTRA_ACTION, MainActivity.ACTION_REQUEST_AUDIO_PERMISSION)
                     }
-                    ctx.startActivity(intent)
+                    appContext.startActivity(intent)
                 }
                 result.success(hasAudioPermission())
             }
-            "downloadModel" -> {
-                startModelDownload()
-                result.success(statusMap())
-            }
-            "deleteModel" -> {
-                stopListening(commit = false)
-                ioWorker.execute {
-                    releaseRecognizer()
-                    for (dir in candidateModelDirs()) {
-                        if (dir.exists()) {
-                            dir.deleteRecursively()
-                        }
-                    }
-                    lastError = null
-                    broadcastStatus()
-                    mainHandler.post { result.success(statusMap()) }
+            "importModel" -> {
+                if (activity == null || downloading) {
+                    return result.error("unavailable", "请在语音设置中选择模型包", null)
+                }
+                val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                    type = "*/*"
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                }
+                try {
+                    @Suppress("DEPRECATION")
+                    activity.startActivityForResult(intent, REQUEST_IMPORT)
+                    result.success(null)
+                } catch (_: Exception) {
+                    result.error("picker", "无法打开系统文件选择器", null)
                 }
             }
+            "downloadModel" -> {
+                changeModel {
+                    val connection = URL(MODEL_ARCHIVE_URL).openConnection() as HttpURLConnection
+                    try {
+                        connection.connectTimeout = 15_000
+                        connection.readTimeout = 30_000
+                        check(connection.responseCode == HttpURLConnection.HTTP_OK)
+                        connection.inputStream.buffered().use { install(it) }
+                    } finally {
+                        connection.disconnect()
+                    }
+                }
+                result.success(statusMap(channel))
+            }
+            "deleteModel" -> {
+                changeModel { store.delete() }
+                result.success(statusMap(channel))
+            }
             "startListening" -> {
+                val id = call.argument<Number>("session")?.toLong()
+                    ?: return result.error("session", "语音会话已过期", null)
                 val silenceMs = (call.argument<Number>("silenceTimeoutMs")?.toLong() ?: 2500L)
                     .coerceIn(1000L, 10000L)
                 val autoStop = call.argument<Boolean>("autoStopOnSilence") ?: true
                 val autoPunct = call.argument<Boolean>("autoPunctuation") ?: true
-                startListening(silenceMs, autoStop, autoPunct)
-                result.success(listening.get())
+                if (downloading || active?.stop == false || !hasAudioPermission()) {
+                    return result.error("busy", "请检查麦克风权限并等待模型安装完成", null)
+                }
+                val session = Capture(channel, id)
+                active = session
+                lastError = null
+                worker.execute { capture(session, silenceMs, autoStop, autoPunct) }
+                result.success(true)
             }
             "stopListening" -> {
-                val commit = call.argument<Boolean>("commit") ?: true
-                stopListening(commit = commit)
+                val session = active
+                val id = call.argument<Number>("session")?.toLong()
+                if (session?.owner === channel && session.id == id) {
+                    stopListening(commit = call.argument<Boolean>("commit") == true)
+                }
                 result.success(null)
             }
             else -> result.notImplemented()
         }
     }
 
-    private fun startModelDownload() {
+    private fun changeModel(action: () -> Unit) {
         if (downloading) return
         downloading = true
         downloadProgress = 0.0
         lastError = null
+        stopListening(commit = false)
         broadcastStatus()
-        ioWorker.execute {
-            val targetDir = primaryModelDir()
-            val tmpArchive = File(targetDir.parentFile ?: targetDir, "speech_model.tmp.tar.bz2")
+        worker.execute {
             try {
-                targetDir.mkdirs()
-                val conn = (URL(MODEL_ARCHIVE_URL).openConnection() as HttpURLConnection).apply {
-                    connectTimeout = 15000
-                    readTimeout = 30000
-                    instanceFollowRedirects = true
-                }
-                conn.connect()
-                if (conn.responseCode !in 200..299) {
-                    throw IllegalStateException("HTTP ${conn.responseCode}")
-                }
-                val contentLen = conn.contentLengthLong.coerceAtLeast(1L)
-                var readTotal = 0L
-                var lastEmit = 0L
-                conn.inputStream.use { input ->
-                    FileOutputStream(tmpArchive).use { out ->
-                        val buf = ByteArray(64 * 1024)
-                        while (true) {
-                            val n = input.read(buf)
-                            if (n <= 0) break
-                            out.write(buf, 0, n)
-                            readTotal += n
-                            val now = System.currentTimeMillis()
-                            if (now - lastEmit >= 250L) {
-                                lastEmit = now
-                                downloadProgress = (readTotal.toDouble() / contentLen).coerceIn(0.0, 0.85)
-                                broadcastStatus()
-                            }
-                        }
-                    }
-                }
-                downloadProgress = 0.88
-                broadcastStatus()
-
-                // Extract only required runtime files (tokens.txt + int8 transducer weights).
-                val staging = File(targetDir.parentFile ?: targetDir, "speech_staging")
-                if (staging.exists()) staging.deleteRecursively()
-                staging.mkdirs()
-                FileInputStream(tmpArchive).use { fis ->
-                    BufferedInputStream(fis, 64 * 1024).use { bis ->
-                        BZip2CompressorInputStream(bis).use { bzis ->
-                            TarArchiveInputStream(bzis).use { tis ->
-                                while (true) {
-                                    val entry = tis.nextEntry ?: break
-                                    if (entry.isDirectory) continue
-                                    val baseName = File(entry.name).name
-                                    val keep = baseName.equals("tokens.txt", ignoreCase = true) ||
-                                        (baseName.endsWith(".onnx", ignoreCase = true) &&
-                                            baseName.contains("int8", ignoreCase = true))
-                                    if (!keep) continue
-                                    val outFile = File(staging, baseName)
-                                    FileOutputStream(outFile).use { fos ->
-                                        tis.copyTo(fos, 64 * 1024)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                if (targetDir.exists()) targetDir.deleteRecursively()
-                if (!staging.renameTo(targetDir)) {
-                    staging.copyRecursively(targetDir, overwrite = true)
-                    staging.deleteRecursively()
-                }
-                tmpArchive.delete()
                 releaseRecognizer()
-                val verified = probeModelOnDisk()
-                if (verified == null) {
-                    throw IllegalStateException("模型文件解压不完整")
-                }
-                downloadProgress = 1.0
-                lastError = null
-            } catch (e: Exception) {
-                Log.e(TAG, "Speech model download failed", e)
-                tmpArchive.delete()
-                lastError = e.localizedMessage ?: "语音模型下载失败"
+                action()
+            } catch (_: InvalidSpeechModel) {
+                lastError = "模型校验失败，请选择完整的官方中英双语包"
+            } catch (_: Exception) {
+                lastError = "语音模型操作失败，请检查网络、文件权限和可用空间"
             } finally {
+                refreshModel()
                 downloading = false
                 broadcastStatus()
             }
         }
     }
 
-    @Synchronized
+    private fun install(input: InputStream) {
+        var lastEmit = 0L
+        store.install(input) { progress ->
+            downloadProgress = progress
+            val now = SystemClock.elapsedRealtime()
+            if (now - lastEmit > 250L) {
+                lastEmit = now
+                broadcastStatus()
+            }
+        }
+    }
+
     private fun ensureRecognizer(model: ResolvedSpeechModel): OnlineRecognizer {
         val current = recognizer
         if (current != null && loadedModelDir == model.dir.absolutePath) {
@@ -378,7 +340,6 @@ object BoximeVoiceManager {
         }
     }
 
-    @Synchronized
     private fun releaseRecognizer() {
         try {
             recognizer?.release()
@@ -389,157 +350,155 @@ object BoximeVoiceManager {
     }
 
     @SuppressLint("MissingPermission")
-    private fun startListening(
+    private fun capture(
+        session: Capture,
         silenceTimeoutMs: Long,
         autoStopOnSilence: Boolean,
         autoPunctuation: Boolean,
     ) {
-        if (listening.get()) return
-        if (!hasAudioPermission()) {
-            lastError = "未授予麦克风权限"
-            broadcastEvent(mapOf("type" to "error", "code" to "permission_denied", "message" to lastError))
-            broadcastStatus()
-            return
-        }
-        val model = probeModelOnDisk()
-        if (model == null) {
-            lastError = "尚未安装离线语音模型"
-            broadcastEvent(mapOf("type" to "error", "code" to "model_missing", "message" to lastError))
-            broadcastStatus()
-            return
-        }
-
-        lastError = null
-        commitOnStop.set(true)
-        listening.set(true)
-        broadcastStatus()
-
-        recordThread = Thread({
-            var recorder: AudioRecord? = null
-            var stream: com.k2fsa.sherpa.onnx.OnlineStream? = null
-            val committedSegments = StringBuilder()
-            var currentSegment = ""
-            try {
-                val rec = ensureRecognizer(model)
-                stream = rec.createStream("")
-                val minBuf = AudioRecord.getMinBufferSize(
-                    SAMPLE_RATE,
-                    AudioFormat.CHANNEL_IN_MONO,
-                    AudioFormat.ENCODING_PCM_16BIT
-                ).coerceAtLeast(SAMPLE_RATE / 5)
-                recorder = AudioRecord(
-                    MediaRecorder.AudioSource.VOICE_RECOGNITION,
-                    SAMPLE_RATE,
-                    AudioFormat.CHANNEL_IN_MONO,
-                    AudioFormat.ENCODING_PCM_16BIT,
-                    minBuf * 2
-                )
-                if (recorder.state != AudioRecord.STATE_INITIALIZED) {
-                    throw IllegalStateException("麦克风初始化失败")
-                }
-                recorder.startRecording()
-                broadcastEvent(mapOf("type" to "started"))
-
-                val frameLen = 640 // 40ms @ 16kHz
-                val pcm = ShortArray(frameLen)
-                val floats = FloatArray(frameLen)
-                var lastSpeechMs = System.currentTimeMillis()
-                var heardAnySpeech = false
-                var lastEmittedText = ""
-
-                while (listening.get()) {
-                    val n = recorder.read(pcm, 0, frameLen)
-                    if (n <= 0) continue
-                    var sumSq = 0.0
-                    for (i in 0 until n) {
-                        val v = pcm[i] / 32768.0f
-                        floats[i] = v
-                        sumSq += v * v
-                    }
-                    val rms = sqrt(sumSq / n).toFloat()
-                    val level = (ln1p((rms * 18.0).coerceAtLeast(0.0)) / ln1p(18.0))
-                        .toFloat()
-                        .coerceIn(0f, 1f)
-                    val bands = computeSpectrumBands(floats, n)
-                    broadcastEvent(mapOf("type" to "level", "rms" to level.toDouble(), "bands" to bands))
-
-                    val now = System.currentTimeMillis()
-                    if (rms > 0.015f) {
-                        lastSpeechMs = now
-                        heardAnySpeech = true
-                    }
-
-                    val chunk = if (n == frameLen) floats else floats.copyOf(n)
-                    stream.acceptWaveform(chunk, SAMPLE_RATE)
-                    while (rec.isReady(stream)) {
-                        rec.decode(stream)
-                    }
-                    val rawSeg = rec.getResult(stream).text.trim()
-                    currentSegment = rawSeg
-                    if (rec.isEndpoint(stream)) {
-                        if (rawSeg.isNotEmpty()) {
-                            appendSegment(committedSegments, rawSeg, autoPunctuation, isFinal = false)
-                            currentSegment = ""
-                        }
-                        rec.reset(stream)
-                    }
-
-                    val preview = buildCombinedText(committedSegments, currentSegment)
-                    if (preview != lastEmittedText) {
-                        lastEmittedText = preview
-                        broadcastEvent(mapOf("type" to "partial", "text" to preview))
-                    }
-
-                    if (autoStopOnSilence && heardAnySpeech && now - lastSpeechMs >= silenceTimeoutMs) {
-                        listening.set(false)
-                        break
-                    }
-                }
-
-                // Flush tail frames when stopping normally.
-                if (commitOnStop.get()) {
-                    stream.inputFinished()
-                    while (rec.isReady(stream)) {
-                        rec.decode(stream)
-                    }
-                    val tail = rec.getResult(stream).text.trim()
-                    if (tail.isNotEmpty()) {
-                        appendSegment(committedSegments, tail, autoPunctuation, isFinal = true)
-                    }
-                    val finalText = committedSegments.toString().trim()
-                    broadcastEvent(mapOf("type" to "final", "text" to finalText))
-                } else {
-                    broadcastEvent(mapOf("type" to "cancelled"))
-                }
-            } catch (e: Exception) {
-                Log.e(TAG, "Voice recognition error", e)
-                lastError = e.localizedMessage ?: "语音识别出错"
-                broadcastEvent(mapOf("type" to "error", "code" to "runtime", "message" to lastError))
-            } finally {
-                listening.set(false)
-                try {
-                    recorder?.stop()
-                } catch (_: Exception) {
-                }
-                try {
-                    recorder?.release()
-                } catch (_: Exception) {
-                }
-                try {
-                    stream?.release()
-                } catch (_: Exception) {
-                }
-                broadcastStatus()
+        var recorder: AudioRecord? = null
+        var stream: com.k2fsa.sherpa.onnx.OnlineStream? = null
+        val committedSegments = StringBuilder()
+        var currentSegment: String
+        var terminal = false
+        var failure = "语音模型不可用，请重新检测或导入"
+        try {
+            if (session.stop) return
+            refreshModel()
+            val rec = ensureRecognizer(checkNotNull(model))
+            stream = rec.createStream("")
+            if (session.stop) return
+            failure = "麦克风不可用，请检查权限或稍后重试"
+            val audio = checkNotNull(appContext.getSystemService(AudioManager::class.java))
+            check(hasAudioPermission() && audio.mode == AudioManager.MODE_NORMAL)
+            val minBuf = AudioRecord.getMinBufferSize(
+                SAMPLE_RATE,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT
+            ).coerceAtLeast(SAMPLE_RATE / 5)
+            recorder = AudioRecord(
+                MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                SAMPLE_RATE,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT,
+                minBuf * 2
+            )
+            if (recorder.state != AudioRecord.STATE_INITIALIZED) {
+                throw IllegalStateException("麦克风初始化失败")
             }
-        }, "boxime-voice-rec").also {
-            it.isDaemon = true
-            it.start()
+            if (session.stop) return
+            recorder.startRecording()
+            check(recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING)
+            session.recording = true
+            emit(session, mapOf("type" to "started"))
+            broadcastStatus()
+
+            val frameLen = 640 // 40ms @ 16kHz
+            val pcm = ShortArray(frameLen)
+            val floats = FloatArray(frameLen)
+            var lastSpeechMs = SystemClock.elapsedRealtime()
+            var heardAnySpeech = false
+            var lastEmittedText = ""
+
+            while (!session.stop) {
+                if (audio.mode != AudioManager.MODE_NORMAL || !hasAudioPermission()) {
+                    failure = "通话或权限变化已中断录音"
+                    error(failure)
+                }
+                val n = recorder.read(pcm, 0, frameLen)
+                if (session.stop) break
+                check(n > 0)
+                var sumSq = 0.0
+                for (i in 0 until n) {
+                    val v = pcm[i] / 32768.0f
+                    floats[i] = v
+                    sumSq += v * v
+                }
+                val rms = sqrt(sumSq / n).toFloat()
+                val level = (ln1p((rms * 18.0).coerceAtLeast(0.0)) / ln1p(18.0))
+                    .toFloat()
+                    .coerceIn(0f, 1f)
+                val bands = computeSpectrumBands(floats, n)
+                emit(session, mapOf("type" to "level", "rms" to level.toDouble(), "bands" to bands))
+
+                val now = SystemClock.elapsedRealtime()
+                if (rms > 0.015f) {
+                    lastSpeechMs = now
+                    heardAnySpeech = true
+                }
+
+                val chunk = if (n == frameLen) floats else floats.copyOf(n)
+                stream.acceptWaveform(chunk, SAMPLE_RATE)
+                while (!session.cancel && rec.isReady(stream)) {
+                    rec.decode(stream)
+                }
+                val rawSeg = rec.getResult(stream).text.trim()
+                currentSegment = rawSeg
+                if (rec.isEndpoint(stream)) {
+                    if (rawSeg.isNotEmpty()) {
+                        appendSegment(committedSegments, rawSeg, autoPunctuation, isFinal = false)
+                        currentSegment = ""
+                    }
+                    rec.reset(stream)
+                }
+
+                val preview = buildCombinedText(committedSegments, currentSegment)
+                if (preview != lastEmittedText) {
+                    lastEmittedText = preview
+                    emit(session, mapOf("type" to "partial", "text" to preview))
+                }
+
+                val timeout = if (heardAnySpeech) silenceTimeoutMs else 10_000L
+                if (autoStopOnSilence && now - lastSpeechMs >= timeout) break
+            }
+
+            recorder.stop()
+            session.recording = false
+            broadcastStatus()
+            if (!session.cancel) {
+                stream.inputFinished()
+                while (!session.cancel && rec.isReady(stream)) rec.decode(stream)
+                val tail = rec.getResult(stream).text.trim()
+                if (tail.isNotEmpty()) {
+                    appendSegment(committedSegments, tail, autoPunctuation, isFinal = true)
+                }
+                terminal = true
+                emit(session, mapOf("type" to "final", "text" to committedSegments.toString().trim()))
+            }
+        } catch (_: Exception) {
+            terminal = true
+            emit(session, mapOf("type" to "error", "message" to failure))
+        } catch (_: LinkageError) {
+            terminal = true
+            emit(session, mapOf("type" to "error", "message" to "此设备缺少兼容的语音运行库"))
+        } finally {
+            if (session.recording) runCatching { recorder?.stop() }
+            runCatching { recorder?.release() }
+            runCatching { stream?.release() }
+            session.recording = false
+            mainHandler.post {
+                if (active === session) {
+                    if (session.cancel && session.owner in channels) {
+                        session.owner.invokeMethod(
+                            "voiceEvent", mapOf("type" to "cancelled", "session" to session.id),
+                        )
+                    } else if (!terminal && session.stop && session.owner in channels) {
+                        // A quick release while the recognizer was still loading has no audio.
+                        session.owner.invokeMethod(
+                            "voiceEvent", mapOf("type" to "final", "session" to session.id, "text" to ""),
+                        )
+                    }
+                    active = null
+                    broadcastStatus()
+                }
+            }
         }
     }
 
     fun stopListening(commit: Boolean) {
-        commitOnStop.set(commit)
-        listening.set(false)
+        val session = active ?: return
+        if (!commit) session.cancel = true
+        session.stop = true
     }
 
     private fun appendSegment(
