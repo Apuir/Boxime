@@ -54,6 +54,30 @@ class _ClipboardSettingsPageState extends State<ClipboardSettingsPage> {
     }
   }
 
+  Future<void> _clearHistory(bool includePinned) async {
+    if (includePinned) {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('清空全部剪贴板历史？'),
+          content: const Text('置顶记录也会删除，清空后无法恢复。'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('确认清空'),
+            ),
+          ],
+        ),
+      );
+      if (!mounted || confirmed != true) return;
+    }
+    await widget.clipboardStore.clearItems(includePinned: includePinned);
+  }
+
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
@@ -83,8 +107,7 @@ class _ClipboardSettingsPageState extends State<ClipboardSettingsPage> {
                 if (items.isNotEmpty)
                   PopupMenuButton<bool>(
                     tooltip: '清空剪贴板',
-                    onSelected: (includePinned) => widget.clipboardStore
-                        .clearItems(includePinned: includePinned),
+                    onSelected: _clearHistory,
                     itemBuilder: (_) => [
                       if (hasUnpinned)
                         const PopupMenuItem(

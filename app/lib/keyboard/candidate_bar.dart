@@ -833,7 +833,6 @@ class _ClipboardPhraseHeader extends StatelessWidget {
     final onClipboard = controller.overlay == KeyboardOverlay.clipboardPanel;
     final items = controller.clipboardItems;
     final hasUnpinned = onClipboard && items.any((e) => !e.pinned);
-    final canClear = onClipboard && items.isNotEmpty;
     return SizedBox(
       height: barHeight,
       child: Padding(
@@ -847,37 +846,37 @@ class _ClipboardPhraseHeader extends StatelessWidget {
               onTap: () => controller.setOverlay(KeyboardOverlay.none),
             ),
             const SizedBox(width: 4),
-            _ToolPill(
-              palette: p,
-              label: items.isEmpty ? '剪贴板' : '剪贴板(${items.length})',
-              tooltip: '查看剪贴板历史',
-              active: onClipboard,
-              onTap: () => controller.setOverlay(KeyboardOverlay.clipboardPanel),
+            Expanded(
+              child: _ToolPill(
+                palette: p,
+                label: items.isEmpty ? '剪贴板' : '剪贴板 (${items.length})',
+                tooltip: '查看剪贴板历史',
+                active: onClipboard,
+                onTap: () => controller.setOverlay(KeyboardOverlay.clipboardPanel),
+              ),
             ),
             const SizedBox(width: 6),
-            _ToolPill(
-              palette: p,
-              label: '常用语',
-              tooltip: '查看常用语',
-              active: !onClipboard,
-              onTap: () => controller.setOverlay(KeyboardOverlay.phrasePanel),
-            ),
-            const Spacer(),
-            if (canClear) ...[
-              _ToolPill(
-                key: const Key('clipboard_clear_btn'),
+            Expanded(
+              child: _ToolPill(
                 palette: p,
-                label: hasUnpinned ? '清空' : '全清',
-                tooltip: hasUnpinned ? '清空未置顶剪贴板记录' : '清空全部剪贴板记录（含置顶）',
-                onTap: () => controller.clearClipboardEntries(includePinned: !hasUnpinned),
+                label: '常用语',
+                tooltip: '查看常用语',
+                active: !onClipboard,
+                onTap: () => controller.setOverlay(KeyboardOverlay.phrasePanel),
               ),
-              const SizedBox(width: 6),
-            ],
-            _ToolIcon(
-              palette: p,
-              icon: Icons.close_rounded,
-              tooltip: '关闭面板',
-              onTap: () => controller.setOverlay(KeyboardOverlay.none),
+            ),
+            const SizedBox(width: 4),
+            SizedBox(
+              width: 56,
+              child: hasUnpinned
+                  ? _ToolPill(
+                      key: const Key('clipboard_clear_btn'),
+                      palette: p,
+                      label: '清空',
+                      tooltip: '清空未置顶剪贴板记录',
+                      onTap: controller.clearClipboardEntries,
+                    )
+                  : null,
             ),
           ],
         ),
@@ -1644,14 +1643,20 @@ class _ToolPill extends StatelessWidget {
           borderRadius: BorderRadius.circular(10),
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-            child: Row(mainAxisSize: MainAxisSize.min, children: [
+            child: Row(mainAxisSize: MainAxisSize.min, mainAxisAlignment: MainAxisAlignment.center, children: [
               if (icon != null) ...[
                 Icon(icon, size: 16, color: fg),
                 const SizedBox(width: 4),
               ],
-              Text(
-                label,
-                style: TextStyle(color: fg, fontSize: 13, fontWeight: FontWeight.w600),
+              Flexible(
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text(
+                    label,
+                    maxLines: 1,
+                    style: TextStyle(color: fg, fontSize: 13, fontWeight: FontWeight.w600),
+                  ),
+                ),
               ),
             ]),
           ),

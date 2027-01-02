@@ -1,6 +1,7 @@
 import 'package:boxime_app/app_shell/pages/clipboard_page.dart';
 import 'package:boxime_app/app_shell/simulator_editor.dart';
 import 'package:boxime_app/ffi/boxime_ffi.dart';
+import 'package:boxime_app/keyboard/boxime_keyboard_view.dart';
 import 'package:boxime_app/keyboard/clipboard_panel.dart';
 import 'package:boxime_app/keyboard/keyboard_controller.dart';
 import 'package:boxime_app/settings/clipboard_store.dart';
@@ -10,6 +11,64 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  testWidgets(
+    'compact keyboard keeps pins after clearing, settings require explicit confirmation',
+    (t) async {
+      final editor = SimulatorEditor(() {});
+      final c = KeyboardController(MockBoximeBridge(), editor);
+      addTearDown(() {
+        c.dispose();
+        editor.dispose();
+      });
+      await c.clipboardStore.copyText('置顶内容');
+      await c.clipboardStore.refresh();
+      await c.clipboardStore.togglePin(c.clipboardItems.single.id);
+      await c.clipboardStore.copyText('https://example.test');
+      c.toggleClipboardPanel();
+      await t.pumpWidget(
+        MaterialApp(
+          home: Center(
+            child: MediaQuery(
+              data: const MediaQueryData(textScaler: TextScaler.linear(1.5)),
+              child: SizedBox(
+                width: 320,
+                height: 352,
+                child: BoximeKeyboardView(c),
+              ),
+            ),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      expect(t.takeException(), isNull);
+      final clear = find.byKey(const Key('clipboard_clear_btn'));
+      await t.tap(clear);
+      await t.pumpAndSettle();
+      expect(c.clipboardItems.single.text, '置顶内容');
+      expect(clear, findsNothing);
+      await t.pumpWidget(
+        MaterialApp(
+          home: ClipboardSettingsPage(
+            settingsStore: c.settingsStore,
+            clipboardStore: c.clipboardStore,
+            phraseStore: c.phraseStore,
+          ),
+        ),
+      );
+      for (final decision in ['取消', '确认清空']) {
+        await t.pumpAndSettle();
+        await t.tap(find.text('清空'));
+        await t.pumpAndSettle();
+        await t.tap(find.text('全部清空（含置顶）'));
+        await t.pumpAndSettle();
+        expect(c.clipboardItems.single.pinned, isTrue);
+        await t.tap(find.text(decision));
+        await t.pumpAndSettle();
+        expect(c.clipboardItems.isEmpty, decision == '确认清空');
+      }
+    },
+  );
+
   test(
     'local classification avoids links containing credentials, keeps pinned items in both groups',
     () {

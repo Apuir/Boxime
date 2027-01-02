@@ -47,19 +47,26 @@ class ClipboardFilters extends StatelessWidget {
               child: InkWell(
                 onTap: () => onSelect(value),
                 child: Container(
-                  constraints: const BoxConstraints(maxWidth: 152),
-                  padding: const EdgeInsets.symmetric(horizontal: 12),
-                  alignment: Alignment.center,
-                  child: Text(
-                    label,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: palette == null ? 14 : 13,
-                      fontWeight: active ? FontWeight.w600 : FontWeight.w400,
-                      color: active
-                          ? palette?.accentText ?? colors.onPrimaryContainer
-                          : palette?.keyText ?? colors.onSurface,
+                  constraints: const BoxConstraints(
+                    minWidth: 48,
+                    maxWidth: 152,
+                  ),
+                  padding: EdgeInsets.symmetric(
+                    horizontal: palette == null ? 12 : 8,
+                  ),
+                  child: Center(
+                    widthFactor: 1,
+                    child: Text(
+                      label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: palette == null ? 14 : 13,
+                        fontWeight: active ? FontWeight.w600 : FontWeight.w400,
+                        color: active
+                            ? palette?.accentText ?? colors.onPrimaryContainer
+                            : palette?.keyText ?? colors.onSurface,
+                      ),
                     ),
                   ),
                 ),

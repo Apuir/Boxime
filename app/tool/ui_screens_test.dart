@@ -4,8 +4,10 @@
 import 'dart:io';
 import 'dart:ui' as ui;
 
-import 'package:boxime_app/app_shell/pages/personal_words_page.dart';
+import 'package:boxime_app/app_shell/pages/feedback_gesture_page.dart';
+import 'package:boxime_app/app_shell/pages/legal_page.dart';
 import 'package:boxime_app/app_shell/pages/models_page.dart';
+import 'package:boxime_app/app_shell/pages/personal_words_page.dart';
 import 'package:boxime_app/app_shell/pages/voice_page.dart';
 import 'package:boxime_app/app_shell/simulator.dart';
 import 'package:boxime_app/app_shell/simulator_editor.dart';
@@ -116,6 +118,19 @@ void main() {
       c.toggleToolDrawer();
       await keyboard('drawer');
       c.toggleToolDrawer();
+      await c.clipboardStore.copyText('https://example.test/docs');
+      await c.clipboardStore.copyText('hello@example.test');
+      await c.clipboardStore.copyText('离线模型\n导入、回退与卸载');
+      await c.clipboardStore.copyText('到家了跟我说一声');
+      c.toggleClipboardPanel();
+      await keyboard('clipboard', width: 320, scale: 1.3);
+      expect(find.text('邮箱'), findsOneWidget);
+      c.toggleClipboardPanel();
+      await c.phraseStore.upsert(label: '工作', text: '记录于 {{boxime.date}} {{boxime.time}}');
+      c.togglePhrasePanel();
+      await keyboard('phrases', width: 360);
+      c.togglePhrasePanel();
+      await c.clipboardStore.clearItems();
       type('5426');
       await keyboard('pinyin');
       c.expand(true);
@@ -251,6 +266,12 @@ void main() {
           ),
         ),
       );
+      await page(const LegalNoticePage());
+      await capture('legal');
+      await page(FeedbackGestureSettingsPage(store: c.settingsStore));
+      await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(find.text('双击空格输入句号'), 180);
+      await capture('gestures');
       await page(VoiceSettingsPage(store: c.settingsStore, service: voice));
       await capture('voice_settings');
       const channel = MethodChannel('com.boxime.ime/setup');

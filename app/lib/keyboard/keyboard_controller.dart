@@ -1400,8 +1400,7 @@ class KeyboardController extends ChangeNotifier {
 
   void deleteClipboardEntry(String id) => unawaited(_clipboardStore.deleteItem(id));
 
-  void clearClipboardEntries({bool includePinned = false}) =>
-      unawaited(_clipboardStore.clearItems(includePinned: includePinned));
+  void clearClipboardEntries() => unawaited(_clipboardStore.clearItems());
 
   void enterResizeMode() {
     _resizeBackupGeometry = activeGeometry;
