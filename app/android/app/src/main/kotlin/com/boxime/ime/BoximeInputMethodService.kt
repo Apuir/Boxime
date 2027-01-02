@@ -63,15 +63,7 @@ class BoximeInputMethodService : InputMethodService() {
     private var dragOriginLeftPx = 0
     private var dragOriginTopPx = 0
 
-    // Session-scoped IME edit history so Undo/Redo work reliably across all Android apps
-    // (including WebViews, search bars, and custom editors that ignore android.R.id.undo).
-    private data class ImeEditOp(
-        val deleted: String,
-        val deletedAfter: String,
-        val inserted: String,
-        val timestampMs: Long,
-    )
-
+    private var editCursor: EditCursor? = null
     private val undoStack = ArrayDeque<ImeEditOp>()
     private val redoStack = ArrayDeque<ImeEditOp>()
     private val maxUndoDepth = 64
@@ -98,8 +90,7 @@ class BoximeInputMethodService : InputMethodService() {
         if (privateContext) {
             committedWord = null
             lastSyncedCursorContext = null
-            undoStack.clear()
-            redoStack.clear()
+            clearEditHistory()
         }
         BoximeClipboardStore.setSessionPrivate(privateContext)
     }
@@ -705,9 +696,13 @@ class BoximeInputMethodService : InputMethodService() {
             channel.invokeMethod("externalCursorMoved", null)
         }
         val notComposing = (candidatesStart < 0 && candidatesEnd < 0) || cursorMovedOutside
-        if (cursorMovedOutside || newSelStart != newSelEnd || newSelStart < 0) committedWord = null
+        if (newSelStart != newSelEnd || newSelStart < 0 || cursorMovedOutside) {
+            committedWord = null
+            editCursor?.observe(newSelStart, newSelEnd, null)
+        }
         if (notComposing && newSelStart == newSelEnd && newSelStart >= 0) {
             val leftContext = readLeftContext()
+            editCursor?.observe(newSelStart, newSelEnd, leftContext)
             if (committedWord?.acknowledge(newSelEnd, leftContext) == false) committedWord = null
             if (cursorMovedOutside || leftContext != lastSyncedCursorContext) {
                 lastSyncedCursorContext = leftContext
@@ -760,8 +755,7 @@ class BoximeInputMethodService : InputMethodService() {
         lastSyncedCursorContext = leftContext
         if (newField || (!privateContext && composition.lostOnRestart(leftContext))) {
             composition.reset()
-            undoStack.clear()
-            redoStack.clear()
+            clearEditHistory()
             channel.invokeMethod("resetSession", mapOf("leftContext" to leftContext))
         } else {
             channel.invokeMethod("setLeftContext", leftContext)
@@ -794,11 +788,16 @@ class BoximeInputMethodService : InputMethodService() {
         viewActive = false
         committedWord = null
         updateVoiceWindow()
-        undoStack.clear()
-        redoStack.clear()
+        clearEditHistory()
         lastSyncedCursorContext = null
         composition.reset()
         channel.invokeMethod("sessionHidden", null)
+    }
+
+    private fun clearEditHistory() {
+        editCursor = null
+        undoStack.clear()
+        redoStack.clear()
     }
 
     private fun recordEditOp(
@@ -809,6 +808,8 @@ class BoximeInputMethodService : InputMethodService() {
     ) {
         if (privateContext) return
         if (deleted.isEmpty() && deletedAfter.isEmpty() && inserted.isEmpty()) return
+        if (editCursor?.invalid == true) clearEditHistory()
+        editCursor = EditCursor()
         val now = SystemClock.uptimeMillis()
         if (coalesceDelete &&
             inserted.isEmpty() &&
@@ -832,86 +833,42 @@ class BoximeInputMethodService : InputMethodService() {
         redoStack.clear()
     }
 
-    private fun performUndo(ic: InputConnection) {
-        while (undoStack.isNotEmpty()) {
-            val op = undoStack.removeLast()
-            if (op.inserted.isNotEmpty()) {
-                val tail = ic.getTextBeforeCursor(op.inserted.length, 0)?.toString()
-                if (tail == null || !tail.endsWith(op.inserted)) {
-                    // Cursor moved or editor changed externally; skip stale entry.
-                    continue
-                }
-                ic.beginBatchEdit()
-                try {
-                    ic.deleteSurroundingText(op.inserted.length, 0)
-                    if (op.deleted.isNotEmpty()) ic.commitText(op.deleted, 1)
-                    if (op.deletedAfter.isNotEmpty()) ic.commitText(op.deletedAfter, 0)
-                } finally {
-                    ic.endBatchEdit()
-                }
-                redoStack.addLast(op)
-                return
-            } else {
-                ic.beginBatchEdit()
-                try {
-                    if (op.deleted.isNotEmpty()) ic.commitText(op.deleted, 1)
-                    if (op.deletedAfter.isNotEmpty()) ic.commitText(op.deletedAfter, 0)
-                } finally {
-                    ic.endBatchEdit()
-                }
-                redoStack.addLast(op)
-                return
+    private fun performHistory(ic: InputConnection, redo: Boolean) {
+        val source = if (redo) redoStack else undoStack
+        val target = if (redo) undoStack else redoStack
+        val op = source.lastOrNull()
+        if (op == null) {
+            if (target.isNotEmpty()) return
+            // A successful asynchronous menu request must not be followed by a second Ctrl+Z.
+            val action = if (redo) android.R.id.redo else android.R.id.undo
+            if (!ic.performContextMenuAction(action)) {
+                val shift = if (redo) KeyEvent.META_SHIFT_ON else 0
+                dispatchKeyEventWithMeta(KeyEvent.KEYCODE_Z, KeyEvent.META_CTRL_ON or shift)
             }
+            return
         }
-        // Fallback for edits made outside our session: try context menu action and
-        // verify whether the editor text actually changed before deciding on Ctrl+Z.
-        val beforeSnap = ic.getTextBeforeCursor(64, 0)?.toString()
-        val afterSnap = ic.getTextAfterCursor(64, 0)?.toString()
-        val handled = ic.performContextMenuAction(android.R.id.undo)
-        val afterUndoBefore = ic.getTextBeforeCursor(64, 0)?.toString()
-        val afterUndoAfter = ic.getTextAfterCursor(64, 0)?.toString()
-        if (!handled || (beforeSnap == afterUndoBefore && afterSnap == afterUndoAfter)) {
-            dispatchKeyEventWithMeta(KeyEvent.KEYCODE_Z, KeyEvent.META_CTRL_ON)
-        }
-    }
-
-    private fun performRedo(ic: InputConnection) {
-        while (redoStack.isNotEmpty()) {
-            val op = redoStack.removeLast()
-            if (op.deleted.isNotEmpty()) {
-                val tail = ic.getTextBeforeCursor(op.deleted.length, 0)?.toString()
-                if (tail == null || !tail.endsWith(op.deleted)) {
-                    continue
-                }
-            }
-            if (op.deletedAfter.isNotEmpty()) {
-                val head = ic.getTextAfterCursor(op.deletedAfter.length, 0)?.toString()
-                if (head == null || !head.startsWith(op.deletedAfter)) {
-                    continue
-                }
-            }
-            ic.beginBatchEdit()
+        val applied = runCatching {
+            val request = ExtractedTextRequest().apply { hintMaxChars = 160 }
+            val state = ic.getExtractedText(request, 0) ?: return@runCatching false
+            val left = ic.getTextBeforeCursor(48, 0)?.toString()
+            if (editCursor?.matches(state.startOffset, state.selectionStart, state.selectionEnd, left) != true ||
+                !ic.getSelectedText(0).isNullOrEmpty() || !ic.beginBatchEdit()) return@runCatching false
             try {
-                if (op.deleted.isNotEmpty() || op.deletedAfter.isNotEmpty()) {
-                    ic.deleteSurroundingText(op.deleted.length, op.deletedAfter.length)
-                }
-                if (op.inserted.isNotEmpty()) ic.commitText(op.inserted, 1)
+                val cursor = state.selectionEnd
+                op.change(redo).apply(cursor, { start, end, expected, replacement ->
+                    replaceVerified(ic, request, cursor, start, end, expected, replacement)
+                }, { pos -> ic.setSelection(pos, pos) })
             } finally {
                 ic.endBatchEdit()
             }
-            undoStack.addLast(op)
-            return
-        }
-        val beforeSnap = ic.getTextBeforeCursor(64, 0)?.toString()
-        val afterSnap = ic.getTextAfterCursor(64, 0)?.toString()
-        val handled = ic.performContextMenuAction(android.R.id.redo)
-        val afterRedoBefore = ic.getTextBeforeCursor(64, 0)?.toString()
-        val afterRedoAfter = ic.getTextAfterCursor(64, 0)?.toString()
-        if (!handled || (beforeSnap == afterRedoBefore && afterSnap == afterRedoAfter)) {
-            dispatchKeyEventWithMeta(
-                KeyEvent.KEYCODE_Z,
-                KeyEvent.META_CTRL_ON or KeyEvent.META_SHIFT_ON
-            )
+        }.getOrDefault(false)
+        // Never search older operations for a matching suffix at a different position.
+        if (applied) {
+            source.removeLast()
+            target.addLast(op)
+            editCursor = EditCursor()
+        } else {
+            clearEditHistory()
         }
     }
 
@@ -926,8 +883,8 @@ class BoximeInputMethodService : InputMethodService() {
         }
         val selected = ic.getSelectedText(0)?.toString()
         if (!selected.isNullOrEmpty()) {
+            if (!ic.commitText("", 1)) return mapOf("deleted" to false, "hasMore" to true)
             recordEditOp(deleted = selected)
-            ic.commitText("", 1)
             val remaining = ic.getTextBeforeCursor(1, 0)
             val hasMore = remaining == null || remaining.isNotEmpty()
             return mapOf("deleted" to true, "hasMore" to hasMore)
@@ -1016,8 +973,7 @@ class BoximeInputMethodService : InputMethodService() {
         if (currentPolicy.password && command != "paste") return
         ic.finishComposingText()
         when (command) {
-            "undo" -> performUndo(ic)
-            "redo" -> performRedo(ic)
+            "undo", "redo" -> performHistory(ic, redo = command == "redo")
             "selectAll" -> ic.performContextMenuAction(android.R.id.selectAll)
             "copy" -> ic.performContextMenuAction(android.R.id.copy)
             "cut" -> {
@@ -1086,34 +1042,49 @@ class BoximeInputMethodService : InputMethodService() {
         ic.beginBatchEdit()
         try {
             ic.finishComposingText()
-            val extracted = ic.getExtractedText(ExtractedTextRequest(), 0)
-            if (extracted?.text != null) {
+            if (privateContext) {
+                if (ic.performContextMenuAction(android.R.id.selectAll)) ic.commitText("", 1)
+                return
+            }
+            val request = ExtractedTextRequest()
+            val extracted = ic.getExtractedText(request, 0)
+            if (extracted?.text != null && extracted.startOffset == 0) {
                 val full = extracted.text.toString()
                 if (full.isNotEmpty()) {
                     val split = extracted.selectionEnd.coerceIn(0, full.length)
-                    recordEditOp(
-                        deleted = full.substring(0, split),
-                        deletedAfter = full.substring(split),
-                    )
-                    ic.setSelection(0, full.length)
-                    ic.commitText("", 1)
+                    if (replaceVerified(ic, request, split, 0, full.length, full, "")) {
+                        recordEditOp(
+                            deleted = full.substring(0, split),
+                            deletedAfter = full.substring(split),
+                        )
+                    }
                     return
                 }
             }
-            val beforeText = ic.getTextBeforeCursor(10000, 0)?.toString() ?: ""
-            val afterText = ic.getTextAfterCursor(10000, 0)?.toString() ?: ""
-            if (beforeText.isNotEmpty() || afterText.isNotEmpty()) {
-                recordEditOp(deleted = beforeText, deletedAfter = afterText)
-                ic.deleteSurroundingText(beforeText.length, afterText.length)
-            } else {
-                ic.performContextMenuAction(android.R.id.selectAll)
-                val sel = ic.getSelectedText(0)?.toString() ?: ""
-                if (sel.isNotEmpty()) recordEditOp(deleted = sel)
-                ic.commitText("", 1)
+            if (ic.performContextMenuAction(android.R.id.selectAll)) {
+                val selected = ic.getSelectedText(0)?.toString().orEmpty()
+                if (selected.isNotEmpty() && ic.commitText("", 1)) recordEditOp(deleted = selected)
             }
         } finally {
             ic.endBatchEdit()
         }
+    }
+
+    private fun replaceVerified(
+        ic: InputConnection, request: ExtractedTextRequest, cursor: Int, start: Int, end: Int,
+        expected: String, replacement: String,
+    ): Boolean {
+        if (start == end) return expected.isEmpty() && start == cursor && ic.commitText(replacement, 1)
+        if (end - start != expected.length || !ic.setSelection(start, end)) return false
+        val selected = ic.getExtractedText(request, 0)
+        if (selected == null || selected.startOffset != 0 ||
+            selected.selectionStart != start || selected.selectionEnd != end) return false
+        // Some editors acknowledge the range without exposing its text. Never delete blindly.
+        if (ic.getSelectedText(0)?.toString() != expected || !ic.commitText(replacement, 1)) {
+            ic.setSelection(cursor, cursor)
+            return false
+        }
+        return true
     }
 
     private fun replaceCandidate(ic: InputConnection, id: Long, replacement: String): Boolean {
@@ -1126,23 +1097,8 @@ class BoximeInputMethodService : InputMethodService() {
             readLeftContext(), state.startOffset) ?: return false
         if (!ic.beginBatchEdit()) return false
         try {
-            // Custom editors sometimes accept a selection request without selecting the range.
-            // Never issue a backspace or a replacement on those editors.
-            val end = range.last + 1
-            if (!ic.setSelection(range.first, end)) return false
-            val selected = ic.getExtractedText(request, 0)
-            if (selected == null || selected.startOffset != 0 ||
-                selected.selectionStart != range.first || selected.selectionEnd != end ||
-                ic.getSelectedText(0)?.toString() != word.text) {
-                if (selected?.selectionStart == range.first && selected.selectionEnd == end) {
-                    ic.setSelection(end, end)
-                }
-                return false
-            }
-            if (!ic.commitText(replacement, 1)) {
-                ic.setSelection(end, end)
-                return false
-            }
+            if (!replaceVerified(ic, request, state.selectionEnd, range.first, range.last + 1,
+                    word.text, replacement)) return false
             recordEditOp(deleted = word.text, inserted = replacement)
             return true
         } finally {
