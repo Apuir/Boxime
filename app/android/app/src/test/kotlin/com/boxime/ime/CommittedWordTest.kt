@@ -27,6 +27,20 @@ class CommittedWordTest {
 }
 
 class DoubleSpaceTest {
+    @Test fun failedPeriodCanAppendOnlyAtTheConfirmedOriginalCaret() {
+        val space = CommittedWord(10, " ", 0)
+        assertFalse(space.matchesCursor(0, 3, 3, "你好 "))
+        assertTrue(space.acknowledge(3, "你好 "))
+        assertFalse(space.matchesCursor(null, null, null, "你好 "))
+        assertFalse(space.matchesCursor(1, 3, 3, "你好 "))
+        assertFalse(space.matchesCursor(0, 2, 3, "你好 "))
+        assertFalse(space.matchesCursor(0, 3, 4, "你好 "))
+        assertFalse(space.matchesCursor(0, 3, 3, "您好 "))
+        assertFalse(space.matchesCursor(0, 4, 4, "你好 "))
+        assertTrue(space.matchesCursor(0, 3, 3, "你好 "))
+        assertNull(space.range(10, 250, 3, 3, "你好 ", 1))
+    }
+
     @Test fun requiresLetterDeadlineAndConsecutiveGeneration() {
         val space = CommittedWord(10, " ", 0)
         assertFalse(space.precedesSecondSpace(11, 300))

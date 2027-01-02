@@ -1122,9 +1122,8 @@ class BoximeInputMethodService : InputMethodService() {
         if (!viewActive || privateContext || replacement.isEmpty() || replacement.length > 128) return false
         val request = ExtractedTextRequest().apply { hintMaxChars = 160 }
         val state = ic.getExtractedText(request, 0) ?: return false
-        if (state.startOffset != 0) return false
         val range = word.range(id, SystemClock.uptimeMillis(), state.selectionStart, state.selectionEnd,
-            readLeftContext()) ?: return false
+            readLeftContext(), state.startOffset) ?: return false
         if (!ic.beginBatchEdit()) return false
         try {
             // Custom editors sometimes accept a selection request without selecting the range.
@@ -1184,18 +1183,26 @@ class BoximeInputMethodService : InputMethodService() {
                 if (ic != null && text == " " && !privateContext &&
                     word?.precedesSecondSpace(id, SystemClock.uptimeMillis()) == true) {
                     val replaced = runCatching { replaceCandidate(ic, word.generation, period) }.getOrNull()
-                    // A rejected selection can leave a remote editor in an unknown state.
-                    if (replaced != false || runCatching { ic.getSelectedText(0)?.isNotEmpty() == true }
-                            .getOrDefault(true)) {
+                    val safeToAppend = replaced == false && runCatching {
+                        val state = ic.getExtractedText(ExtractedTextRequest().apply { hintMaxChars = 160 }, 0)
+                        word.matchesCursor(state?.startOffset, state?.selectionStart, state?.selectionEnd,
+                            readLeftContext()) && ic.getSelectedText(0).isNullOrEmpty()
+                    }.getOrDefault(false)
+                    if (!safeToAppend) {
                         result.success(null)
                         return
                     }
                 }
                 committedWord = null
                 composition.reset()
-                if (ic != null && ic.commitText(text, 1) && !privateContext) {
-                    recordEditOp(inserted = text)
-                    committedWord = CommittedWord(id, " ", SystemClock.uptimeMillis())
+                if (ic != null) {
+                    val selected = if (privateContext) "" else ic.getSelectedText(0)?.toString().orEmpty()
+                    if (ic.commitText(text, 1) && !privateContext) {
+                        recordEditOp(deleted = selected, inserted = text)
+                        if (selected.isEmpty()) {
+                            committedWord = CommittedWord(id, " ", SystemClock.uptimeMillis())
+                        }
+                    }
                 }
             }
             "commitText", "commitCandidate" -> {
