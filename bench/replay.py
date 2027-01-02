@@ -47,6 +47,6 @@ with tempfile.TemporaryDirectory(prefix="boxime-eval-") as work:
     if not status.get("ok"):
         raise RuntimeError(status)
     print(status, flush=True)
-    for cases in [Path("bench/cases/core_cases.json"), HERE / "cases/extended.json"]:
+    for cases in [HERE / "cases/core_cases.json", HERE / "cases/extended.json", HERE / "cases/holdout.json"]:
         print(cases.name, flush=True)
         subprocess.run([bin_dir / "boxime-bench", "eval", "--lexicon", lex, "--cases", cases], check=True)
