@@ -46,6 +46,9 @@ class _RecordingEditorHost implements EditorHost {
   void setComposingText(String text) {}
 
   @override
+  void finishComposingText() {}
+
+  @override
   void deleteSurroundingText() {}
 
   @override

@@ -40,6 +40,8 @@ class _NoopEditorHost implements EditorHost {
   @override
   void setComposingText(String text) {}
   @override
+  void finishComposingText() {}
+  @override
   void syncWindowGeometry({
     required OrientationGeometry geometry,
     required bool resizeEditing,

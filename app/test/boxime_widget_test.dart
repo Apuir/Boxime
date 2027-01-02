@@ -93,6 +93,9 @@ class _TestEditorHost implements EditorHost {
 
   @override
   void setComposingText(String text) => composing = text;
+
+  @override
+  void finishComposingText() => composing = '';
 }
 
 Widget _wrapSurface(
@@ -487,7 +490,8 @@ void main() {
 
   testWidgets('English space separates words while punctuation and layout changes only confirm',
       (tester) async {
-    final host = _TestEditorHost();
+    final host = SimulatorEditor(() {});
+    addTearDown(host.dispose);
     final c = KeyboardController(MockBoximeBridge(), host);
     addTearDown(c.dispose);
     c.selectEnglishSlot();
@@ -502,18 +506,90 @@ void main() {
     await tester.pump();
     await tester.tap(find.byIcon(Icons.space_bar_rounded));
     await tester.pumpAndSettle();
-    expect(host.commits, ['Hello ']);
+    expect(host.text, 'Hello ');
     expect(c.snapshot.preedit, isEmpty);
     c.onCursorContextChanged('Hello ');
     typeWord('world');
     expect(c.snapshot.preedit, 'world');
     c.input({'kind': 'commit_text', 'text': '!'});
-    expect(host.commits.join(), 'Hello world!');
+    expect(host.text, 'Hello world!');
     c.input({'kind': 'space'});
     typeWord('OK');
     c.switchLayout(KeyboardKind.symbol);
-    expect(host.commits.join(), 'Hello world! OK');
+    expect(host.text, 'Hello world! OK');
+    expect(host.value.composing, TextRange.empty);
   });
+
+  testWidgets('a chat can send the visible English preview without a cursor callback',
+      (tester) async {
+    final host = SimulatorEditor(() {});
+    final c = KeyboardController(MockBoximeBridge(), host);
+    addTearDown(() {
+      c.dispose();
+      host.dispose();
+    });
+    for (final slot in [KeyboardKind.t9, KeyboardKind.qwerty]) {
+      c.selectChineseSlot(slot);
+      c.selectEnglishSlot();
+      for (final ch in 'hello'.split('')) {
+        c.input({'kind': 'char', 'ch': ch});
+      }
+      expect(host.text, 'hello');
+      host.clear();
+      c.dispatch(const KeyAction('schema_switch'));
+      expect(host.text, isEmpty);
+      expect(c.snapshot.rawInput, isEmpty);
+      expect(c.kind, slot);
+    }
+    for (final mode in ComposingPreviewMode.values) {
+      c.settingsStore.update((s) => s.copyWith(
+        inputBehavior: s.inputBehavior.copyWith(previewMode: mode),
+      ));
+      c.selectEnglishSlot();
+      c.input({'kind': 'char', 'ch': 'a'});
+      c.selectChineseSlot(KeyboardKind.t9);
+      expect(host.text, 'a');
+      expect(host.value.composing, TextRange.empty);
+      host.clear();
+    }
+    c.settingsStore.update((s) => s.copyWith(
+      inputBehavior: s.inputBehavior.copyWith(commitOnSwitch: false),
+    ));
+    c.selectEnglishSlot();
+    c.input({'kind': 'char', 'ch': 'b'});
+    c.dispatch(const KeyAction('schema_switch'));
+    expect(host.text, isEmpty);
+  });
+
+  testWidgets('tapping an English candidate ends the preview before a chat sends it',
+      (tester) async {
+    final host = _TestEditorHost();
+    final c = KeyboardController(BoximeBridge.open(userDbPath: ':memory:'), host);
+    addTearDown(c.dispose);
+    c.selectEnglishSlot();
+    await tester.pumpWidget(_wrapSurface(c, width: 412));
+    for (final expanded in [false, true]) {
+      for (final ch in 'hel'.split('')) {
+        c.input({'kind': 'char', 'ch': ch});
+      }
+      c.expand(expanded);
+      await tester.pumpAndSettle();
+      final word = expanded ? c.snapshot.candidates[1].text : 'hel';
+      final candidate = find.descendant(of: find.byType(CandidateBar), matching: find.text(word));
+      await tester.tap(candidate.first);
+      await tester.pumpAndSettle();
+      expect(host.commits, [word]);
+      expect(host.composing, isEmpty);
+      expect(c.snapshot.rawInput, isEmpty);
+      expect(c.snapshot.preedit, isEmpty);
+      host.commits.clear();
+      await tester.tap(find.text('中/英'));
+      await tester.pumpAndSettle();
+      expect(c.english, isFalse);
+      expect(host.commits, isEmpty);
+      c.selectEnglishSlot();
+    }
+  }, skip: !Platform.isLinux);
 
   testWidgets('sending English outside the keyboard never replays a stale composition',
       (tester) async {

@@ -587,6 +587,14 @@ class KeyboardController extends ChangeNotifier {
       editor.setComposingText('');
       return;
     }
+    // A chat may send and clear the visible word without a cursor callback.
+    // Only end the span that still exists in the editor, never reinsert it.
+    if (snapshot.mode['type'] == 'english' &&
+        settings.inputBehavior.previewMode != ComposingPreviewMode.none) {
+      snapshot = bridge.handleInput({'kind': 'clear'});
+      editor.finishComposingText();
+      return;
+    }
     if (commitRawForAscii && (english || _chinese == KeyboardKind.qwerty)) {
       final result = bridge.handleInput({'kind': 'enter'});
       snapshot = result;
@@ -1964,6 +1972,10 @@ class KeyboardController extends ChangeNotifier {
         (editor as RevisableEditor).commitCandidate(commit, frame.generation);
       } else {
         editor.commitText(commit);
+        if (english && composing && kindTag == 'select_candidate' &&
+            settings.inputBehavior.previewMode != ComposingPreviewMode.none) {
+          editor.finishComposingText();
+        }
       }
       if (kindTag == 'commit_pair') {
         editor.moveCursor(-(key['close'] as String).characters.length);

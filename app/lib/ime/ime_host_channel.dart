@@ -8,6 +8,7 @@ abstract interface class EditorHost {
   void commitText(String text);
   void commitSmsCode(String code);
   void setComposingText(String text);
+  void finishComposingText();
   void deleteSurroundingText();
   Future<({bool deleted, bool hasMore})> deleteSurroundingTextWithStatus();
   void clearAllText();
@@ -87,6 +88,9 @@ class ImeHostChannel implements EditorHost, RevisableEditor {
 
   @override
   void setComposingText(String text) => _fire('setComposingText', text);
+
+  @override
+  void finishComposingText() => _fire('edit', _edit('finishComposingText'));
 
   @override
   void deleteSurroundingText() => _fire('deleteSurroundingText', {'before': 1, 'after': 0});

@@ -94,6 +94,9 @@ class SimulatorEditor extends TextEditingController implements EditorHost, Revis
   void setComposingText(String text) => _replace(_range, text, composing: true);
 
   @override
+  void finishComposingText() => clearComposing();
+
+  @override
   void performEditorAction() => commitText('\n');
 
   @override

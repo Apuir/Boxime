@@ -1186,6 +1186,10 @@ class BoximeInputMethodService : InputMethodService() {
                 composition.preview(text.isNotEmpty())
                 ic?.setComposingText(text, 1)
             }
+            "finishComposingText" -> {
+                composition.reset()
+                ic?.finishComposingText()
+            }
             "deleteSurroundingText" -> {
                 if (ic == null) {
                     result.success(mapOf("deleted" to false, "hasMore" to false))
