@@ -1,43 +1,62 @@
 # 纸箱输入法 · Boxime
 
-> 一款基于 Rust 多线程核心引擎与 Flutter 前端的独立中文输入法，原生支持万象拼音及任意标准 Rime 方案，并针对端侧 NPU（高通骁龙 Hexagon）设计低延迟异步推理管线。
+Boxime 是一款本地优先的 Android 中文输入法。Rust 处理全拼、九键、双拼、词典和学习，Flutter 绘制键盘和设置，Android 输入法服务负责与编辑器交互。基础输入不依赖联网或神经模型。
 
-## 架构概览
+开发分支 `feat/boxime-next-generation` 的[进度与测试包](docs/DEVELOPMENT_PROGRESS.md)、[离线基准](docs/BENCHMARKS.md)、[架构](docs/ARCHITECTURE.md)、[验收计划](docs/ROADMAP.md)和[隐私说明](PRIVACY.md)随仓库维护。开发包沿用 v1.0.1 的包名和版本，建议使用独立测试设备，勿为安装 Debug 包卸载有数据的原版。
 
-| 模块 | 职责 |
+## 开始输入
+
+在 Android 中启用纸箱输入法并选择为当前输入法。在设置首页选择「布局与尺寸」，设置九键、全键或手写。可在「输入测试」试用键盘，搜索设置可直接定位功能。
+
+| 功能 | 操作 |
 |---|---|
-| `rust/crates/boxime-core` | 领域模型、按键事件、候选与组合状态、全局配置 |
-| `rust/crates/boxime-layout` | 九键 / 26 键 / 数字 / 符号四套键盘几何、底行排布、气泡与上滑手势、全面屏快捷键条及 Boxime Craft 主题体系 |
-| `rust/crates/boxime-lexicon` | Rime/万象 `.dict.yaml` 词库编译器与零拷贝 mmap 二进制词典（`.bxlex`） |
-| `rust/crates/boxime-decoder` | 26 键与九键联合 Syllable/Word Lattice DAG + Beam Viterbi / N-Best 解码器（模糊音、简拼、邻键纠错、音节锁定、O(1) 单字流） |
-| `rust/crates/boxime-ranker` | 长度归一 Kneser-Ney 静态语言模型、带时间衰减与 8 秒误选回滚的个人动态用户模型、多信号融合排序 |
-| `rust/crates/boxime-rime` | 官方 `rime/librime` C API 动态适配器（支持切换任意标准 Rime 方案） |
-| `rust/crates/boxime-ai` | 端侧异步推理层：支持 `boxime-ctx-v2` 单文件动态 INT8（Prefix KV-Cache + 只读 Tree-Mask 多词候选重排）及高通 Hexagon HTP 静态分桶 + XNNPACK 兜底 |
-| `rust/crates/boxime-engine` | 多线程引擎编排（快路径 Frame 0 + 静默 KV 预热 + 停顿联想 / NPU 异步精排 Frame 1 + 代次号取消） |
-| `rust/crates/boxime-ffi` | 面向 `dart:ffi` 与轻量 JNI 的零拷贝 C ABI |
-| `rust/crates/boxime-bench` | 词库编译、交互式调试与离线回归评测 CLI |
-| `app/` | Flutter 前端与极薄 Android `InputMethodService` 壳 |
-| `bench/` | 离线评测用例集（全拼、九键、短码、简拼、音节锁定、邻键纠错、英文原样） |
-| `ml/` | 日常中文语料构建、KenLM 4-gram 与轻量化 QAT 神经模型训练/导出管线（独立子模块 [Boxime-ml](https://github.com/Apuir/Boxime-ml)） |
-| `ml-ctx/` | 均衡 14M 上下文停顿联想与候选重排模型管线（确定性 16k 混合词表、Tree-Mask KV-Cache 导出、支持自动复用 `ml/` 云盘语料与 Colab 训练，独立子模块 [Boxime-ml-ctx](https://github.com/Apuir/Boxime-ml-ctx)） |
-| `docs/` | 架构设计、FII 契约与性能门控文档 |
+| 双拼 | 「输入与引擎」→「26 键拼音方案」。默认全拼。小鹤、自然码、微软、搜狗对应“北京”的编码分别为 `bwjk`、`bzjy`、`bzj;`、`bzj;`。自定义映射每行一项，如 `xx=han`，用 `v` 表示 ü。清空自定义项恢复预设，切回全拼前请保存需要的映射 |
+| 局部改词 | 全拼或九键整句首选能逐字对齐音节时，点预编辑音节，选替换词，可继续修改和撤销，再确认上屏。九键侧栏区分推断音节和手动锁定 |
+| 已上屏重选 | 打开「文本编辑」→「重选原词」。仅用于当前普通会话最近一次完整中文上屏，最长 30 秒。移动光标、切换输入框、编辑器无法核实原词或选区时取消 |
+| 双击空格 | 「反馈与手势」中手动开启。在文字后 360 毫秒内连续按两次空格，中文输入句号，英文输入句点和空格。密码、无痕、已带标点或编辑器未确认光标时不替换 |
+| 无痕 | 工具箱开关，或在「隐私与无痕输入」添加应用包名。自动停止个人学习和剪贴板记录。密码框只直接输入 |
+| 个人词库 | 长按候选进行固定、取消固定、减少推荐、忘记或复制。在「个人词库」搜索、增改、指定拼音、批量管理。普通分段选词可形成自动词条 |
+| 剪贴板和常用语 | 键盘按置顶、链接、邮箱、多行或文本筛选，设置页可按分组和正文搜索。键盘清空会保留置顶。常用语粘贴时按本地时间展开 `{{boxime.date}}`、`{{boxime.time}}`、`{{boxime.weekday}}`，在变量前加反斜杠保留字面值 |
+| 本地转换 | 在工具箱主动开启。试输入 `123*456`、`100mm`、`1234.56`、`date`、`xq`、`time`、`md`、`url`。候选保留原文，点选后才使用转换结果 |
 
-## 本地快速验证
+### 方案与专业词包
 
-首次克隆或拉取后需初始化子模块：`git clone --recurse-submodules <仓库>`，已有仓库执行 `git submodule update --init --recursive`；模型训练流程见 `ml/README.md` 与 `ml-ctx/README.md`。
+当前 Android 包使用 Rust 读取方案声明的拼音词典、依赖与导入表，编译为 `.bxlex`。在「Rime 方案管理」导入文件或目录，选择方案并部署。支持经校验的预编译词库。可选[软件、电子、科研、办公词包](word-packs/README.md)共 206 条，按需导入，移除后重新部署。
+
+仓库有 `librime` 动态适配器。当前 APK 未内置 `librime.so`，安卓词典编译路径不执行 Rime 的 Lua、插件和完整拼写规则。导入文件成功不保证方案行为一致。尚未实现完整五笔字型或全套 OpenCC 转换。离线五笔画按笔顺查字，可点按或书写横、竖、撇、捺、折，点与捺共键。自由手写依赖可用的 ML Kit 模型。
+
+### 语音与离线模型
+
+- 双语语音可在语音设置中下载，或复制官方下载地址，在其他设备获取 `sherpa-onnx-streaming-zipformer-bilingual-zh-en-2023-02-20.tar.bz2` 后直接导入原包。安装需至少 700 MiB 可用空间。在面板点按录音或按住说话、松开上屏、上滑取消。可关闭静音自动停止，预览并修订识别结果。
+- 在「离线模型」选择含 `manifest.json`、词表和匹配 ONNX 权重的可信目录，或提供 `daily.bxlm`。查看加载状态、运行后端、最近推理耗时和占用空间。更新保留上一版，可回退。卸载只移除该页托管的版本。安装后请核对运行状态，基础输入可独立工作。
+- APK 带推理运行库，未预装神经或统计语言模型。暂未提供正式权重下载。训练和导出说明见 [ml](ml/README.md)、[ml-ctx](ml-ctx/README.md)，[语料隔离与推理测试](bench/ml/README.md)可离线运行。
+
+## 更新与迁移
+
+旧设置缺少新字段时使用默认值，保留已有工具栏和导航栏配置。个人词库按需扩展 SQLite 表，无需清空旧库。换设备或测试升级前可分别导出三类数据。**备份没有加密**，请留意云盘的自动同步。
+
+1. 在「备份与恢复」选择设置、主题、键位、常用语，导出 JSON。恢复时预览选项。所选设置和键位会覆盖对应项，自定义主题和常用语按标识合并。支持旧版备份迁移。剪贴板历史、无痕名单及相关敏感偏好留在本机。
+2. 在「个人词库」菜单分别选择手动和固定词条、自动造词和学习记录。后者可能包含前文。导入时检查同名冲突并决定是否覆盖。重置用户词频会清除学习记录和自动造词，保留手动词条。
+3. 在「Rime 方案管理」导出方案 ZIP，恢复时预览冲突，默认保留本机同名文件。恢复后重新部署。模型、编译词典、同步目录和个人学习库不通过此途径迁移。请单独保管自定义词典和原始模型。
+
+## 本地构建与验证
+
+在仓库根目录执行。训练子模块可用 `git submodule update --init --recursive` 初始化。当前 Android 配置使用 SDK 36、NDK 28.2.13676358、最低 API 26、arm64-v8a。准备 Flutter、Rust 的 `aarch64-linux-android` 目标和相应依赖。此轮使用 JDK 21。
+
+本地构建资源未纳入 Git。需准备 `app/android/app/src/main/assets/rime/` 下的万象方案及词典，以及 `app/android/app/libs/sherpa-onnx-1.13.5-qnn.aar`。来源与许可见[第三方声明](THIRD_PARTY_NOTICES.md)。不要直接打包个人使用中的 Rime 目录。首次使用 Flutter 请先在 `app/` 执行 `flutter pub get`。
 
 ```bash
-# 运行全部 Rust 单元测试
-cargo test --manifest-path rust/Cargo.toml --workspace
-
-# 从万象词库编译 .bxlex 并跑离线评测
-cargo run --manifest-path rust/Cargo.toml --release -p boxime-bench -- \
-  compile --rime-dir ~/.local/share/fcitx5/rime --out bench/work/wanxiang.bxlex
-
-cargo run --manifest-path rust/Cargo.toml --release -p boxime-bench -- \
-  eval --lexicon bench/work/wanxiang.bxlex --cases bench/cases/core_cases.json
+(cd rust && cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace)
+cargo build --manifest-path rust/Cargo.toml --release -p boxime-ffi -p boxime-bench
+bash scripts/build_android_rust.sh
+(cd app && flutter analyze --no-pub && flutter test --no-pub)
+(cd app/android && ./gradlew :app:testDebugUnitTest)
+(cd app && flutter build apk --debug --no-pub --target-platform android-arm64)
+(cd app && flutter build apk --release --no-pub --target-platform android-arm64)
 ```
 
-## 许可与隐私
+设置 `BOXIME_SPEECH_ARCHIVE` 为官方语音归档绝对路径可运行大文件解包测试。未配置发布签名时 Gradle 会提示并回退到调试签名。开发测试包位于 `app/build/app/outputs/flutter-apk/`。用 `python3 bench/replay.py --full --apk "$BASE_APK"` 在 Linux 对照原版固定词库，成包校验参数见[基准](docs/BENCHMARKS.md)。设备采样见 [Android 性能工具](scripts/android_perf.md)。
 
-Boxime 原创代码以 Apache License 2.0 授权，全文见 [`LICENSE`](LICENSE)。内置万象拼音词库（CC BY 4.0）及第三方组件的署名、许可文本与修改说明见 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) 与 [`licenses/`](licenses/)。数据处理与权限说明见 [`PRIVACY.md`](PRIVACY.md)。`ml/` 和 `ml-ctx/` 是独立子模块，训练代码均采用 Apache License 2.0，不随 APK 分发。
+## 许可
+
+Boxime 原创代码采用 [Apache License 2.0](LICENSE)。内置万象拼音词库采用 CC BY 4.0，第三方署名、许可和修改说明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) 与 [licenses](licenses/)。两个独立训练子模块不随 APK 分发。

@@ -18,7 +18,7 @@
 | AndroidX / Kotlin / Firebase / OkHttp / Apache Commons 等 | 见构建依赖 | Apache-2.0（部分 Google 组件适用 Google API Terms） | 是 |
 | Rust crates | 59 个直接或传递依赖 | MIT / Apache-2.0 / BSD-3-Clause / ISC / Zlib / Unicode-3.0 | 是（位于 `libboxime_ffi.so`） |
 | librime | rime/librime | BSD-3-Clause | 否（运行期按需动态加载，不随 APK 分发） |
-| 语音识别模型 | sherpa-onnx streaming zipformer bilingual zh-en | Apache-2.0 | 否（用户主动下载，见下文） |
+| 语音识别模型 | sherpa-onnx streaming zipformer bilingual zh-en | Apache-2.0 | 否（用户主动下载或本地导入，见下文） |
 
 Rust 依赖的逐项版本、仓库地址与许可全文见 [`licenses/rust-dependencies.md`](licenses/rust-dependencies.md)。
 
@@ -128,7 +128,7 @@ APK 通过 Gradle 依赖打包了 AndroidX（含 DocumentFile、Core、Lifecycle
 ## 不随 APK 分发的组件
 
 - **librime（BSD-3-Clause）**：仅作为可选运行期适配目标动态加载，应用不内置 librime 二进制。
-- **语音识别模型**：用户主动触发后从 https://github.com/k2fsa/sherpa-onnx/releases 下载 `sherpa-onnx-streaming-zipformer-bilingual-zh-en-2023-02-20`（Apache-2.0，模型卡见 https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-bilingual-zh-en-2023-02-20 ）。模型文件不随 APK 分发，下载与使用受其原始许可约束。
+- **语音识别模型**：用户主动触发后从 https://github.com/k2fsa/sherpa-onnx/releases 下载 `sherpa-onnx-streaming-zipformer-bilingual-zh-en-2023-02-20`（Apache-2.0，模型卡见 https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-bilingual-zh-en-2023-02-20 ）。也可通过系统文件选择器导入同一官方归档。模型文件不随 APK 分发，下载与使用受其原始许可约束。
 - **手写识别模型**：由 Google ML Kit / Google Play 服务按需下载和管理，适用前述 ML Kit 条款。
 
 ## 获取完整许可文本
