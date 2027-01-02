@@ -1,7 +1,7 @@
 name: boxime_app
 description: Boxime keyboard, simulator and Android input method.
 publish_to: none
-version: 1.0.1+2
+version: 1.0.2+3
 
 environment:
   sdk: ^3.10.0

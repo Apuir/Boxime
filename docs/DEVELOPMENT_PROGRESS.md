@@ -1,6 +1,6 @@
 # Boxime 开发记录
 
-2027-01-02，开发分支 `feat/boxime-next-generation`，起点为 v1.0.1 的 `2d32775`。子模块 `ml` 和 `ml-ctx` 分别保持在 `0c6a8df` 和 `c62ad59`。未向远程推送，未发布，保留分支待验收。
+本文记录 v1.0.1（`2d32775`）至 [v1.0.2](releases/v1.0.2.md) 期间的开发和真机验证。子模块 `ml` 和 `ml-ctx` 分别保持在 `0c6a8df` 和 `c62ad59`。正式安装包见 [GitHub Release](https://github.com/Apuir/Boxime/releases/tag/v1.0.2)。
 
 ## Android 真机调试
 
@@ -41,7 +41,7 @@
 | Python 与模型 | 性能采样脚本 9 项、语料隔离 3 项、两个子模块 12 和 7 项通过。真实 Linux ONNX Runtime 加载临时动态测试图，拒绝列宽错误的输出。未使用用户语料或训练正式权重 |
 | 构建 | Android Rust ARM64 Release 交叉编译通过。两种 APK 通过 `apksigner verify`、`zipalign -c -P 16 4` 和 ZIP CRC，包内 FFI 的代码段与交叉编译件一致。Gradle 提示需迁移内置 Kotlin 和废弃的窗口 API。尚未验证所有依赖在 16 KB 页设备上的实际运行 |
 
-## 本地测试包
+## 发布前的本地测试包
 
 路径前缀为 `app/build/app/outputs/flutter-apk/`。包名 `com.boxime.ime`，版本 `1.0.1+2`，仅 arm64-v8a，最低 API 26。Release 与 v1.0.1 签名匹配，Debug 签名不同。请用隔离测试设备，勿为了测试卸载有数据的原版。
 

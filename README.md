@@ -2,7 +2,11 @@
 
 Boxime 是一款本地优先的 Android 中文输入法。Rust 处理全拼、九键、双拼、词典和学习，Flutter 绘制键盘和设置，Android 输入法服务负责与编辑器交互。基础输入不依赖联网或神经模型。
 
-开发分支 `feat/boxime-next-generation` 的[进度与测试包](docs/DEVELOPMENT_PROGRESS.md)、[离线基准](docs/BENCHMARKS.md)、[架构](docs/ARCHITECTURE.md)、[验收计划](docs/ROADMAP.md)和[隐私说明](PRIVACY.md)随仓库维护。开发包沿用 v1.0.1 的包名和版本，建议使用独立测试设备，勿为安装 Debug 包卸载有数据的原版。
+[下载 v1.0.2](https://github.com/Apuir/Boxime/releases/tag/v1.0.2) · [更新说明与校验值](docs/releases/v1.0.2.md) · [隐私说明](PRIVACY.md)
+
+适用于 Android 8.0 及以上的 arm64-v8a 设备。已安装官方 v1.0.1 的用户可以直接覆盖更新。请勿为安装签名不同的 Debug 包卸载有数据的原版。
+
+开发资料包括[开发记录](docs/DEVELOPMENT_PROGRESS.md)、[离线与真机基准](docs/BENCHMARKS.md)、[架构](docs/ARCHITECTURE.md)和[验收计划](docs/ROADMAP.md)。
 
 ## 开始输入
 

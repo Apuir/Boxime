@@ -7,7 +7,7 @@ class LegalNoticePage extends StatelessWidget {
     showLicensePage(
       context: context,
       applicationName: '纸箱输入法',
-      applicationVersion: '1.0.1',
+      applicationVersion: '1.0.2',
       applicationLegalese: 'Boxime 原创代码以 Apache License 2.0 授权。\n'
           '内置词库与第三方组件的署名及许可全文见项目仓库的 '
           'THIRD_PARTY_NOTICES.md 与 licenses/ 目录。',

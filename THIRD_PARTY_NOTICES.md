@@ -1,6 +1,6 @@
 # 第三方组件与许可声明
 
-本文件适用于纸箱输入法（Boxime）v1.0.0 的 Android 安装包（`com.boxime.ime`）。Boxime 原创代码以 Apache License 2.0 授权（见根目录 `LICENSE`）；下列第三方组件与资源仍适用各自许可，不因随本应用分发而改变。
+本文件适用于纸箱输入法（Boxime）v1.0.2 的 Android 安装包（`com.boxime.ime`）。Boxime 原创代码以 Apache License 2.0 授权（见根目录 `LICENSE`）。下列第三方组件与资源仍适用各自许可，不因随本应用分发而改变。
 
 ## 组件清单
 
