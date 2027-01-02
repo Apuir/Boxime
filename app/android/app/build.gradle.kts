@@ -26,6 +26,10 @@ android {
 
     androidResources {
         noCompress += listOf("bxlex", "bxlm")
+        // A starter scheme can be copied from a desktop Rime directory. Never ship its history.
+        ignoreAssetsPatterns.addAll(
+            listOf("*.userdb", "*.userdb.txt", "user.yaml", "installation.yaml", "sync", "AGENTS.md"),
+        )
     }
 
     packaging {
