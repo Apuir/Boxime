@@ -3,6 +3,7 @@ import argparse
 import ctypes as c
 import hashlib
 import json
+import os
 import subprocess
 import tempfile
 import zipfile
@@ -14,6 +15,8 @@ parser = argparse.ArgumentParser()
 parser.add_argument("--apk", type=Path, default=Path("app/build/app/outputs/flutter-apk/Boxime-1.0.1-arm64-v8a.apk"))
 parser.add_argument("--check-build", type=Path, action="append", default=[],
                     help="Verify this build contains only the public starter files and compiles the same lexicon")
+parser.add_argument("--full", action="store_true",
+                    help="Also compare correction, stress the engine and replay seeded sessions on this lexicon")
 args = parser.parse_args()
 with args.apk.open("rb") as f:
     digest = hashlib.sha256()
@@ -86,3 +89,10 @@ with tempfile.TemporaryDirectory(prefix="boxime-eval-") as work:
     for cases in [HERE / "cases/core_cases.json", HERE / "cases/extended.json", HERE / "cases/holdout.json"]:
         print(cases.name, flush=True)
         subprocess.run([bin_dir / "boxime-bench", "eval", "--lexicon", lex, "--cases", cases], check=True)
+    if args.full:
+        subprocess.run([bin_dir / "boxime-bench", "compare-typos", "--lexicon", lex,
+                        "--cases", HERE / "cases"], check=True)
+        subprocess.run([bin_dir / "boxime-bench", "stress", "--lexicon", lex, "--rounds", "10"], check=True)
+        subprocess.run(["cargo", "test", "--locked", "--offline", "--release", "--manifest-path",
+                        "rust/Cargo.toml", "-p", "boxime-engine", "--test", "random_sessions"],
+                       env={**os.environ, "BOXIME_TEST_LEXICON": str(lex)}, check=True)
