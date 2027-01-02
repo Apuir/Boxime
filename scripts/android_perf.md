@@ -29,6 +29,7 @@ python3 -B scripts/android_perf.py --serial "$ANDROID_SERIAL" --seconds 60
 | `first_service_popup_ms` | 每个输入法服务实例从首次 onStartInputView 到首次纹理更新，含进程已预热、服务重建 | 单独观察 |
 | `warm_popup_ms` | 已知进程后续从 onStartInputView 到纹理更新，排除上行样本 | < 25 ms |
 | `key_to_frame_ms` | 触摸 ACTION_DOWN 到 Flutter 帧后回调传回宿主，包含手指停留、通道与调度耗时 | < 12 ms |
+| `release_to_frame_ms` | 同一触摸的 ACTION_UP 到上述回调。旧版日志或松手前已回调时缺失，取消的触摸不计 | 单独观察 |
 | `frame0_us` | 同一回调携带的引擎快路径耗时 | < 5000 µs |
 | `popup_pss_mib` | 弹出后后台线程读取的进程 PSS | 单独观察 |
 | `resident_pss_mib` | 采样窗口结束后每隔一秒读取一次最后活动的 Boxime 进程，最多三次，按 1024 KiB 换算为 1 MiB | < 85 MiB |

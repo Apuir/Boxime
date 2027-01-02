@@ -71,6 +71,7 @@ class BoximeInputMethodService : InputMethodService() {
 
     private var popupStart = 0L
     private var keyStart = 0L
+    private var keyRelease = 0L
     private var cold = true
     private var lastSyncedCursorContext: String? = null
     private val composition = EditorComposition()
@@ -387,6 +388,7 @@ class BoximeInputMethodService : InputMethodService() {
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 keyStart = event.eventTime
+                keyRelease = 0L
                 downRawX = event.rawX
                 downRawY = event.rawY
                 lastRawX = event.rawX
@@ -401,6 +403,11 @@ class BoximeInputMethodService : InputMethodService() {
                 }
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                if (event.actionMasked == MotionEvent.ACTION_UP) {
+                    keyRelease = event.eventTime
+                } else {
+                    keyStart = 0L
+                }
                 lastRawX = event.rawX
                 lastRawY = event.rawY
                 if (draggingFloating) {
@@ -1280,9 +1287,12 @@ class BoximeInputMethodService : InputMethodService() {
                 if (draggingFloating) finishFloatingDrag(commit)
             }
             "reportTelemetry" -> if (keyStart != 0L) {
-                val elapsed = SystemClock.uptimeMillis() - keyStart
+                val now = SystemClock.uptimeMillis()
+                val elapsed = now - keyStart
                 val us = call.argument<Number>("latency_us")
-                Log.i("BoximePerf", "key_to_frame_ms=$elapsed frame0_us=$us")
+                // A repeat can publish a frame before the finger lifts.
+                val release = if (keyRelease in keyStart..now) " release_to_frame_ms=${now - keyRelease}" else ""
+                Log.i("BoximePerf", "key_to_frame_ms=$elapsed frame0_us=$us$release")
                 keyStart = 0
             }
             else -> return result.notImplemented()

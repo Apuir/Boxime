@@ -19,6 +19,18 @@ def memory(total, pid=123, package=perf.PACKAGE):
 
 
 class SummaryTest(unittest.TestCase):
+    def test_release_timing_is_optional_and_bounded_by_touch_duration(self):
+        log = (
+            line("key_to_frame_ms=65 frame0_us=850 release_to_frame_ms=8") +
+            line("key_to_frame_ms=47 frame0_us=105") +
+            line("key_to_frame_ms=12 frame0_us=96 release_to_frame_ms=14") +
+            line("key_to_frame_ms=25 frame0_us=8 release_to_frame_ms=9 extra=text")
+        )
+        metrics = perf.summarize(log, 101, {123}, [])["metrics"]
+        self.assertEqual(metrics["frame0_us"]["n"], 3)
+        self.assertEqual(metrics["release_to_frame_ms"]["n"], 1)
+        self.assertEqual(metrics["release_to_frame_ms"]["max"], 8)
+
     def test_nearest_rank_and_strict_budget(self):
         values = list(range(100, 0, -1))
         self.assertEqual(perf.distribution(values, 85), {

@@ -17,6 +17,7 @@ LIMITS = {
     "first_service_popup_ms": None,
     "warm_popup_ms": 25,
     "key_to_frame_ms": 12,
+    "release_to_frame_ms": None,
     "frame0_us": 5000,
     "popup_pss_mib": None,
     "resident_pss_mib": 85,
@@ -25,7 +26,7 @@ LIMITS = {
 EVENT = re.compile(
     rb"(\d{1,12})\.\d+\s+(\d{1,10})\s+\d+\s+I\s+BoximePerf\s*:\s*"
     rb"(?:(popup_ms|cold_start_ms|pss_kb)=(\d{1,12})|"
-    rb"key_to_frame_ms=(\d{1,12}) frame0_us=(\d{1,12}))"
+    rb"key_to_frame_ms=(\d{1,12}) frame0_us=(\d{1,12})(?: release_to_frame_ms=(\d{1,12}))?)"
 )
 
 
@@ -92,6 +93,8 @@ def summarize(log, start_second, already_running, resident_kib):
             else:
                 metrics["key_to_frame_ms"].append(int(match[5]))
                 metrics["frame0_us"].append(int(match[6]))
+                if match[7] is not None and int(match[7]) <= int(match[5]):
+                    metrics["release_to_frame_ms"].append(int(match[7]))
     metrics["resident_pss_mib"] = [round(x / 1024, 4) for x in resident_kib]
     return {
         "source": "android_boxime_perf",

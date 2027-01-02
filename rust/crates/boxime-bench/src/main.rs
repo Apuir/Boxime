@@ -12,14 +12,14 @@ use std::{
     io::{self, BufRead, Write},
     path::Path,
     process::ExitCode,
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 const USAGE: &str = "boxime-bench compile --rime-dir DIR --out FILE.bxlex
 boxime-bench eval --lexicon FILE.bxlex --cases CASES.json [--lm FILE.bxlm]
 boxime-bench compare-typos --lexicon FILE.bxlex --cases FILE_OR_DIR [--lm FILE.bxlm]
-boxime-bench stress --lexicon FILE.bxlex [--rounds N]
+boxime-bench stress --lexicon FILE.bxlex [--rounds N] [--pause-ms N]
 boxime-bench repl --lexicon FILE.bxlex [--mode qwerty|t9|english]";
 
 fn main() -> ExitCode {
@@ -38,7 +38,7 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
         "compile" => &["--rime-dir", "--out"],
         "eval" | "compare-typos" => &["--lexicon", "--cases", "--lm"],
         "repl" => &["--lexicon", "--mode"],
-        "stress" => &["--lexicon", "--rounds"],
+        "stress" => &["--lexicon", "--rounds", "--pause-ms"],
         "-h" | "--help" => {
             println!("{USAGE}");
             return Ok(());
@@ -107,7 +107,11 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
             .map_or("10", String::as_str)
             .parse::<usize>()?;
         println!("Engine open: {open_us} us (mmap and validation, filesystem cache not flushed)");
-        return stress(&mut engine, rounds);
+        let pause_ms = flags
+            .get("--pause-ms")
+            .map_or("0", String::as_str)
+            .parse::<u16>()?;
+        return stress(&mut engine, rounds, Duration::from_millis(pause_ms.into()));
     }
     if cmd == "eval" {
         let cases: Vec<Case> = serde_json::from_slice(&fs::read(need("--cases")?)?)?;
@@ -121,7 +125,13 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
                 continue;
             }
             let mut latency = vec![];
-            if let Err(e) = type_input(&mut engine, &mode, line.trim(), &mut latency) {
+            if let Err(e) = type_input(
+                &mut engine,
+                &mode,
+                line.trim(),
+                &mut latency,
+                Duration::ZERO,
+            ) {
                 eprintln!("{e}");
                 continue;
             }
@@ -157,6 +167,7 @@ fn type_input(
     mode: &InputMode,
     input: &str,
     times: &mut Vec<u64>,
+    pause: Duration,
 ) -> Result<()> {
     engine.set_mode(mode.clone());
     for ch in input.chars() {
@@ -168,6 +179,7 @@ fn type_input(
             (InputMode::PinyinT9, _) => return Err(format!("invalid T9 input {input}").into()),
             _ => KeyInput::Char { ch },
         };
+        wait_between_keys(pause);
         times.push(engine.handle_input(key).latency_us);
     }
     Ok(())
@@ -238,7 +250,14 @@ fn percentiles(times: &mut [u64]) -> [u64; 5] {
     [50, 90, 95, 99, 100].map(|p| times[(p * times.len()).div_ceil(100) - 1])
 }
 
-fn stress(engine: &mut BoximeEngine, rounds: usize) -> Result<()> {
+// Pausing outside the Frame 0 clock lets mobile cores idle between actions.
+fn wait_between_keys(pause: Duration) {
+    if !pause.is_zero() {
+        std::thread::sleep(pause);
+    }
+}
+
+fn stress(engine: &mut BoximeEngine, rounds: usize, pause: Duration) -> Result<()> {
     if !(1..=1000).contains(&rounds) {
         return Err("rounds must be in 1..=1000".into());
     }
@@ -261,12 +280,19 @@ fn stress(engine: &mut BoximeEngine, rounds: usize) -> Result<()> {
                 "english_erase",
             ),
         ] {
-            type_input(engine, &mode, input, samples.entry(typing).or_default())?;
+            type_input(
+                engine,
+                &mode,
+                input,
+                samples.entry(typing).or_default(),
+                pause,
+            )?;
             if engine.snapshot().raw_input != input {
                 return Err(format!("{typing} diverged before deletion").into());
             }
             let times = samples.entry(deletion).or_default();
             for (i, _) in input.char_indices().rev() {
+                wait_between_keys(pause);
                 let frame = engine.handle_input(KeyInput::Backspace);
                 times.push(frame.latency_us);
                 if frame.raw_input != input[..i] || frame.committed_text.is_some() {
@@ -279,7 +305,9 @@ fn stress(engine: &mut BoximeEngine, rounds: usize) -> Result<()> {
             .cycle()
             .take(20)
         {
+            wait_between_keys(pause);
             let generation = engine.handle_input(KeyInput::Char { ch: 'a' }).generation;
+            wait_between_keys(pause);
             let frame = engine.set_mode(mode);
             samples
                 .entry("mode_switch")
@@ -293,13 +321,17 @@ fn stress(engine: &mut BoximeEngine, rounds: usize) -> Result<()> {
             }
         }
     }
-    println!("Frame 0, microseconds per action, {rounds} rounds, no neural model");
-    println!("Operation          Keys    P50    P90    P95    P99     Max");
+    println!(
+        "Frame 0, microseconds per action, {rounds} rounds, {} ms pause, no neural model",
+        pause.as_millis()
+    );
+    println!("Operation          Keys    P50    P90    P95    P99     Max   >=5ms");
     for (name, mut times) in samples {
         let [p, q, r, s, max] = percentiles(&mut times);
         println!(
-            "{name:<16} {:>6} {p:>6} {q:>6} {r:>6} {s:>6} {max:>7}",
-            times.len()
+            "{name:<16} {:>6} {p:>6} {q:>6} {r:>6} {s:>6} {max:>7} {:>7}",
+            times.len(),
+            times.iter().filter(|&&us| us >= 5000).count()
         );
     }
     if let Ok(status) = fs::read_to_string("/proc/self/status") {
@@ -324,7 +356,7 @@ fn run_case(engine: &mut BoximeEngine, case: &Case, times: &mut Vec<u64>) -> Res
     {
         return Err(format!("invalid case {}", case.input).into());
     }
-    type_input(engine, &mode, &case.input, times)?;
+    type_input(engine, &mode, &case.input, times, Duration::ZERO)?;
     let mut locked = true;
     for pin in &case.pinned {
         let Some(index) = engine
@@ -444,9 +476,9 @@ mod tests {
             None,
         )
         .unwrap();
-        assert!(stress(&mut engine, 0).is_err());
-        assert!(stress(&mut engine, 1001).is_err());
-        stress(&mut engine, 1).unwrap();
+        assert!(stress(&mut engine, 0, Duration::ZERO).is_err());
+        assert!(stress(&mut engine, 1001, Duration::ZERO).is_err());
+        stress(&mut engine, 1, Duration::ZERO).unwrap();
         assert!(engine.snapshot().raw_input.is_empty());
     }
 
