@@ -6,6 +6,7 @@ import 'package:boxime_app/ime/ime_host_channel.dart';
 import 'package:boxime_app/keyboard/boxime_keyboard_view.dart';
 import 'package:boxime_app/keyboard/candidate_bar.dart';
 import 'package:boxime_app/keyboard/keyboard_controller.dart';
+import 'package:boxime_app/keyboard/keyboard_keys.dart';
 import 'package:boxime_app/models/engine.dart';
 import 'package:boxime_app/models/layout.dart';
 import 'package:boxime_app/models/settings.dart';
@@ -167,7 +168,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('candidate bar renders, expands to 5x5 grid, and commits selection', (tester) async {
+  testWidgets('candidate bar expands, filters and commits selection', (tester) async {
     final editor = _TestEditorHost();
     final controller = KeyboardController(MockBoximeBridge(), editor);
     addTearDown(controller.dispose);
@@ -203,6 +204,51 @@ void main() {
     await tester.pumpAndSettle();
     expect(editor.commits, contains(firstText));
     expect(controller.expanded, isFalse);
+  });
+
+  testWidgets('expanded candidates use keyboard keycaps and preserve actions on a narrow T9',
+      (tester) async {
+    final c = KeyboardController(MockBoximeBridge(), _TestEditorHost());
+    addTearDown(c.dispose);
+    c.settingsStore.update((s) => s.copyWith(
+      feedback: s.feedback.copyWith(keyGapHorizontalDp: 4, keyGapVerticalDp: 2),
+      inputBehavior: s.inputBehavior.copyWith(showCandidateIndex: true, showCandidateBorder: true),
+    ));
+    c.input({'kind': 't9_digit', 'digit': 6});
+    c.input({'kind': 't9_digit', 'digit': 4});
+    c.expand(true);
+    await tester.pumpWidget(_wrapSurface(c, width: 320, height: 302));
+    final first = find.text('1. 你');
+    Container cap() => tester.widget<Container>(find.descendant(
+      of: find.ancestor(of: first, matching: find.byType(KeyboardKeycap)),
+      matching: find.byType(Container),
+    ));
+    BoxDecoration surface() => cap().decoration! as BoxDecoration;
+    expect(find.byKey(const Key('t9_inferred')), findsOneWidget);
+    expect(cap().margin, const EdgeInsets.symmetric(horizontal: 4, vertical: 2));
+    expect(surface().border, isNotNull);
+    expect(surface().boxShadow, isNotEmpty);
+    final finger = await tester.startGesture(tester.getCenter(first));
+    await tester.pump();
+    expect(surface().color, c.palette.keyPressed);
+    expect(surface().boxShadow, isNull);
+    await finger.cancel();
+    await tester.pumpAndSettle();
+    c.appearance(ThemeStyle.classicCrisp, true);
+    await tester.pumpAndSettle();
+    expect(surface().color, c.palette.keyBg);
+    expect(surface().borderRadius, BorderRadius.circular(c.palette.cornerRadiusDp));
+    expect(surface().boxShadow, isNull);
+    await tester.longPress(first);
+    await tester.pumpAndSettle();
+    expect(c.actionCandidateIndex, 0);
+    expect(find.byKey(const Key('candidate_copy_btn')), findsOneWidget);
+    c.closeCandidateActions();
+    await tester.pump();
+    await tester.tap(find.byKey(const Key('expanded_backspace_btn')));
+    await tester.pumpAndSettle();
+    expect(c.snapshot.rawInput, '6');
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('Boxime Craft, Classic Crisp, and Dynamic themes render in light and dark modes',
