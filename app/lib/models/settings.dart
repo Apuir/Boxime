@@ -453,6 +453,7 @@ class GestureSettings {
   final SymbolGestureMode symbolGestureMode;
   final int longPressDelayMs;
   final bool longPressSpaceVoice;
+  final bool doubleSpacePeriod;
   final double swipeUpRatio;
   final double swipeUpDirectionTan;
   final double cursorStepDp;
@@ -461,6 +462,7 @@ class GestureSettings {
     this.symbolGestureMode = SymbolGestureMode.both,
     this.longPressDelayMs = 220,
     this.longPressSpaceVoice = true,
+    this.doubleSpacePeriod = false,
     this.swipeUpRatio = 1.0,
     this.swipeUpDirectionTan = 1.5,
     this.cursorStepDp = 12.0,
@@ -479,6 +481,7 @@ class GestureSettings {
     return GestureSettings(
       symbolGestureMode: SymbolGestureMode.fromWire(j['symbol_gesture_mode']),
       longPressSpaceVoice: j['long_press_space_voice'] as bool? ?? true,
+      doubleSpacePeriod: j['double_space_period'] == true,
       longPressDelayMs: ((j['long_press_delay_ms'] as num?)?.toInt() ?? 220).clamp(140, 520),
       swipeUpRatio: d('swipe_up_ratio', 1.0, 0.4, 1.5),
       swipeUpDirectionTan: d('swipe_up_direction_tan', 1.5, 0.5, 4.0),
@@ -490,6 +493,7 @@ class GestureSettings {
         'symbol_gesture_mode': symbolGestureMode.wire,
         'long_press_delay_ms': longPressDelayMs,
         'long_press_space_voice': longPressSpaceVoice,
+        'double_space_period': doubleSpacePeriod,
         'swipe_up_ratio': swipeUpRatio,
         'swipe_up_direction_tan': swipeUpDirectionTan,
         'cursor_step_dp': cursorStepDp,
@@ -499,6 +503,7 @@ class GestureSettings {
     SymbolGestureMode? symbolGestureMode,
     int? longPressDelayMs,
     bool? longPressSpaceVoice,
+    bool? doubleSpacePeriod,
     double? swipeUpRatio,
     double? swipeUpDirectionTan,
     double? cursorStepDp,
@@ -506,6 +511,7 @@ class GestureSettings {
     return GestureSettings(
       symbolGestureMode: symbolGestureMode ?? this.symbolGestureMode,
       longPressSpaceVoice: longPressSpaceVoice ?? this.longPressSpaceVoice,
+      doubleSpacePeriod: doubleSpacePeriod ?? this.doubleSpacePeriod,
       longPressDelayMs: (longPressDelayMs ?? this.longPressDelayMs).clamp(140, 520),
       swipeUpRatio: (swipeUpRatio ?? this.swipeUpRatio).clamp(0.4, 1.5).toDouble(),
       swipeUpDirectionTan: (swipeUpDirectionTan ?? this.swipeUpDirectionTan).clamp(0.5, 4.0).toDouble(),
@@ -520,6 +526,7 @@ class GestureSettings {
           symbolGestureMode == other.symbolGestureMode &&
           longPressDelayMs == other.longPressDelayMs &&
           longPressSpaceVoice == other.longPressSpaceVoice &&
+          doubleSpacePeriod == other.doubleSpacePeriod &&
           swipeUpRatio == other.swipeUpRatio &&
           swipeUpDirectionTan == other.swipeUpDirectionTan &&
           cursorStepDp == other.cursorStepDp;
@@ -529,6 +536,7 @@ class GestureSettings {
         symbolGestureMode,
         longPressDelayMs,
         longPressSpaceVoice,
+        doubleSpacePeriod,
         swipeUpRatio,
         swipeUpDirectionTan,
         cursorStepDp,

@@ -424,7 +424,7 @@ class _SettingsHomeScreen extends StatelessWidget {
             Icons.vibration_rounded,
             () => push(FeedbackGestureSettingsPage(store: store)),
             summary: _feedbackSummary(s),
-            keywords: '音效 声音 振动 震动 长按 空格 光标 气泡 上滑',
+            keywords: '音效 声音 振动 震动 长按 空格 双击 句号 光标 气泡 上滑',
           ),
           _SettingsEntry(
             'privacy',

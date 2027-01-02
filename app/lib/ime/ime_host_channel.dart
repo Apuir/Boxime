@@ -30,11 +30,16 @@ abstract interface class EditorHost {
 }
 
 abstract interface class RevisableEditor {
+  void commitSpace(String text, int generation, String period);
   void commitCandidate(String text, int generation);
   Future<bool> replaceCandidate(int generation, String replacement);
 }
 
 class ImeHostChannel implements EditorHost, RevisableEditor {
+  @override
+  void commitSpace(String text, int generation, String period) =>
+      _fire('edit', _edit('commitSpace', {'text': text, 'generation': generation, 'period': period}));
+
   @override
   void commitCandidate(String text, int generation) =>
       _fire('edit', _edit('commitCandidate', {'text': text, 'generation': generation}));

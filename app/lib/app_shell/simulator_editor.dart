@@ -7,9 +7,31 @@ class SimulatorEditor extends TextEditingController implements EditorHost, Revis
   int? _candidateId;
   TextEditingValue? _candidateState;
   int _candidateLength = 0;
+  Stopwatch? _space;
+  int _spaceSequence = -1;
+
+  @override
+  void commitSpace(String text, int generation, String period) {
+    final watch = _space;
+    _space = null;
+    if (text == ' ' && generation == _spaceSequence + 1 && watch != null && watch.elapsedMilliseconds <= 360 &&
+        value == _candidateState && selection.end >= 2 &&
+        RegExp(r'[a-zA-Z0-9㐀-鿿]').hasMatch(this.text[selection.end - 2])) {
+      _candidateState = null;
+      _replace(TextRange(start: selection.end - 1, end: selection.end), period);
+      return;
+    }
+    commitText(text);
+    _spaceSequence = generation;
+    _space = Stopwatch()..start();
+    _candidateState = value;
+    _candidateId = null;
+  }
+
 
   @override
   void commitCandidate(String text, int generation) {
+    _space = null;
     commitText(text);
     _candidateId = generation;
     _candidateState = value;

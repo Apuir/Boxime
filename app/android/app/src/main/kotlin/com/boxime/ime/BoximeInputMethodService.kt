@@ -1159,7 +1159,7 @@ class BoximeInputMethodService : InputMethodService() {
                 return
             }
             val method = call.argument<String>("method")!!
-            if (method != "replaceCandidate") committedWord = null
+            if (method != "replaceCandidate" && method != "commitSpace") committedWord = null
             handleCall(MethodCall(method, call.argument<Any>("value")), result)
             return
         }
@@ -1175,6 +1175,28 @@ class BoximeInputMethodService : InputMethodService() {
                 result.success(ic != null && id != null && replacement != null &&
                     runCatching { replaceCandidate(ic, id, replacement) }.getOrDefault(false))
                 return
+            }
+            "commitSpace" -> {
+                val id = call.argument<Number>("generation")!!.toLong()
+                val word = committedWord
+                val text = call.argument<String>("text")!!
+                val period = call.argument<String>("period")!!
+                if (ic != null && text == " " && !privateContext &&
+                    word?.precedesSecondSpace(id, SystemClock.uptimeMillis()) == true) {
+                    val replaced = runCatching { replaceCandidate(ic, word.generation, period) }.getOrNull()
+                    // A rejected selection can leave a remote editor in an unknown state.
+                    if (replaced != false || runCatching { ic.getSelectedText(0)?.isNotEmpty() == true }
+                            .getOrDefault(true)) {
+                        result.success(null)
+                        return
+                    }
+                }
+                committedWord = null
+                composition.reset()
+                if (ic != null && ic.commitText(text, 1) && !privateContext) {
+                    recordEditOp(inserted = text)
+                    committedWord = CommittedWord(id, " ", SystemClock.uptimeMillis())
+                }
             }
             "commitText", "commitCandidate" -> {
                 composition.reset()

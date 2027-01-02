@@ -176,6 +176,9 @@ class KeyboardController extends ChangeNotifier {
   bool _sessionClosed = false;
   bool _voiceAllowed = false;
   int _sessionEpoch = 0;
+  // Cursor context notifications advance the decoder generation between taps.
+  // Only keyboard actions should break a double-space sequence.
+  int _keySequence = 0;
   int get sessionEpoch => _sessionEpoch;
   bool? _restoreEnglish;
   String _fieldLayout = 'text';
@@ -191,6 +194,7 @@ class KeyboardController extends ChangeNotifier {
   }
 
   void _beginSession() {
+    _keySequence++;
     _forgetCommit();
     _handwritingCandidates = const [];
     _handwritingClearEpoch++;
@@ -616,6 +620,7 @@ class KeyboardController extends ChangeNotifier {
     bool pushHistory = true,
   }) {
     _cancelIdlePredictionTimer();
+    _keySequence++;
     // Capture full-screen handwriting state BEFORE mutating `_handwritingFullScreen`,
     // `kind`, or `overlay`, so leaving full-screen handwriting ALWAYS syncs back to
     // the docked window height on Android.
@@ -1885,6 +1890,7 @@ class KeyboardController extends ChangeNotifier {
   }
 
   void input(Json key) {
+    _keySequence++;
     _forgetCommit();
     if (_sessionClosed && editor is ImeHostChannel) return;
     if (converting) {
@@ -1948,7 +1954,11 @@ class KeyboardController extends ChangeNotifier {
     snapshot = frame;
     final commit = frame.committedText;
     if (commit != null && commit.isNotEmpty) {
-      if (composing && !english && !privateSession && frame.rawInput.isEmpty &&
+      if (settings.gesture.doubleSpacePeriod && !privateSession && kindTag == 'space' &&
+          (english || !composing) && commit.endsWith(' ') && isComposingLayout &&
+          editor is RevisableEditor) {
+        (editor as RevisableEditor).commitSpace(commit, _keySequence, english ? '. ' : '。');
+      } else if (composing && !english && !privateSession && frame.rawInput.isEmpty &&
           (kindTag == 'select_candidate' || kindTag == 'space') &&
           editor is RevisableEditor && bridge is NativeBoximeBridge) {
         _commitGeneration = frame.generation;

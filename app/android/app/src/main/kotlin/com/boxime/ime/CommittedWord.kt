@@ -1,6 +1,6 @@
 package com.boxime.ime
 
-/** Created only for a successful Chinese candidate commit in a normal session. */
+/** Created only for a successful candidate or space commit in a normal session. */
 internal class CommittedWord(
     val generation: Long,
     val text: String,
@@ -22,6 +22,10 @@ internal class CommittedWord(
         context = left
         return true
     }
+
+    fun precedesSecondSpace(nextGeneration: Long, now: Long): Boolean =
+        valid && text == " " && generation + 1 == nextGeneration &&
+            now - committedAt in 0..360 && context?.dropLast(1)?.lastOrNull()?.isLetterOrDigit() == true
 
     fun range(generation: Long, now: Long, start: Int, stop: Int, left: String): IntRange? {
         if (!valid || end < 0 || generation != this.generation || now - committedAt !in 0..30_000 ||

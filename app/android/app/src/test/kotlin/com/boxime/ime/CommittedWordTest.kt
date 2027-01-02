@@ -25,3 +25,17 @@ class CommittedWordTest {
         assertEquals(2..4, word.range(9, 20, 5, 5, "前缀𠮷野"))
     }
 }
+
+class DoubleSpaceTest {
+    @Test fun requiresLetterDeadlineAndConsecutiveGeneration() {
+        val space = CommittedWord(10, " ", 0)
+        assertFalse(space.precedesSecondSpace(11, 300))
+        space.acknowledge(3, "你好 ")
+        assertTrue(space.precedesSecondSpace(11, 300))
+        assertFalse(space.precedesSecondSpace(12, 300))
+        assertFalse(space.precedesSecondSpace(11, 361))
+        val previous = CommittedWord(10, " ", 0)
+        previous.acknowledge(3, "好。 ")
+        assertFalse(previous.precedesSecondSpace(11, 200))
+    }
+}

@@ -144,6 +144,13 @@ class FeedbackGestureSettingsPage extends StatelessWidget {
                         value: g.longPressSpaceVoice,
                         onChanged: (v) => updateGesture((c) => c.copyWith(longPressSpaceVoice: v)),
                       ),
+                      SwitchListTile.adaptive(
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text('双击空格输入句号'),
+                        subtitle: const Text('文字后连按两次空格，中文输入句号，英文输入句点和空格。无痕时停用。'),
+                        value: g.doubleSpacePeriod,
+                        onChanged: (v) => updateGesture((c) => c.copyWith(doubleSpacePeriod: v)),
+                      ),
                       const SizedBox(height: 8),
                       const Text('符号手势', style: TextStyle(fontWeight: FontWeight.w600)),
                       const SizedBox(height: 8),
