@@ -1,3 +1,4 @@
+import 'package:boxime_app/app_shell/pages/legal_page.dart';
 import 'package:boxime_app/app_shell/pages/privacy_page.dart';
 import 'package:boxime_app/app_shell/simulator.dart';
 import 'package:boxime_app/models/settings.dart';
@@ -6,6 +7,18 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  testWidgets('privacy notice explains local history and backup exposure at 320dp', (t) async {
+    t.view.physicalSize = const Size(320, 600);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.resetPhysicalSize);
+    addTearDown(t.view.resetDevicePixelRatio);
+    await t.pumpWidget(const MaterialApp(home: LegalNoticePage()));
+    for (final text in ['无痕输入', '备份未加密', '离线笔画找字', 'Flutter 与 Dart 组件许可']) {
+      await t.scrollUntilVisible(find.textContaining(text), 180);
+      expect(t.takeException(), isNull);
+    }
+  });
+
   test('privacy defaults and settings import normalize app identifiers', () {
     final legacy = BoximeSettings.fromJson({'schema_version': 1});
     expect(legacy.incognito, isFalse);

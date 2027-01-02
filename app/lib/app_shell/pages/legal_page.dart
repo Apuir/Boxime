@@ -23,23 +23,32 @@ class LegalNoticePage extends StatelessWidget {
         children: [
           const _SectionTitle('数据处理'),
           const _TextCard(
-            '纸箱输入法的输入内容、候选、个人词库、短语、设置与剪贴板历史均在本机处理与保存，'
-            '不会上传。应用不设账号，也不含广告或自建统计组件。',
+            '纸箱输入法在本机处理按键和候选。普通输入时可在本机学习选词和前文搭配。'
+            '可在「个人词库」删除词条，或在「输入与引擎」重置用户词频。',
+          ),
+          const _TextCard(
+            '密码框仅直接输入。无痕输入和禁止个性化的输入框会暂停个人学习、上下文联想和剪贴板自动记录。'
+            '可在「隐私与无痕输入」按应用包名开启。接收文字的应用仍可保存内容。',
+          ),
+          const _TextCard(
+            '导出的备份未加密。个人词库可包含词频和前文，方案文件可包含自定义词典。'
+            '请妥善选择保存位置，云盘可能同步这些文件。备份不含剪贴板历史。',
           ),
           const _TextCard(
             '剪贴板历史开启时，普通文本可在键盘上快捷粘贴，2 分钟后提示消失。系统标为敏感的内容会被跳过。'
             '开启验证码识别后，复制的验证码短信和 4–8 位数字只用于临时填入。\n'
             '验证码识别默认关闭，仅在开启并授权后读取新短信，提取的验证码只在内存中保留最长 '
-            '3 分钟，不写入剪贴板历史或磁盘。语音识别由本机离线模型完成，录音不会上传；'
-            '语音模型仅在主动下载时访问 GitHub。',
+            '3 分钟，不写入剪贴板历史或磁盘。语音在本机离线识别，录音不会上传。'
+            '语音模型可从本地导入，主动下载时会访问 GitHub。',
           ),
           const SizedBox(height: 16),
           const _SectionTitle('手写识别与 Google ML Kit'),
           const _TextCard(
-            '手写识别由 Google ML Kit Digital Ink Recognition 提供，笔迹识别在设备端完成，'
-            'ML Kit 不会将笔迹与识别结果发送给 Google。手写模型可能通过 Google Play 服务下载；'
+            '离线笔画找字使用本机笔画词典，无需 Google 服务。'
+            '自由手写使用 Google ML Kit Digital Ink Recognition，在设备端识别。'
+            '手写模型可能通过 Google Play 服务下载。'
             '根据 Google ML Kit 服务条款，ML Kit 可能联系 Google 服务器获取更新与兼容信息，'
-            '并发送 API 性能与使用情况的指标数据。无 Google Play 服务的设备可能无法使用手写。',
+            '并发送 API 性能与使用情况的指标数据。无 Google Play 服务的设备可能无法使用自由手写。',
           ),
           const SizedBox(height: 16),
           const _SectionTitle('权限'),

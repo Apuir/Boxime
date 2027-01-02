@@ -394,6 +394,8 @@ class _SchemeManagerPageState extends State<SchemeManagerPage> {
                             status.activeSchemeName,
                             style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 15),
                           ),
+                          const SizedBox(height: 6),
+                          const Text('部署会编译拼音词典和词包。当前安卓版本不执行 Rime 脚本和插件。'),
                           if (status.rootDir.isNotEmpty) ...[
                             const SizedBox(height: 4),
                             Text(

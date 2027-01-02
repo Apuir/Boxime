@@ -57,6 +57,7 @@ void main() {
       expect(call.method, 'exportBackup');
       return count;
     });
+    expect(find.textContaining('不执行 Rime 脚本'), findsOneWidget);
     await tap(t, '备份方案文件');
     expect(find.textContaining('已备份'), findsNothing);
     count = 3;
