@@ -724,13 +724,15 @@ impl Lattice {
                         (cursor, state.syllables.push(edge.id, edge.end, initial))
                     };
                     let count = syllables.len as usize;
-                    let entries =
-                        cursor.entries(if matches!(typing, Typing::Corrected | Typing::Double) {
-                            6
-                        } else {
-                            BEAM
-                        });
-                    if !entries.is_empty() && (!initial || count != 1) {
+                    let limit = if matches!(typing, Typing::Corrected | Typing::Double) {
+                        6
+                    } else {
+                        BEAM
+                    };
+                    if (!initial || count != 1)
+                        && let entries = cursor.entries(limit)
+                        && !entries.is_empty()
+                    {
                         words.push(Word {
                             entries,
                             end: edge.end,
@@ -819,14 +821,14 @@ impl Lattice {
 
 #[derive(Clone, Copy)]
 struct Path<'a> {
-    previous: Option<(usize, usize)>,
+    // The predecessor always ends at raw_start, in an already finalized beam.
+    previous: usize,
     last: &'a str,
     score: f32,
     count: usize,
     typing: Typing,
     syllables: SyllableSeq,
     raw_start: usize,
-    raw_end: usize,
 }
 
 type Beams<'a> = Vec<Vec<Path<'a>>>;
@@ -836,10 +838,9 @@ fn insert<'a>(beam: &mut Vec<Path<'a>>, path: Path<'a>) {
     if i >= BEAM {
         return;
     }
-    if let Some(duplicate) = beam
-        .iter()
-        .position(|p| p.previous == path.previous && p.last == path.last)
-    {
+    if let Some(duplicate) = beam.iter().position(|p| {
+        p.raw_start == path.raw_start && p.previous == path.previous && p.last == path.last
+    }) {
         if duplicate < i {
             return;
         }
@@ -858,14 +859,13 @@ fn search<'a>(
 ) -> (Beams<'a>, Vec<Candidate>) {
     let mut beams: Beams = vec![Vec::new(); graph.nodes.len()];
     beams[graph.start].push(Path {
-        previous: None,
+        previous: 0,
         last: "",
         score: 0.0,
         count: 0,
         typing: Typing::Full,
         syllables: SyllableSeq::default(),
         raw_start: graph.start,
-        raw_end: graph.start,
     });
     let mut prefixes = Vec::new();
     for start in graph.start..graph.end() {
@@ -873,6 +873,8 @@ fn search<'a>(
             continue;
         }
         let (past, future) = beams.split_at_mut(start + 1);
+        let first = start == graph.start;
+        let penalty = if first { 0.0 } else { SEGMENT_COST };
         if !graph.t9 {
             crate::mixed::visit(lex, raw, pins, start, |end, text, score| {
                 let target = &mut future[end - start - 1];
@@ -880,33 +882,50 @@ fn search<'a>(
                     if prev.typing != Typing::Full {
                         continue;
                     }
-                    let first = prev.count == 0;
+                    let total = prev.score + score - penalty;
+                    if target.len() == BEAM && total <= target[BEAM - 1].score {
+                        break;
+                    }
                     insert(
                         target,
                         Path {
-                            previous: (!first).then_some((start, index)),
+                            previous: index,
                             last: text,
-                            score: prev.score + score - if first { 0.0 } else { SEGMENT_COST },
+                            score: total,
                             count: prev.count + 1,
                             typing: Typing::Full,
                             syllables: SyllableSeq::default(),
                             raw_start: start,
-                            raw_end: end,
                         },
                     );
                 }
             });
         }
         for word in graph.words(lex, start, initial_cost) {
+            // An unpinned T9 vowel cannot extend a sentence as a word on its
+            // own. Multi-syllable words ending in that vowel remain eligible.
+            if graph.t9
+                && !first
+                && word.end - start == 1
+                && word.typing == Typing::Full
+                && !graph.nodes[start].pinned
+            {
+                continue;
+            }
             let target = &mut future[word.end - start - 1];
+            let prefix = first
+                && word.end < graph.end()
+                && !matches!(word.typing, Typing::Corrected | Typing::Double);
             for entry in word.entries {
                 let score = log_freq(entry.weight) + word.cost;
-                let text = lex.text(entry);
-                if start == graph.start
-                    && word.end < graph.end()
-                    && !matches!(word.typing, Typing::Corrected | Typing::Double)
-                    && text.chars().nth(1).is_some()
+                if !prefix
+                    && target.len() == BEAM
+                    && past[start][0].score + score - penalty <= target[BEAM - 1].score
                 {
+                    continue;
+                }
+                let text = lex.text(entry);
+                if prefix && text.chars().nth(1).is_some() {
                     let (prefix_py, prefix_comment) = format_word_readings(
                         lex,
                         graph,
@@ -930,20 +949,7 @@ fn search<'a>(
                     ));
                 }
                 for (index, prev) in past[start].iter().enumerate() {
-                    // Never chain an unpinned 1-digit T9 vowel ('o'/'a'/'e') onto a preceding
-                    // word as an artificial multi-word sentence (prevents "破哦"/"我哦"/"破啊").
-                    // Genuine lexical phrases ending in a/o/e (e.g. "天鹅", "余额") are matched
-                    // directly as single trie words with prev.count == 0.
-                    if graph.t9
-                        && prev.count > 0
-                        && word.end - start == 1
-                        && word.typing == Typing::Full
-                        && !graph.nodes[start].pinned
-                    {
-                        continue;
-                    }
-                    let total =
-                        prev.score + score - if prev.count == 0 { 0.0 } else { SEGMENT_COST };
+                    let total = prev.score + score - penalty;
                     // Predecessors are finalized and sorted; no later one can
                     // improve the beam once this bound fails.
                     if target.len() == BEAM && total <= target[BEAM - 1].score {
@@ -955,14 +961,13 @@ fn search<'a>(
                     insert(
                         target,
                         Path {
-                            previous: (prev.count > 0).then_some((start, index)),
+                            previous: index,
                             last: text,
                             score: total,
                             count: prev.count + word.count,
                             typing,
                             syllables: word.syllables,
                             raw_start: start,
-                            raw_end: word.end,
                         },
                     );
                 }
@@ -1144,6 +1149,7 @@ fn complete(
         let mut py_parts = SmallVec::<[String; 8]>::new();
         let mut dict_parts = SmallVec::<[String; 8]>::new();
         let mut step = path;
+        let mut step_end = end;
         let mut ids = SmallVec::<[SyllableId; 16]>::new();
         let use_context = path.count >= 5 && path.typing != Typing::Initial;
         loop {
@@ -1158,15 +1164,18 @@ fn complete(
                 step.last,
                 raw,
                 step.raw_start,
-                step.raw_end,
+                step_end,
                 &step.syllables,
             );
             if let Some(h) = honest {
                 dict_parts.push(dict.unwrap_or_else(|| h.clone()));
                 py_parts.push(h);
             }
-            let Some((pos, i)) = step.previous else { break };
-            step = &beams[pos][i];
+            if step.raw_start == graph.start {
+                break;
+            }
+            step_end = step.raw_start;
+            step = &beams[step_end][step.previous];
         }
         let single = parts.len() == 1 && path.last.chars().nth(1).is_none();
         // One-syllable characters are paged by the posting-list merge.

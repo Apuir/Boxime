@@ -5,7 +5,7 @@ use crate::{
 use boxime_core::{BoximeError, BoximeResult};
 use memmap2::Mmap;
 use smallvec::SmallVec;
-use std::{collections::HashMap, fs::File, ops::Range, path::Path, sync::OnceLock};
+use std::{collections::HashMap, fs::File, ops::Range, path::Path};
 
 enum Backing {
     Owned(Vec<u8>),
@@ -31,10 +31,11 @@ pub struct MmapLexicon {
     arena: Range<usize>,
     singles: Range<usize>,
     phrases: Index,
+    phrase_bounds: Vec<u32>,
     abbrev: Index,
     t9: Index,
     english: Index,
-    char_readings: OnceLock<HashMap<char, SmallVec<[SyllableId; 3]>>>,
+    char_readings: HashMap<char, SmallVec<[SyllableId; 4]>>,
 }
 
 fn invalid() -> BoximeError {
@@ -127,6 +128,33 @@ impl Index {
 }
 
 impl<'a> View<'a> {
+    // The lattice restarts at the root for each reachable key. Index the two
+    // widest levels once, keeping the mapped BXLEX001 postings as the only copy.
+    fn phrase_bounds(self) -> BoximeResult<Vec<u32>> {
+        let n = SYLLABLES.len();
+        if self.len() < n {
+            return Ok(Vec::new());
+        }
+        // Slot zero in each row is the standalone syllable. The next row's
+        // first boundary doubles as the end of the preceding row.
+        let mut bounds = Vec::with_capacity(n * (n + 1) + 1);
+        for i in 0..self.len() {
+            let key = self.key(i);
+            let first = u16::from_be_bytes([key[0], key[1]]) as usize;
+            let second = if key.len() == 2 {
+                0
+            } else {
+                u16::from_be_bytes([key[2], key[3]]) as usize + 1
+            };
+            if first >= n || second > n {
+                return Err(invalid());
+            }
+            bounds.resize(first * (n + 1) + second + 1, i as u32);
+        }
+        bounds.resize(n * (n + 1) + 1, self.len() as u32);
+        Ok(bounds)
+    }
+
     fn len(self) -> usize {
         self.groups.len() / 8 - 1
     }
@@ -173,12 +201,32 @@ impl<'a> View<'a> {
 #[derive(Clone, Copy)]
 pub struct PhraseCursor<'a> {
     view: View<'a>,
+    bounds: &'a [u32],
     lo: usize,
     hi: usize,
     depth: usize,
 }
 impl<'a> PhraseCursor<'a> {
     pub fn advance(self, id: SyllableId) -> Option<Self> {
+        if !self.bounds.is_empty() {
+            let id = id as usize;
+            let range = if self.depth == 0 {
+                let stride = SYLLABLES.len() + 1;
+                id * stride..=(id + 1) * stride
+            } else {
+                id + 1..=id + 2
+            };
+            let row = self.bounds.get(range)?;
+            let lo = row[0] as usize;
+            let hi = row[row.len() - 1] as usize;
+            return (lo < hi).then_some(Self {
+                lo,
+                hi,
+                bounds: if self.depth == 0 { row } else { &[] },
+                depth: self.depth + 2,
+                ..self
+            });
+        }
         let next = |key: &[u8]| {
             key.get(self.depth..self.depth + 2)
                 .map(|b| u16::from_be_bytes([b[0], b[1]]))
@@ -215,7 +263,16 @@ impl MmapLexicon {
     /// The caller keeps this file immutable while a mapping is in use.
     pub fn open_file(file: &File) -> BoximeResult<Self> {
         // SAFETY: the lexicon is a read-only asset with the lifetime contract above.
-        Self::parse(Backing::Mapped(unsafe { Mmap::map(file)? }))
+        let lexicon = Self::parse(Backing::Mapped(unsafe { Mmap::map(file)? }))?;
+        #[cfg(any(target_os = "android", target_os = "linux"))]
+        if let Backing::Mapped(map) = &lexicon.data {
+            // Validation touches the entire file. Drop those resident pages
+            // before publishing the lexicon, keeping the file cache intact.
+            // SAFETY: no slices escaped parse, and this mapping is read-only
+            // over an immutable file. Refaults therefore see the same bytes.
+            let _ = unsafe { map.unchecked_advise(memmap2::UncheckedAdvice::DontNeed) };
+        }
+        Ok(lexicon)
     }
     pub fn from_bytes(bytes: Vec<u8>) -> BoximeResult<Self> {
         Self::parse(Backing::Owned(bytes))
@@ -233,10 +290,32 @@ impl MmapLexicon {
         let strings = &bytes[arena.clone()];
         let singles = r.take(SYLLABLES.len() * 8)?;
         let phrases = r.index(strings, true)?;
-        for pair in bytes[singles.clone()].as_chunks::<8>().0 {
+        let view = phrases.view(bytes);
+        let phrase_bounds = view.phrase_bounds()?;
+        // Materialize T9 initials while the validated postings are resident.
+        // A first key must not walk the entire single-character table.
+        let mut char_readings = HashMap::<char, SmallVec<[SyllableId; 4]>>::new();
+        let mut previous_end = 0;
+        for (id, pair) in bytes[singles.clone()].as_chunks::<8>().0.iter().enumerate() {
+            let start = number(pair);
             let end = number(&pair[4..]);
-            if number(pair) > end || end > phrases.words.len() / 8 {
+            let entries = view.words.get(start..end).ok_or_else(invalid)?;
+            if entries.is_empty() {
+                continue;
+            }
+            // Each syllable owns a disjoint range, in sorted posting order.
+            if start < previous_end {
                 return Err(invalid());
+            }
+            previous_end = end;
+            for entry in entries {
+                let mut chars = text_at(strings, *entry).ok_or_else(invalid)?.chars();
+                if let (Some(ch), None) = (chars.next(), chars.next()) {
+                    let ids = char_readings.entry(ch).or_default();
+                    if ids.len() < 4 && ids.last() != Some(&(id as SyllableId)) {
+                        ids.push(id as SyllableId);
+                    }
+                }
             }
         }
         let abbrev = r.index(strings, false)?;
@@ -250,10 +329,11 @@ impl MmapLexicon {
             arena,
             singles,
             phrases,
+            phrase_bounds,
             abbrev,
             t9,
             english,
-            char_readings: OnceLock::new(),
+            char_readings,
         })
     }
     pub fn text(&self, entry: &WordEntry) -> &str {
@@ -269,6 +349,7 @@ impl MmapLexicon {
         let view = self.phrases.view(self.data.bytes());
         PhraseCursor {
             view,
+            bounds: &self.phrase_bounds,
             lo: 0,
             hi: view.len(),
             depth: 0,
@@ -338,24 +419,7 @@ impl MmapLexicon {
         }
     }
 
-    /// Lazily indexes single-character readings from the mapped single-char table so
-    /// T9 abbreviation candidates (e.g. `45` -> "后来") can display real pinyin initials (`h'l`).
     pub fn char_initial_for_t9(&self, ch: char, digit: u8) -> Option<char> {
-        let map = self.char_readings.get_or_init(|| {
-            let mut m: HashMap<char, SmallVec<[SyllableId; 3]>> = HashMap::new();
-            for id in 0..SYLLABLES.len() {
-                for entry in self.lookup_single_chars(id as SyllableId, 0, usize::MAX) {
-                    let mut chars = self.text(entry).chars();
-                    if let (Some(c), None) = (chars.next(), chars.next()) {
-                        let list = m.entry(c).or_default();
-                        if !list.contains(&(id as SyllableId)) && list.len() < 4 {
-                            list.push(id as SyllableId);
-                        }
-                    }
-                }
-            }
-            m
-        });
         let (lo, hi) = match digit {
             b'2' => (b'a', b'c'),
             b'3' => (b'd', b'f'),
@@ -367,7 +431,7 @@ impl MmapLexicon {
             b'9' => (b'w', b'z'),
             _ => return None,
         };
-        let ids = map.get(&ch)?;
+        let ids = self.char_readings.get(&ch)?;
         for &id in ids {
             let b = SYLLABLES[id as usize].as_bytes()[0];
             if (lo..=hi).contains(&b) {

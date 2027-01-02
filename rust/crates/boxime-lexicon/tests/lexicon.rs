@@ -116,6 +116,57 @@ fn wanxiang_roundtrip_and_direct_posting_offsets() {
 }
 
 #[test]
+fn phrase_cursor_skips_empty_ranges_and_keeps_longer_prefixes() {
+    let mut builder = LexiconBuilder::new();
+    for syllable in SYLLABLES {
+        builder
+            .add_pinyin(syllable, &format!("ni {syllable}"), 1.)
+            .unwrap();
+    }
+    builder.add_pinyin("啊", "a", 1.).unwrap();
+    builder.add_pinyin("你好啊", "ni hao a", 1.).unwrap();
+    builder.add_pinyin("最后", "zuo zuo", 1.).unwrap();
+    let lex = MmapLexicon::from_bytes(builder.build().unwrap()).unwrap();
+    let root = lex.phrase_cursor();
+    assert!(root.advance(u16::MAX).is_none());
+    assert!(root.advance(syllable_id("ai").unwrap()).is_none());
+    let a = root.advance(0).unwrap();
+    assert_eq!(lex.text(&a.entries(1)[0]), "啊");
+    assert!(!a.can_extend());
+    let ni = root.advance(syllable_id("ni").unwrap()).unwrap();
+    assert!(ni.entries(1).is_empty());
+    assert!(ni.advance(u16::MAX).is_none());
+    for (i, syllable) in SYLLABLES.iter().enumerate() {
+        let pair = ni.advance(i as u16).unwrap();
+        assert_eq!(lex.text(&pair.entries(1)[0]), *syllable);
+        assert_eq!(pair.can_extend(), *syllable == "hao");
+    }
+    let hao = ni.advance(syllable_id("hao").unwrap()).unwrap();
+    assert_eq!(lex.text(&hao.advance(0).unwrap().entries(1)[0]), "你好啊");
+    let last = (SYLLABLES.len() - 1) as u16;
+    let zuo = root.advance(last).unwrap();
+    assert!(zuo.advance(0).is_none());
+    assert_eq!(lex.text(&zuo.advance(last).unwrap().entries(1)[0]), "最后");
+}
+
+#[test]
+fn t9_initials_follow_readings_and_reject_overlapping_postings() {
+    let mut b = LexiconBuilder::new();
+    b.add_pinyin("行", "hang", 5.).unwrap();
+    b.add_pinyin("行", "xing", 7.).unwrap();
+    let mut bytes = b.build().unwrap();
+    let lex = MmapLexicon::from_bytes(bytes.clone()).unwrap();
+    assert_eq!(lex.char_initial_for_t9('行', b'4'), Some('h'));
+    assert_eq!(lex.char_initial_for_t9('行', b'9'), Some('x'));
+    assert_eq!(lex.char_initial_for_t9('行', b'6'), None);
+    let arena_len = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize;
+    let start = 12 + arena_len.next_multiple_of(4);
+    let slot = |s| start + syllable_id(s).unwrap() as usize * 8;
+    bytes.copy_within(slot("hang")..slot("hang") + 8, slot("xing"));
+    assert!(MmapLexicon::from_bytes(bytes).is_err());
+}
+
+#[test]
 fn directory_import_and_file_mapping() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("target")
