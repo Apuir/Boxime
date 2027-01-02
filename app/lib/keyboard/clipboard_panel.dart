@@ -317,9 +317,9 @@ class _ClipboardCard extends StatelessWidget {
             constraints: const BoxConstraints.tightFor(width: 38, height: 38),
             onPressed: () {
               if (controller.editor case final ImeHostChannel host) {
-                host.editClipboardItem(entry.id);
+                host.editClipboardItem(entry.id, p);
               } else {
-                showClipboardEditor(context, controller.clipboardStore, entry);
+                showClipboardEditor(context, controller.clipboardStore, entry, palette: p);
               }
             },
             icon: Icon(Icons.edit_outlined, size: 18, color: p.hintText),

@@ -4,18 +4,21 @@ import 'package:flutter/material.dart';
 
 import '../../keyboard/clipboard_editor.dart';
 import '../../keyboard/clipboard_filters.dart';
+import '../../models/layout.dart';
 import '../../settings/clipboard_tools.dart';
 import '../../settings/clipboard_store.dart';
 import '../../settings/phrase_store.dart';
 import '../../settings/settings_store.dart';
 
 class ClipboardSettingsPage extends StatefulWidget {
+  final ThemePalette? palette;
   final BoximeSettingsStore settingsStore;
   final BoximeClipboardStore clipboardStore;
   final BoximePhraseStore phraseStore;
 
   const ClipboardSettingsPage({
     super.key,
+    this.palette,
     required this.settingsStore,
     required this.clipboardStore,
     required this.phraseStore,
@@ -255,6 +258,7 @@ class _ClipboardSettingsPageState extends State<ClipboardSettingsPage> {
                               context,
                               widget.clipboardStore,
                               entry,
+                              palette: widget.palette,
                             ),
                             child: Padding(
                               padding: const EdgeInsets.fromLTRB(16, 14, 16, 4),
@@ -275,6 +279,7 @@ class _ClipboardSettingsPageState extends State<ClipboardSettingsPage> {
                                   context,
                                   widget.clipboardStore,
                                   entry,
+                                  palette: widget.palette,
                                 ),
                                 icon: const Icon(Icons.edit_outlined),
                               ),

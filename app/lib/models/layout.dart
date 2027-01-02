@@ -125,6 +125,20 @@ class ThemePalette {
     accent=Color(j['accent'] as int),accentText=Color(j['accent_text'] as int),
     keyShadow=Color(j['key_shadow'] as int),cornerRadiusDp=(j['corner_radius_dp'] as num).toDouble(),
     elevationDp=(j['elevation_dp'] as num).toDouble();
+
+  Map<String, num> toJson() => {
+    'keyboard_bg': keyboardBg.toARGB32(),
+    'key_bg': keyBg.toARGB32(),
+    'function_key_bg': functionKeyBg.toARGB32(),
+    'key_pressed': keyPressed.toARGB32(),
+    'key_text': keyText.toARGB32(),
+    'hint_text': hintText.toARGB32(),
+    'accent': accent.toARGB32(),
+    'accent_text': accentText.toARGB32(),
+    'key_shadow': keyShadow.toARGB32(),
+    'corner_radius_dp': cornerRadiusDp,
+    'elevation_dp': elevationDp,
+  };
 }
 
 class KeyBubbleGeometry {

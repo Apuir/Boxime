@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/services.dart';
 
+import '../models/layout.dart';
 import '../models/settings.dart';
 
 abstract interface class EditorHost {
@@ -137,7 +138,8 @@ class ImeHostChannel implements EditorHost, RevisableEditor {
   @override
   void openSettingsApp() => _fire('openSettingsApp');
 
-  void editClipboardItem(String id) => _fire('editClipboardItem', id);
+  void editClipboardItem(String id, ThemePalette palette) =>
+      _fire('editClipboardItem', {'id': id, 'palette': palette.toJson()});
 
   @override
   void syncWindowGeometry({

@@ -5,6 +5,7 @@ import 'package:boxime_app/ffi/boxime_ffi.dart';
 import 'package:boxime_app/ime/ime_host_channel.dart';
 import 'package:boxime_app/keyboard/boxime_keyboard_view.dart';
 import 'package:boxime_app/keyboard/keyboard_controller.dart';
+import 'package:boxime_app/models/custom_theme.dart';
 import 'package:boxime_app/models/engine.dart';
 import 'package:boxime_app/models/layout.dart';
 import 'package:boxime_app/models/settings.dart';
@@ -817,6 +818,35 @@ void main() {
     expect(host.commits.length, 1);
   });
 
+  testWidgets('Android clipboard editor receives only the id and the resolved custom palette',
+      (tester) async {
+    final messenger = tester.binding.defaultBinaryMessenger;
+    final calls = <Object?>[];
+    messenger.setMockMethodCallHandler(ImeHostChannel.channel, (call) async {
+      if (call.method == 'editClipboardItem') calls.add(call.arguments);
+      return null;
+    });
+    final c = KeyboardController(MockBoximeBridge(), ImeHostChannel());
+    addTearDown(() {
+      c.dispose();
+      messenger.setMockMethodCallHandler(ImeHostChannel.channel, null);
+    });
+    final custom = CustomThemeSpec.fromPalette(id: 'mine', name: '测试', palette: c.palette)
+        .copyWith(accent: 0xff10785b, keyOpacity: 0.75, cornerRadiusDp: 9.5);
+    c.settingsStore.update((s) => s.copyWith(customThemes: [custom], selectedThemeId: custom.id));
+    await c.clipboardStore.copyText('只在独立窗口读取');
+    await c.clipboardStore.refresh();
+    c.toggleClipboardPanel();
+    await tester.pumpWidget(_wrapKeyboard(c));
+    await tester.pumpAndSettle();
+    final id = c.clipboardItems.single.id;
+    await tester.tap(find.byKey(ValueKey('clipboard_edit_$id')));
+    await tester.pump();
+    expect(calls.single, {'id': id, 'palette': custom.toPalette().toJson()});
+    expect(find.byType(TextField), findsNothing);
+    await tester.pump(const Duration(minutes: 3));
+  });
+
   testWidgets('editing history preserves pins, syncs peers, and does not paste into the host',
       (tester) async {
     final hub = SharedMemoryClipboardHub();
@@ -831,6 +861,7 @@ void main() {
     });
     hub.addSample('旧内容', pinned: true);
     hub.addSample('当前内容');
+    c.appearance(ThemeStyle.craft, true);
     c.toggleClipboardPanel();
     await tester.pumpWidget(_wrapKeyboard(c));
     await tester.pumpAndSettle();
@@ -838,6 +869,11 @@ void main() {
     await tester.tap(find.byKey(ValueKey('clipboard_edit_${original.id}')));
     await tester.pumpAndSettle();
     final field = find.byKey(const Key('clipboard_editor'));
+    expect(tester.widget<Dialog>(find.byType(Dialog)).backgroundColor, c.palette.keyboardBg);
+    final input = tester.widget<TextField>(find.descendant(of: field, matching: find.byType(TextField)));
+    expect(input.decoration!.fillColor, c.palette.keyBg);
+    expect(input.decoration!.focusedBorder!.borderSide.color, c.palette.accent);
+    expect(input.enableIMEPersonalizedLearning, isFalse);
     await tester.enterText(field, '   ');
     await tester.tap(find.text('保存'));
     await tester.pump();

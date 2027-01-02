@@ -6,6 +6,7 @@ import android.graphics.Color
 import android.graphics.SurfaceTexture
 import android.inputmethodservice.InputMethodService
 import android.os.Build
+import android.os.Bundle
 import android.os.Debug
 import android.os.Process
 import android.os.SystemClock
@@ -1226,11 +1227,18 @@ class BoximeInputMethodService : InputMethodService() {
             "requestSwitchIme" -> getSystemService(InputMethodManager::class.java).showInputMethodPicker()
             "dismissKeyboard" -> requestHideSelf(0)
             "editClipboardItem" -> {
-                val id = call.arguments as? String
-                if (id != null) {
+                val id = call.argument<String>("id")
+                val palette = call.argument<Map<String, Number>>("palette")
+                if (id != null && palette != null) {
                     startActivity(Intent(this, ClipboardEditActivity::class.java).apply {
                         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                         putExtra("id", id)
+                        putExtra("palette", Bundle().apply {
+                            for ((name, value) in palette) {
+                                if (name.endsWith("_dp")) putFloat(name, value.toFloat())
+                                else putInt(name, value.toInt())
+                            }
+                        })
                     })
                 }
             }

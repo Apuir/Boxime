@@ -201,6 +201,7 @@ class _BoximeAppState extends State<BoximeApp> with WidgetsBindingObserver {
             cardTheme: const CardThemeData(elevation: 0, margin: EdgeInsets.zero),
           ),
           home: _SettingsHomeScreen(
+            palette: palette,
             store: _store,
             clipboardStore: _clipboardStore,
             phraseStore: _phraseStore,
@@ -227,6 +228,7 @@ class _BoximeAppState extends State<BoximeApp> with WidgetsBindingObserver {
 }
 
 class _SettingsHomeScreen extends StatelessWidget {
+  final ThemePalette palette;
   final BoximeSettingsStore store;
   final BoximeClipboardStore clipboardStore;
   final BoximePhraseStore phraseStore;
@@ -247,6 +249,7 @@ class _SettingsHomeScreen extends StatelessWidget {
   final Future<void> Function() onRefreshImeStatus;
 
   const _SettingsHomeScreen({
+    required this.palette,
     required this.store,
     required this.clipboardStore,
     required this.phraseStore,
@@ -464,6 +467,7 @@ class _SettingsHomeScreen extends StatelessWidget {
             Icons.content_paste_rounded,
             () => push(
               ClipboardSettingsPage(
+                palette: palette,
                 settingsStore: store,
                 clipboardStore: clipboardStore,
                 phraseStore: phraseStore,
